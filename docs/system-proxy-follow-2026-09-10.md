@@ -108,3 +108,11 @@ Node 的空 `setGlobalProxyFromEnv({})` 不能用作关闭代理；新模块建�
 ### 完成结论
 
 旧代理环境残留已清理，系统 HTTP/HTTPS 代理自动跟随已接入三个实际入口；受控 HTTP/TLS、真实 worker、实际 Qwen 健康和浏览器显示均通过验证。完整 `npm test` 仍有与修改前一致的 18 个历史失败，不能宣称全量命令全绿。
+
+## 依赖升级（2026-10-19）
+
+上文「`undici@7.29.0`，与本机 Node 24.19.0 内置版本一致」是当时的记录。`npm audit` 报出 undici 7.0.0–7.29.0 与 ajv 间接依赖 fast-uri 3.0.0–3.1.7 的高危公告，现升到 `undici@7.30.1`（仍锁精确版本，7.x 线最新，未升 8.x 大版本）与 `fast-uri@3.1.8`（ajv `^3.0.1` 范围内），`npm audit` 为 0。npm 的 undici 不再与 Node 内置版本相同：全局 `fetch` 仍是 Node 自带那份（Node 24.21.0 为 7.29.1），npm 包只提供本模块装上的 `Agent` / `ProxyAgent` / `EnvHttpProxyAgent`，Node 自带那份只能靠升级 Node 24 小版本更新，`npm audit` 不检查它。
+
+- 7.29.0 → 7.30.1 逐文件比对：`global.js`、`dispatcher.js`、`proxy-agent.js`、`env-http-proxy-agent.js` 没有变化；本模块路径上的改动只有空闲长连接复用前的校验时机、CONNECT 回调出错时的清理与 TLS 会话缓存淘汰，其余在未使用的 HTTP/2、BalancedPool、重试/缓存/解压/dump 拦截器与 WebSocket。
+- fast-uri：项目 schema 里实际出现的 64 个 `$id` / `$ref` 用 ajv 调用的 resolve / parse / serialize / normalize 新旧对比 3072 次，输出 0 处不同。
+- `npm test` 1668/1668、代理测试 26/26，新旧版本相同。另用临时脚本在 `node --use-env-proxy` 子进程里经本模块代理读一条中途静默 2.5 秒、汉字跨写入的 SSE（macOS 快照与环境代理两种模式各两次），新旧版本除版本号、端口与毫秒数外结果逐字节相同，环境变量指向的诱饵代理在 macOS 模式下 0 次命中。
