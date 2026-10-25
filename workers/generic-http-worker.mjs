@@ -2,21 +2,36 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createHash } from "node:crypto";
+import { createHash, randomInt, randomUUID } from "node:crypto";
 import { initializeSystemProxy } from "../src/system-proxy.js";
 import { assertWorkspaceMediaLifetime, requireWorkspaceMediaDirectory } from "../src/workspace-media-lifetime.js";
 import {
   assertNoRemovedVideoHttpConfig,
   inferShotVideoProvider,
+  LOCAL_H3_CONTEXT_IR_ERROR_PREFIX,
+  LOCAL_H3_VIDEO_REFERENCE_UNSUPPORTED_MESSAGE,
   normalizeShotVideoProvider,
+  SHOT_VIDEO_PROVIDER_NAMES_TEXT,
   shotVideoRuntimeConfig
 } from "../src/shot-video-providers.js";
 import {
   canonicalShotVideoResolution,
   isShotVideoResolutionOption,
+  localH3FrameSize,
   shotVideoCodeDefaultResolution,
   shotVideoResolutionOptions
 } from "../public/shot-video-resolutions.js";
+import {
+  buildLocalH3Workflow,
+  downloadLocalH3Output,
+  findLocalH3VideoOutput,
+  loadLocalH3Workflow,
+  normalizeComfyBaseUrl,
+  saveVideoNodeId,
+  submitLocalH3Workflow,
+  uploadLocalH3Input,
+  waitForLocalH3Result
+} from "./local-h3-comfyui.mjs";
 
 // 这些常量必须声明在下面那句顶层 `if (isMainModule()) await main();` **之前**。
 // worker 以子进程运行时，main() 在模块求值到第 55 行时就把整个请求跑完了，此时
@@ -55,8 +70,9 @@ async function main(argv = process.argv.slice(2)) {
     console.log(`用法：
   node workers/generic-http-worker.mjs --config provider.json --request <request.json> --output <target-file> --receipt <receipt.json> --root <production-root>
 
-把镜头视频请求 JSON（全能参考 all_reference_video_generation）转发给 Seedance 2.0 或 MiniMax H3。
-供应商配置可以写在 JSON config，或使用 SEEDANCE_* / MINIMAX_* 环境变量。`);
+把镜头视频请求 JSON（全能参考 all_reference_video_generation）转发给 Seedance 2.0、MiniMax H3，
+或本地 H3（先调 MiniMax Context-IR，再交给 ComfyUI 出片）。
+供应商配置可以写在 JSON config，或使用 SEEDANCE_* / MINIMAX_* / LOCAL_H3_* 环境变量。`);
     process.exitCode = options.help ? 0 : 1;
     return;
   }
@@ -124,8 +140,9 @@ async function executeRequest(request, options, config) {
   // 自定义请求体模板只服务已删除的自定义 VideoHTTP 供应商。配置里还写着它就明确失败，
   // 不悄悄改用内置的 Seedance / MiniMax 请求体。
   if (config.bodyTemplates?.[request.capability] || config.bodyTemplate) {
-    throw new Error("供应商配置里的 bodyTemplate / bodyTemplates 只用于已删除的自定义 VideoHTTP 供应商，Seedance / MiniMax 不支持自定义请求体模板。");
+    throw new Error("供应商配置里的 bodyTemplate / bodyTemplates 只用于已删除的自定义 VideoHTTP 供应商，Seedance / MiniMax / 本地 H3 不支持自定义请求体模板。");
   }
+  if (config.videoProvider === "LocalH3") return executeLocalH3Request(request, options, config);
   const endpoint = endpointFor(request.capability, config);
   if (!endpoint) throw new Error(`缺少 ${request.capability || "unknown"} 的 HTTP endpoint`);
 
@@ -167,6 +184,186 @@ async function executeRequest(request, options, config) {
     elapsedMs: Date.now() - startedAt,
     generatedAt: new Date().toISOString()
   };
+}
+
+// ---- 本地 H3（2026-10-25）：Context-IR 预处理 + ComfyUI 出片 ----
+// 两步都在这一个 worker 进程里：先把与云端 H3 相同的请求体（中文提示词 + 参考素材）发给 MiniMax 托管的
+// Context-IR，拿回它整理成结构化格式的英文提示词；再把这份提示词和同样顺序的参考素材交给本地 ComfyUI 出片。
+// 两步任一失败都明确报错，不退回用原提示词出片（那等于悄悄换了一种出法）。
+async function executeLocalH3Request(request, options, config) {
+  const startedAt = Date.now();
+  const baseUrl = normalizeComfyBaseUrl(config.endpoint);
+  const model = String(request.model || config.videoModel || config.model || "").trim();
+  const parameters = request.parameters || {};
+  const durationSeconds = Number(Object.hasOwn(parameters, "durationSeconds") ? parameters.durationSeconds : config.duration);
+  if (!Number.isInteger(durationSeconds) || durationSeconds < 4 || durationSeconds > 15) {
+    throw new Error("本地 H3 时长必须是 4–15 秒整数，不能静默改写时长。");
+  }
+  const aspectRatio = String(parameters.aspectRatio || "").trim();
+  const resolution = resolveBodyResolution({ provider: "LocalH3", model, label: "本地 H3", envName: "本地 H3 的分辨率（只有 768P）", parameters, config });
+  const frame = localH3FrameSize(resolution, aspectRatio);
+  if (!frame) throw new Error(`本地 H3 只支持 768P 的 16:9 或 9:16，本次为 ${resolution} ${aspectRatio || "（未给画幅）"}。`);
+  const artifacts = await loadInputArtifacts(request.inputArtifacts || [], config);
+  const videos = artifacts.filter((item) => String(item.mediaType || "").toLowerCase() === "video");
+  if (videos.length) throw new Error(LOCAL_H3_VIDEO_REFERENCE_UNSUPPORTED_MESSAGE);
+  const missing = artifacts.filter((item) => item.missing || !item.path);
+  if (missing.length) throw new Error(`本地 H3 有 ${missing.length} 项参考素材读不到文件，不能提交。`);
+
+  const contextIr = await resolveLocalH3ContextIr({ request, artifacts, durationSeconds, aspectRatio, config, lifetimeFile: options.lifetimeFile });
+
+  await assertWorkspaceMediaLifetime(options.lifetimeFile);
+  const { workflow: template, sha256: workflowSha256 } = await loadLocalH3Workflow();
+  const nonce = randomUUID().slice(0, 8);
+  const safeTaskId = String(request.taskId || "shot").replace(/[^A-Za-z0-9_-]+/gu, "_").slice(0, 60);
+  const subfolder = `mimo-local-h3/${safeTaskId}-${nonce}`;
+  const images = [];
+  const audios = [];
+  for (const [index, artifact] of artifacts.entries()) {
+    const buffer = await fs.readFile(artifact.path);
+    const filename = `ref-${String(index + 1).padStart(2, "0")}${path.extname(artifact.path).toLowerCase() || ".bin"}`;
+    const name = await uploadLocalH3Input({ baseUrl, buffer, filename, mimeType: artifact.mimeType || mimeTypeForPath(artifact.path), subfolder });
+    if (artifact.mediaType === "audio") audios.push(name);
+    else images.push(name);
+  }
+  const seed = randomInt(0, 2 ** 47);
+  const workflow = buildLocalH3Workflow(template, {
+    model,
+    prompt: contextIr.expandedPrompt,
+    width: frame.width,
+    height: frame.height,
+    durationSeconds,
+    seed,
+    images,
+    audios,
+    filenamePrefix: `${subfolder}/shot`
+  });
+  await assertWorkspaceMediaLifetime(options.lifetimeFile);
+  const promptId = await submitLocalH3Workflow({ baseUrl, workflow, clientId: `mimo-${nonce}` });
+  const historyEntry = await waitForLocalH3Result({
+    baseUrl,
+    promptId,
+    intervalMs: Number(config.pollIntervalMs || 5000),
+    timeoutMs: Number(config.comfyPollTimeoutMs || 30 * 60 * 1000),
+    // 等出片期间工作区被关掉就不再等（ComfyUI 那边不会因此停下）。
+    onPoll: () => assertWorkspaceMediaLifetime(options.lifetimeFile)
+  });
+  const file = findLocalH3VideoOutput(historyEntry, saveVideoNodeId(workflow));
+  const buffer = await downloadLocalH3Output({ baseUrl, file });
+  await writeOutput({ kind: "binary", buffer }, options.output, config, options.lifetimeFile);
+  return {
+    provider: "generic-http-worker",
+    videoProvider: "LocalH3",
+    taskId: request.taskId,
+    capability: request.capability,
+    outputKey: request.outputKey,
+    outputPath: options.output,
+    endpoint: redactUrl(baseUrl),
+    model,
+    resolution,
+    audioRequested: true,
+    audioOutputMode: "native",
+    requestPreview: contextIr.requestPreview,
+    resultKind: "binary",
+    providerTaskId: promptId,
+    elapsedMs: Date.now() - startedAt,
+    generatedAt: new Date().toISOString(),
+    contextIr: {
+      taskId: contextIr.taskId,
+      endpoint: contextIr.endpoint,
+      reused: contextIr.reused,
+      elapsedMs: contextIr.elapsedMs,
+      usage: contextIr.usage,
+      expandedPrompt: contextIr.expandedPrompt,
+      expandedPromptSha256: contextIr.expandedPromptSha256
+    },
+    comfyui: {
+      promptId,
+      seed,
+      workflowSha256,
+      width: frame.width,
+      height: frame.height,
+      durationSeconds,
+      referenceImages: images.length,
+      referenceAudios: audios.length,
+      outputFilename: file.filename
+    }
+  };
+}
+
+// 同一次请求的多条候选共用一份扩写稿：生成器把第一条候选回执里的 contextIr 带进后面几条的请求，
+// 这里核对摘要后直接复用，不再花钱调一次。
+async function resolveLocalH3ContextIr({ request, artifacts, durationSeconds, aspectRatio, config, lifetimeFile }) {
+  const previous = request.contextIr;
+  if (previous && typeof previous.expandedPrompt === "string" && previous.expandedPrompt.trim()) {
+    if (sha256Bytes(Buffer.from(previous.expandedPrompt, "utf8")) !== previous.expandedPromptSha256) {
+      throw new Error(`${LOCAL_H3_CONTEXT_IR_ERROR_PREFIX}复用的扩写稿与摘要对不上，拒绝使用。`);
+    }
+    return { ...previous, reused: true, elapsedMs: 0, requestPreview: null };
+  }
+  const endpoint = String(config.contextIrEndpoint || "").trim();
+  const pollTemplate = String(config.contextIrPollTemplate || "").trim();
+  if (!endpoint || !pollTemplate) {
+    throw new Error(`${LOCAL_H3_CONTEXT_IR_ERROR_PREFIX}地址无效：请检查 MINIMAX_VIDEO_ENDPOINT / MINIMAX_BASE_URL。`);
+  }
+  if (!String(config.apiKey || "").trim()) {
+    throw new Error(`${LOCAL_H3_CONTEXT_IR_ERROR_PREFIX}未配置 MINIMAX_API_KEY：本地 H3 出片前要先调 MiniMax 的 Context-IR。`);
+  }
+  const prompt = requireTextWithinLimit(String(request.prompt || ""), miniMaxH3PromptMaxChars(config), "本地 H3 视频提示词");
+  const body = {
+    model: "MiniMax-H3",
+    content: buildAllReferenceContent(withMiniMaxAudioMime(artifacts), prompt, "本地 H3（Context-IR）", { maxTotal: 12 }),
+    duration: durationSeconds,
+    ratio: aspectRatio
+  };
+  assertMiniMaxH3RequestBodySize(body, config);
+  const startedAt = Date.now();
+  await assertWorkspaceMediaLifetime(lifetimeFile);
+  let created;
+  try {
+    created = await postJson(endpoint, body, config);
+  } catch (error) {
+    throw new Error(`${LOCAL_H3_CONTEXT_IR_ERROR_PREFIX}提交失败：${error.message}`, { cause: error });
+  }
+  const taskId = created.kind === "json" ? String(created.data?.task_id || "").trim() : "";
+  if (!taskId) {
+    throw new Error(`${LOCAL_H3_CONTEXT_IR_ERROR_PREFIX}没有返回任务号：${JSON.stringify(created.data ?? created.text ?? "").slice(0, 800)}`);
+  }
+  const pollUrl = pollTemplate.replace(/\{taskId\}/gu, encodeURIComponent(taskId));
+  const deadline = startedAt + Number(config.contextIrTimeoutMs || 10 * 60 * 1000);
+  const intervalMs = Number(config.contextIrPollIntervalMs || 3000);
+  const successStatuses = defaultSuccessStatuses();
+  const failureStatuses = defaultFailureStatuses();
+  while (Date.now() < deadline) {
+    await sleep(intervalMs);
+    let polled;
+    try {
+      polled = await getJson(pollUrl, config);
+    } catch (error) {
+      throw new Error(`${LOCAL_H3_CONTEXT_IR_ERROR_PREFIX}查询失败（任务 ${taskId}）：${error.message}`, { cause: error });
+    }
+    const data = polled.data || {};
+    const status = String(firstValue(data, ["task.status", "status"]) || "").toLowerCase();
+    if (failureStatuses.includes(status)) {
+      throw new Error(`${LOCAL_H3_CONTEXT_IR_ERROR_PREFIX}任务失败：${status}${describeProviderTaskFailure(data, request, config)}`);
+    }
+    if (successStatuses.includes(status)) {
+      const expandedPrompt = String(data?.task?.content?.prompt || "").trim();
+      if (!expandedPrompt) {
+        throw new Error(`${LOCAL_H3_CONTEXT_IR_ERROR_PREFIX}任务已完成，但没有返回扩写后的提示词（task.content.prompt）。`);
+      }
+      return {
+        taskId,
+        endpoint: redactUrl(endpoint),
+        reused: false,
+        elapsedMs: Date.now() - startedAt,
+        usage: data?.task?.usage || null,
+        expandedPrompt,
+        expandedPromptSha256: sha256Bytes(Buffer.from(expandedPrompt, "utf8")),
+        requestPreview: buildRequestPreview(endpoint, body, config)
+      };
+    }
+  }
+  throw new Error(`${LOCAL_H3_CONTEXT_IR_ERROR_PREFIX}轮询超时：${taskId}`);
 }
 
 function endpointFor(capability, config) {
@@ -804,7 +1001,7 @@ function mergeEnvConfig(config, request = {}) {
   // 只剩 Seedance 与 MiniMax。点名了别的供应商，或请求与配置都认不出是哪家，一律明确失败——
   // 原来认不出时会回落成自定义 VideoHTTP，已于 2026-10-11 删除。
   if (requestedName && !requestedProvider) {
-    throw new Error(`不支持镜头视频供应商「${requestedName}」：worker 只支持 Seedance 或 MiniMax。`);
+    throw new Error(`不支持镜头视频供应商「${requestedName}」：worker 只支持 ${SHOT_VIDEO_PROVIDER_NAMES_TEXT}。`);
   }
   const inferredProvider = inferShotVideoProvider({
     model: request.model || config.videoModel || config.model,
@@ -812,7 +1009,7 @@ function mergeEnvConfig(config, request = {}) {
   });
   const provider = requestedProvider || inferredProvider;
   if (!provider) {
-    throw new Error("worker 请求没有指定供应商，配置里的 videoModel / providerPreset 也认不出是 Seedance 还是 MiniMax。");
+    throw new Error(`worker 请求没有指定供应商，配置里的 videoModel / providerPreset 也认不出是 ${SHOT_VIDEO_PROVIDER_NAMES_TEXT} 中的哪一家。`);
   }
   const base = shotVideoRuntimeConfig(provider, process.env, request.model || config.videoModel || config.model);
   return {

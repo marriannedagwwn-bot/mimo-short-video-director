@@ -7,7 +7,7 @@
 页面右侧的对话栏（顶栏「导演助手」按钮，宽屏默认展开）。它按你现在的进度提议下一步，卡片上写明用哪个模型、至少调用几次、这个 Run 上次同类步骤实际用了多少；你点「确认执行」才执行，执行的就是页面上那个按钮背后的同一段代码。每步做完给一段只报计数的总结。参考视频和剧情两个入口都能用。
 
 - 「下一步」「现在到哪了」两个按钮不调用模型。打字（比如「先出主角的参考图」「做第二镜」）每发一条调用一次文本模型（模型设置里的「导演助手」，思考关闭），它只能从当前能做的几步里挑一个给你卡片，或者只回答。
-- 挑故事候选只做成按钮，由你自己点；出图和视频只打开原来的弹窗，花钱的那一下仍在弹窗里确认。镜头视频只支持 Seedance 2.0 与 MiniMax H3（默认 Seedance），生成模式只有「全能参考」。
+- 挑故事候选只做成按钮，由你自己点；出图和视频只打开原来的弹窗，花钱的那一下仍在弹窗里确认。镜头视频支持 Seedance 2.0、MiniMax H3 与本地 H3（默认 Seedance），生成模式只有「全能参考」。
 - 对话只在页面内存里，刷新就清空。模型的回复可能说错，以卡片为准。4.0 批量出视频是第四期的内容。
 
 详见 `docs/director-agent-chat-2026-10-09.md`。
@@ -385,9 +385,9 @@ Node 重启仍是明确边界：Prompt、Data URL、Base64 和完整请求体不
 
 ## 镜头视频：全能参考
 
-分镜里的每个镜头可以生成 1–4 个候选视频。页面“模型设置”中的“镜头视频”阶段可在 Seedance 2.0 与 MiniMax H3 之间切换，默认 Seedance。生成模式只有 `all_reference`（全能参考）：图片、视频和音频只是人物、场景、动作、运镜、节奏或声音参考，不被解释为精确首尾帧；Seedance 2.0 与 MiniMax H3 使用官方 R2V 角色 `reference_image`、`reference_video`、`reference_audio`，不得与 `first_frame` / `last_frame` 混用。请求中的 `generationMode` 是模式权威字段，只接受 `all_reference`，其他值明确失败，不会根据缺失字段、provider、模型名或素材存在性推断或改写。分镜是旧 2.0/3.0 时视频请求以 409 拒绝。
+分镜里的每个镜头可以生成 1–4 个候选视频。页面“模型设置”中的“镜头视频”阶段可在 Seedance 2.0、MiniMax H3 与本地 H3（ComfyUI，见下文）之间切换，默认 Seedance。生成模式只有 `all_reference`（全能参考）：图片、视频和音频只是人物、场景、动作、运镜、节奏或声音参考，不被解释为精确首尾帧；Seedance 2.0 与 MiniMax H3 使用官方 R2V 角色 `reference_image`、`reference_video`、`reference_audio`，不得与 `first_frame` / `last_frame` 混用。请求中的 `generationMode` 是模式权威字段，只接受 `all_reference`，其他值明确失败，不会根据缺失字段、provider、模型名或素材存在性推断或改写。分镜是旧 2.0/3.0 时视频请求以 409 拒绝。
 
-**升级注意**：可灵（Kling）与自定义 VideoHTTP 已于 2026-10-11 删除，`.env` 里 `SHOT_VIDEO_PROVIDER` 还写着 `Kling` / `VideoHTTP`、或者还配着 `VIDEO_HTTP_CONFIG` 时服务启动会明确失败（不会悄悄改用 Seedance），请把 `SHOT_VIDEO_PROVIDER` 改成 `Seedance` 或 `MiniMax`，并删掉 `VIDEO_HTTP_CONFIG`（Seedance / MiniMax 的配置文件写在 `SEEDANCE_VIDEO_CONFIG` / `MINIMAX_VIDEO_CONFIG`）。
+**升级注意**：可灵（Kling）与自定义 VideoHTTP 已于 2026-10-11 删除，`.env` 里 `SHOT_VIDEO_PROVIDER` 还写着 `Kling` / `VideoHTTP`、或者还配着 `VIDEO_HTTP_CONFIG` 时服务启动会明确失败（不会悄悄改用 Seedance），请把 `SHOT_VIDEO_PROVIDER` 改成 `Seedance`、`MiniMax` 或 `LocalH3`，并删掉 `VIDEO_HTTP_CONFIG`（Seedance / MiniMax 的配置文件写在 `SEEDANCE_VIDEO_CONFIG` / `MINIMAX_VIDEO_CONFIG`）。
 
 权威边界是：当前签发的 Full Story、exact shot 与 `fixedCharacterBoundary` 决定剧情、身份、动作、时长、场景与声音事实；冻结后的参考 manifest 决定素材编号和角色。弹窗 `promptOverride` 也只覆盖本次请求文本，不能取得其他 exact-shot 字段的权威。
 
@@ -426,6 +426,27 @@ MINIMAX_VIDEO_POLL_TIMEOUT_MS=900000
 
 全能参考模式把这一镜确认过的中文提示词与已冻结的 `reference_image`、`reference_video`、`reference_audio` 一并发送，不混入端点角色。MiniMax V2 API 只接受 4–15 秒整数，Seedance 2.0 同为 4–15 秒整数；项目不再另设 4–6 秒子集，4.0 分镜每段时长本来就是 4–15 秒整数。不合法时明确拒绝，不能自动钳制、补长或缩短——Seedance 侧过去的静默 clamp 已改为明确失败。全能参考模式按当前分镜显式发送 `9:16` 或 `16:9`。服务端通过 `GET /v2/query/video_generation/{task_id}` 轮询 `queued/running → succeeded/failed/cancelled`，成功后下载 `task.content.url`。4.0 分镜没有负面词，视频请求不带负面提示词。接口依据：[创建视频生成任务](https://platform.minimaxi.com/docs/api-reference/video-generation-v2-create)、[查询任务](https://platform.minimaxi.com/docs/api-reference/video-generation-v2-query)。
 
+### 本地 H3（ComfyUI，2026-10-25）
+
+在自己租的显卡上跑开源的 MiniMax H3（量化版），Mac 经 SSH 隧道访问。一次出片分两步：先把与云端 H3 相同的中文提示词和参考素材发给 MiniMax 托管的 Context-IR（`/v2/h3_context_ir`，约 2 分钟、约 0.5 元一次，用 `MINIMAX_API_KEY`），拿回整理好的英文结构化提示词；再交给显卡上的 ComfyUI 出片（只有 768P，第一版不接参考视频）。工作流固定在 `workers/comfyui/minimax-h3-r2v.api.json`。
+
+显卡机上要有的 ComfyUI 模型文件（来自 Hugging Face 的 `Comfy-Org/MiniMax-H3`）：`diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors`、`text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors`、`vae/minimax_h3_video_vae_int8_convrot.safetensors`、`vae/minimax_h3_audio_vae_fp32.safetensors`。ComfyUI 只监听本机，Mac 上开隧道：
+
+```bash
+ssh -N -L 8188:127.0.0.1:8188 a100
+```
+
+```dotenv
+LOCAL_H3_COMFYUI_URL=http://127.0.0.1:8188
+# 可选：
+LOCAL_H3_VIDEO_MODEL=minimax_h3_ref2va_pruned_int8_convrot
+LOCAL_H3_CONTEXT_IR_TIMEOUT_MS=600000
+LOCAL_H3_POLL_TIMEOUT_MS=1800000
+LOCAL_H3_POLL_INTERVAL_MS=5000
+```
+
+在页面“模型设置”的“镜头视频”里选「本地 H3（ComfyUI）」即可；切回 Seedance 或 MiniMax 就回到云端接口。本地与云端 H3 共用同一份单镜提示词，来回切换不用重写。每条候选的回执里记着 Context-IR 扩写稿、种子和工作流摘要，结果区可以展开看扩写稿。详见 `docs/local-h3-2026-10-25.md`。
+
 ### 供应商错误提示
 
 调用失败时，服务端会按各家官方错误码表把响应翻译成可执行的中文提示，而不是把原始 JSON 甩给用户。例如 MiniMax 的 `insufficient_balance_error (1008)` 会显示成「账户余额不足（MiniMax insufficient_balance_error）。前往 MiniMax 控制台充值后重试。」
@@ -451,8 +472,9 @@ MINIMAX_VIDEO_POLL_TIMEOUT_MS=900000
 - `src/storyboard-*.js`：Animation Plan 4.0 自主分镜（设计、审阅、修订、终审复查）与单镜提示词。
 - `src/shot-video-generator.js`：把单镜提示词与全能参考素材路由到所选视频 provider；启用上一镜参考时，在临时目录用 FFmpeg 按确定性时间戳均匀截取 5 张图并作为普通 `reference_image` 合并校验。
 - `src/shot-video-continuity.js`：从当前 Plan/Run/media namespace 安全解析紧邻上一镜的 current 视频候选，并签发后镜媒体所需的 source lineage 回执。
-- `src/shot-video-providers.js`：Seedance / MiniMax 模型白名单、默认选择及互相隔离的运行配置。
-- `workers/generic-http-worker.mjs`：Seedance 与 MiniMax 的全能参考（R2V）请求体、异步轮询、产物下载和脱敏回执。
+- `src/shot-video-providers.js`：Seedance / MiniMax / 本地 H3 模型白名单、默认选择及互相隔离的运行配置。
+- `workers/generic-http-worker.mjs`：Seedance 与 MiniMax 的全能参考（R2V）请求体、异步轮询、产物下载和脱敏回执；本地 H3 的 Context-IR 预处理。
+- `workers/local-h3-comfyui.mjs` 与 `workers/comfyui/minimax-h3-r2v.api.json`：本地 H3 的 ComfyUI 工作流拼装、上传、提交、等结果与下载。
 - `src/mock.js`：未配置模型时的演示结果。
 - `docs/workflow-spec.md`：产品原则、字段要求和验收标准。
 - `docs/production-lineage-state.md`：生产状态的事实来源、依赖、媒体命名空间、恢复与导入边界。

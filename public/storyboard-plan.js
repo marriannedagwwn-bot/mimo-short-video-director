@@ -35,6 +35,14 @@ export function storyboardPromptArtifactId(variantId, shotId) {
   return `shotVideoPrompt:${variantId}:${shotId}`;
 }
 
+// 单镜提示词是写给哪个视频模型的（2026-10-25）。本地 H3（LocalH3）与云端 MiniMax H3 是同一个模型、
+// 同一个 Context-IR 预处理，提示词共用一份：目标一律记成云端 H3。这样在本地与云端 H3 之间来回切换，
+// 已写好的单镜提示词照常复用、不用每镜重写；切到 Seedance 仍按原来的规则重写。页面与服务端共用这一份判定。
+export function shotPromptTarget(setting = {}) {
+  if (setting.provider === "LocalH3") return { provider: "MiniMax", model: "MiniMax-H3" };
+  return { provider: setting.provider, model: setting.model };
+}
+
 export function storyboardPromptMatches(value, {planDigest, provider, model, textProvider, textModel} = {}) {
   return value?.schemaVersion === SHOT_VIDEO_PROMPT_VERSION && value.planDigest === planDigest
     && value.target?.provider === provider && value.target?.model === model

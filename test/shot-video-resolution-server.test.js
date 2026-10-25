@@ -42,7 +42,17 @@ test("镜头视频：分辨率不合法时在建任务之前就 400；合法值�
     const removedProvider = await post(runtime, shotInput({ modelOverrides: { shotVideo: { provider: "Kling", model: "kling-v2-1" } }, resolution: "720p" }));
     assert.equal(removedProvider.status, 400);
     assert.equal(removedProvider.json.code, "SHOT_VIDEO_CONFIG_INVALID");
-    assert.match(removedProvider.json.error, /不支持镜头视频供应商“Kling”：只支持 Seedance 或 MiniMax/u);
+    assert.match(removedProvider.json.error, /不支持镜头视频供应商“Kling”：只支持 Seedance、MiniMax 或 LocalH3（本地 H3）/u);
+    // 本地 H3（2026-10-25）：只有 768P；第一版不接参考视频。两者都在建任务之前 400。
+    const localH3 = { provider: "LocalH3", model: "minimax_h3_ref2va_pruned_int8_convrot" };
+    const local2K = await post(runtime, shotInput({ modelOverrides: { shotVideo: localH3 }, resolution: "2K" }));
+    assert.equal(local2K.status, 400);
+    assert.equal(local2K.json.code, "SHOT_VIDEO_RESOLUTION_INVALID");
+    const localVideoRef = await post(runtime, shotInput({ modelOverrides: { shotVideo: localH3 },
+      referenceAssets: [{ mediaType: "video", name: "ref.mp4", dataUrl: "data:video/mp4;base64,AA==", source: "upload" }] }));
+    assert.equal(localVideoRef.status, 400);
+    assert.equal(localVideoRef.json.code, "SHOT_VIDEO_LOCAL_H3_VIDEO_REFERENCE_UNSUPPORTED");
+    assert.match(localVideoRef.json.error, /本地 H3 第一版不支持参考视频/u);
     // 批量任务已删除：建任务时就是未知任务类型。
     const batch = await post(runtime, { ...run, kind: "shotVideoBatch", input: { variantId: variant.id, modelOverrides: { shotVideo: SEEDANCE }, resolution: "4k" } });
     assert.equal(batch.status, 400);
@@ -73,6 +83,8 @@ test("镜头视频：分辨率不合法时在建任务之前就 400；合法值�
     const health = await (await fetch(`${runtime.base}/api/health`)).json();
     const providers = health.providers || health.result?.providers;
     assert.deepEqual(providers.Seedance.resolutionDefaults["doubao-seedance-2-0-260128"], { value: "720p", source: "code_default", error: "" });
+    assert.deepEqual(providers.LocalH3.resolutionDefaults["minimax_h3_ref2va_pruned_int8_convrot"], { value: "768P", source: "code_default", error: "" });
+    assert.equal(providers.LocalH3.configured, false, "测试服务器清空了 MiniMax Key 与本地 H3 地址");
     assert.equal(providers.Kling, undefined, "可灵已删除");
     assert.equal(providers.VideoHTTP, undefined, "自定义 VideoHTTP 已删除");
   } finally {

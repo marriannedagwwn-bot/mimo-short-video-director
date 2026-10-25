@@ -570,6 +570,9 @@ h1 em { color: var(--accent); font-style: normal; }
 @media (max-width: 760px) {
   .video-preview-card.landscape { width: 94vw; }
 }
+.shot-video-context-ir { margin-top: 10px; }
+.shot-video-context-ir > summary { cursor: pointer; color: var(--muted); font-size: var(--fs-sm); }
+.shot-video-context-ir pre { max-height: 320px; overflow: auto; white-space: pre-wrap; word-break: break-word; font-size: var(--fs-sm); margin: 8px 0 0; }
 .shot-video-history { margin-top: 10px; border-top: 1px dashed var(--line); padding-top: 8px; }
 .shot-video-history > summary { cursor: pointer; color: var(--muted); font-size: var(--fs-sm); }
 .shot-video-history-version { padding: 10px 0 4px; border-bottom: 1px solid var(--line); }

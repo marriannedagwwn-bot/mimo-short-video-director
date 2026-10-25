@@ -15,13 +15,34 @@ export const MINIMAX_VIDEO_MODELS = Object.freeze([
   "MiniMax-H3"
 ]);
 
+// 本地 H3（2026-10-25）：自己租的显卡上跑 ComfyUI，模型 ID 就是 ComfyUI 里主模型权重的文件名
+// （去掉 .safetensors），worker 原样写进 UNETLoader——换权重就是换模型 ID，记录里分得清。
+export const LOCAL_H3_VIDEO_MODELS = Object.freeze([
+  "minimax_h3_ref2va_pruned_int8_convrot"
+]);
+
 // 只是 MINIMAX_VIDEO_ENDPOINT 缺省时的默认值，取国内区域。MiniMax 的国内
 // （api.minimaxi.com）与国际（api.minimax.io）两个区域路径与请求体完全一致，
 // 但 API Key 各自只在本区域有效——用哪个区域由用户配置显式决定，不做推断。
 export const MINIMAX_H3_ENDPOINT = "https://api.minimaxi.com/v2/video_generation";
 
-// 镜头视频只剩 Seedance 2.0 与 MiniMax H3（2026-10-11 删除只支持首尾帧的可灵与自定义 VideoHTTP）。
-const SHOT_VIDEO_PROVIDERS = Object.freeze(["Seedance", "MiniMax"]);
+// 镜头视频供应商：云端 Seedance 2.0 与 MiniMax H3，加上本地 H3（ComfyUI，2026-10-25）。
+// 2026-10-11 删除的可灵与自定义 VideoHTTP 不在其中；本地 H3 不读自由格式的请求体模板，不是 VideoHTTP 的翻版。
+export const SHOT_VIDEO_PROVIDERS = Object.freeze(["Seedance", "MiniMax", "LocalH3"]);
+export const SHOT_VIDEO_PROVIDER_NAMES_TEXT = "Seedance、MiniMax 或 LocalH3（本地 H3）";
+
+// 本地 H3 出片前先调 MiniMax 托管的 Context-IR 改写提示词（与云端 H3 同一个预处理），
+// 默认等它 10 分钟；ComfyUI 出片默认等 30 分钟（A100 40G 上的速度还没实测）。
+// Context-IR 这一步出错时，worker 的报错以它开头；生成器据此把错误记到 MiniMax 名下，
+// 才能查 MiniMax 官方错误码表。ComfyUI 那一步的错误没有码表，原文照显示。
+export const LOCAL_H3_CONTEXT_IR_ERROR_PREFIX = "Context-IR（MiniMax）";
+// 本地 H3 第一版不接参考视频（ComfyUI 那边要多接视频加载与拆轨两个节点，还没在本地显卡上验证过）。
+// 服务端建任务前、生成器、worker 各拦一次，报同一句话。
+export const LOCAL_H3_VIDEO_REFERENCE_UNSUPPORTED_CODE = "SHOT_VIDEO_LOCAL_H3_VIDEO_REFERENCE_UNSUPPORTED";
+export const LOCAL_H3_VIDEO_REFERENCE_UNSUPPORTED_MESSAGE = "本地 H3 第一版不支持参考视频，请去掉参考视频，或改用云端 Seedance / MiniMax 生成这一镜。";
+const LOCAL_H3_CONTEXT_IR_TIMEOUT_MS = 10 * 60 * 1000;
+const LOCAL_H3_POLL_TIMEOUT_MS = 30 * 60 * 1000;
+const LOCAL_H3_POLL_INTERVAL_MS = 5000;
 
 // 只剩全能参考一种模式；首尾帧（first_last_frame）随旧 2.0 分镜删除。
 export const SHOT_VIDEO_GENERATION_MODES = Object.freeze([
@@ -44,7 +65,9 @@ export function isShotVideoGenerationModeSupported(provider, mode) {
 export function normalizeShotVideoProvider(value = "") {
   const normalized = String(value || "").trim().toLowerCase();
   if (["seedance", "volcengine", "ark", "modelark", "dreamina"].includes(normalized)) return "Seedance";
+  // 「h3」仍指云端 MiniMax H3；本地 H3 只认带 local 的写法，免得两者混成一家。
   if (["minmax", "minimax", "minimaxi", "hailuo", "hailuoai", "h3"].includes(normalized)) return "MiniMax";
+  if (["localh3", "local-h3", "local_h3"].includes(normalized)) return "LocalH3";
   return "";
 }
 
@@ -52,6 +75,7 @@ export function inferShotVideoProvider({ model = "", preset = "" } = {}) {
   const modelName = String(model || "").trim();
   const presetName = String(preset || "").trim().toLowerCase();
   if (/^(?:doubao|dreamina)-seedance-/iu.test(modelName) || /(?:seedance|modelark|dreamina)/u.test(presetName)) return "Seedance";
+  if (LOCAL_H3_VIDEO_MODELS.includes(modelName) || presetName === "local_h3_comfyui") return "LocalH3";
   if (/^minimax-h3$/iu.test(modelName) || /(?:minimax|hailuo|h3_video)/u.test(presetName)) return "MiniMax";
   return "";
 }
@@ -66,7 +90,9 @@ export function assertNoRemovedVideoHttpConfig(env = process.env) {
 }
 
 // 没有显式指定时：配了 Seedance 专属项就用 Seedance，否则配了 MiniMax 专属项就用 MiniMax，
-// 都没配时兜底 Seedance（原来兜底可灵）。显式写了 SHOT_VIDEO_PROVIDER 却不是这两家时明确失败——
+// 都没配时兜底 Seedance（原来兜底可灵）。本地 H3 只在显式写了 SHOT_VIDEO_PROVIDER=LocalH3 时
+// 才是默认值——它要靠 SSH 隧道，隧道不在时不该悄悄成为默认供应商。
+// 显式写了 SHOT_VIDEO_PROVIDER 却不在清单里时明确失败——
 // 那多半是 .env 里还留着已删除的 Kling / VideoHTTP，悄悄改用 Seedance 会让计费与产出都和配置不符。
 // 服务启动时就会调到这里（server.js 的 buildModelStages），所以这两种旧配置都让启动失败，
 // 与 DEFAULT_LLM_PROVIDER 指定的那家没配置时同规格。
@@ -75,7 +101,7 @@ export function shotVideoDefaultSetting(env = process.env) {
   const configuredProvider = clean(env.SHOT_VIDEO_PROVIDER);
   const explicitProvider = normalizeShotVideoProvider(configuredProvider);
   if (configuredProvider && !explicitProvider) {
-    throw new Error(`SHOT_VIDEO_PROVIDER=${configuredProvider} 不受支持：可灵（Kling）与自定义 VideoHTTP 已于 2026-10-11 删除，请把 .env 里的 SHOT_VIDEO_PROVIDER 改成 Seedance 或 MiniMax。`);
+    throw new Error(`SHOT_VIDEO_PROVIDER=${configuredProvider} 不受支持：可灵（Kling）与自定义 VideoHTTP 已于 2026-10-11 删除，请把 .env 里的 SHOT_VIDEO_PROVIDER 改成 ${SHOT_VIDEO_PROVIDER_NAMES_TEXT}。`);
   }
   const provider = explicitProvider || (hasSeedanceSpecificConfig(env)
     ? "Seedance"
@@ -127,6 +153,33 @@ export function shotVideoRuntimeConfig(provider, env = process.env, requestedMod
       maxInputDataUrlBytes: clean(env.MINIMAX_MAX_REFERENCE_BYTES) || String(50 * 1024 * 1024)
     };
   }
+  if (normalized === "LocalH3") {
+    const model = clean(requestedModel || env.LOCAL_H3_VIDEO_MODEL) || LOCAL_H3_VIDEO_MODELS[0];
+    const contextIrTimeoutMs = positiveIntegerEnv(env.LOCAL_H3_CONTEXT_IR_TIMEOUT_MS, LOCAL_H3_CONTEXT_IR_TIMEOUT_MS);
+    const comfyPollTimeoutMs = positiveIntegerEnv(env.LOCAL_H3_POLL_TIMEOUT_MS, LOCAL_H3_POLL_TIMEOUT_MS);
+    return {
+      provider: "LocalH3",
+      // 本地 H3 没有供应商配置文件：配置只有地址与超时，工作流固定在仓库里（workers/comfyui/）。
+      configPath: "",
+      // ComfyUI 的地址，经 SSH 隧道通常是 http://127.0.0.1:8188。隧道由用户在项目外维持。
+      endpoint: clean(env.LOCAL_H3_COMFYUI_URL),
+      model,
+      // Context-IR 走 MiniMax 开放平台，用的是 MiniMax 的 Key 与区域地址（与云端 H3 同一个账户）。
+      apiKey: clean(env.MINIMAX_API_KEY),
+      contextIrEndpoint: minimaxApiOrigin(env) ? `${minimaxApiOrigin(env)}/v2/h3_context_ir` : "",
+      contextIrPollTemplate: minimaxApiOrigin(env) ? `${minimaxApiOrigin(env)}/v2/query/video_generation/{taskId}` : "",
+      contextIrTimeoutMs: String(contextIrTimeoutMs),
+      providerPreset: "local_h3_comfyui",
+      pollIntervalMs: String(positiveIntegerEnv(env.LOCAL_H3_POLL_INTERVAL_MS, LOCAL_H3_POLL_INTERVAL_MS)),
+      comfyPollTimeoutMs: String(comfyPollTimeoutMs),
+      // 生成器按它给 Durable 看门狗排期，所以是两步之和：Context-IR + ComfyUI 出片。
+      pollTimeoutMs: String(contextIrTimeoutMs + comfyPollTimeoutMs),
+      resolution: shotVideoCodeDefaultResolution("LocalH3", model),
+      maxInputDataUrlBytes: clean(env.MINIMAX_MAX_REFERENCE_BYTES) || String(50 * 1024 * 1024),
+      maxRequestBodyBytes: clean(env.MINIMAX_MAX_REQUEST_BODY_BYTES) || String(64 * 1024 * 1024),
+      promptMaxChars: clean(env.MINIMAX_PROMPT_MAX_CHARS) || "7000"
+    };
+  }
   if (normalized === "Seedance") {
     const model = clean(requestedModel || env.SEEDANCE_VIDEO_MODEL) || SEEDANCE_VIDEO_MODELS[0];
     return {
@@ -150,10 +203,30 @@ export function shotVideoRuntimeConfig(provider, env = process.env, requestedMod
       maxInputDataUrlBytes: clean(env.SEEDANCE_MAX_REFERENCE_BYTES) || String(50 * 1024 * 1024)
     };
   }
-  throw new Error(`不支持镜头视频供应商「${clean(provider) || "空"}」：只支持 Seedance 或 MiniMax。`);
+  throw new Error(`不支持镜头视频供应商「${clean(provider) || "空"}」：只支持 ${SHOT_VIDEO_PROVIDER_NAMES_TEXT}。`);
 }
 
-// 分辨率从哪个环境变量读（2026-10-10）。
+// MiniMax 开放平台的地址前缀（协议 + 主机），取自 MINIMAX_VIDEO_ENDPOINT / MINIMAX_BASE_URL，缺省国内区域。
+// 本地 H3 的 Context-IR 与云端 H3 用同一个区域：Key 只在签发它的区域有效。
+// 地址无效时返回空串：启动时不因它失败（云端 MiniMax 的老用户不受影响），本地 H3 生成时由 worker 明确报错。
+function minimaxApiOrigin(env = process.env) {
+  const configured = clean(env.MINIMAX_VIDEO_ENDPOINT || env.MINIMAX_BASE_URL) || MINIMAX_H3_ENDPOINT;
+  try {
+    return new URL(configured).origin;
+  } catch {
+    return "";
+  }
+}
+
+function positiveIntegerEnv(value, fallback) {
+  const text = clean(value);
+  if (!text) return fallback;
+  const number = Number(text);
+  if (!Number.isInteger(number) || number <= 0) throw new Error(`超时配置必须是正整数毫秒，当前为「${text}」。`);
+  return number;
+}
+
+// 分辨率从哪个环境变量读（2026-10-10）。本地 H3 只有 768P 一档，没有对应的环境变量。
 export const SHOT_VIDEO_RESOLUTION_ENV_NAMES = Object.freeze({
   Seedance: "SEEDANCE_VIDEO_RESOLUTION",
   MiniMax: "MINIMAX_VIDEO_RESOLUTION"
@@ -224,10 +297,16 @@ export function resolveShotVideoRequestResolution({
   return { value: configured.value, explicit: false, source: configured.source };
 }
 
+const SHOT_VIDEO_MODELS_BY_PROVIDER = Object.freeze({
+  Seedance: SEEDANCE_VIDEO_MODELS,
+  MiniMax: MINIMAX_VIDEO_MODELS,
+  LocalH3: LOCAL_H3_VIDEO_MODELS
+});
+
 export function shotVideoProviderCatalog(env = process.env) {
   return Object.fromEntries(SHOT_VIDEO_PROVIDERS.map((provider) => {
     const runtime = shotVideoRuntimeConfig(provider, env);
-    const modelIds = provider === "Seedance" ? SEEDANCE_VIDEO_MODELS : MINIMAX_VIDEO_MODELS;
+    const modelIds = SHOT_VIDEO_MODELS_BY_PROVIDER[provider];
     const directConfigured = Boolean(runtime.endpoint && runtime.apiKey && runtime.model);
     const configured = Boolean(runtime.configPath || directConfigured);
     return [provider, {
@@ -246,11 +325,13 @@ export function shotVideoProviderCatalog(env = process.env) {
   }));
 }
 
-// 两家供应商实际接受的镜头时长。项目不另设偏好：Plan 的 durationSeconds 是唯一权威，
+// 各供应商实际接受的镜头时长。项目不另设偏好：Plan 的 durationSeconds 是唯一权威，
 // 这里只负责回答「这个供应商能不能原样渲染这个时长」，不得钳制、补长或缩短。
+// 本地 H3 与云端 H3 是同一个模型，官方开源说明同为 4–15 秒。
 const SHOT_VIDEO_DURATION_SUPPORT = Object.freeze({
   MiniMax: Object.freeze({ min: 4, max: 15, integer: true }),
-  Seedance: Object.freeze({ min: 4, max: 15, integer: true })
+  Seedance: Object.freeze({ min: 4, max: 15, integer: true }),
+  LocalH3: Object.freeze({ min: 4, max: 15, integer: true })
 });
 
 /** 返回该供应商/模型的时长能力；返回 null 表示项目层面不施加约束。 */
@@ -295,6 +376,7 @@ export function isShotVideoModelAllowed(provider, model) {
   const modelName = clean(model);
   if (normalized === "Seedance") return /^doubao-seedance-2-0(?:-(?:fast|mini))?-\d{6}$/iu.test(modelName);
   if (normalized === "MiniMax") return modelName === "MiniMax-H3";
+  if (normalized === "LocalH3") return LOCAL_H3_VIDEO_MODELS.includes(modelName);
   return false;
 }
 

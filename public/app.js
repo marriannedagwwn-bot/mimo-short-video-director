@@ -1,5 +1,5 @@
 import {
-  isStoryboardPlan, legacyAnimationPlanMessage, legacyAnimationPlanVersion, STORYBOARD_PLAN_VERSION,
+  isStoryboardPlan, legacyAnimationPlanMessage, legacyAnimationPlanVersion, shotPromptTarget, STORYBOARD_PLAN_VERSION,
   storyboardPromptArtifactId, storyboardPromptMatches, storyboardUsesPreviousFrames
 } from "./storyboard-plan.js";
 import { renderStoryboard } from "./storyboard-render.js";
@@ -365,18 +365,20 @@ const MODEL_STAGE_DEFS = [
   { key: REFERENCE_REWRITE_STAGE, label: "主题变体", hint: "看抽帧图和去配乐后的台词，写原片拆解和几篇完整剧本", capability: "看图写稿", capabilityKind: "vision", optional: true },
   { key: "characterReference", label: "人物图修正", hint: "根据上传图片修正角色描述", capability: "视觉模型", capabilityKind: "vision" },
   { key: "imageGeneration", label: "图片生成", hint: "角色参考图", capability: "图片生成", capabilityKind: "image", providerLocked: true, optional: true },
-  { key: "shotVideo", label: "镜头视频", hint: "全能参考单镜头视频候选", capability: "视频生成", capabilityKind: "video", providers: ["Seedance", "MiniMax"], optional: true }
+  { key: "shotVideo", label: "镜头视频", hint: "全能参考单镜头视频候选", capability: "视频生成", capabilityKind: "video", providers: ["Seedance", "MiniMax", "LocalH3"], optional: true }
 ];
 const MEDIA_INPUT_MODEL_STAGES = new Set(["analysis", "reconstruction", "visualGuardrails", "characterReference"]);
 // 在本工作流只接纯文本的文本供应商：要看图或视频的阶段不列出它们（服务端与客户端各有一道同样的关）。
 const TEXT_ONLY_MODEL_PROVIDERS = new Set(["DeepSeek", "Claude"]);
 const SHOT_VIDEO_PROVIDER_LABELS = {
   Seedance: "Seedance 2.0",
-  MiniMax: "MiniMax H3"
+  MiniMax: "MiniMax H3",
+  LocalH3: "本地 H3（ComfyUI）"
 };
 const SHOT_VIDEO_PROVIDER_EYEBROWS = {
   Seedance: "SEEDANCE 2.0",
-  MiniMax: "MINIMAX H3"
+  MiniMax: "MINIMAX H3",
+  LocalH3: "本地 H3"
 };
 const MODEL_OPTION_CATALOG = {
   Qwen: {
@@ -409,6 +411,10 @@ const MODEL_OPTION_CATALOG = {
   },
   MiniMax: {
     shotVideo: ["MiniMax-H3"]
+  },
+  // 本地 H3（2026-10-25）：模型 ID 是 ComfyUI 里主模型权重的文件名，与 src/shot-video-providers.js 的清单一致。
+  LocalH3: {
+    shotVideo: ["minimax_h3_ref2va_pruned_int8_convrot"]
   }
 };
 
@@ -4968,7 +4974,7 @@ async function updateShotVideoGeneratorPreview(options = {}) {
 function currentStoryboardPromptKey(context) {
   if (!context?.variant) throw new Error("当前分镜不可用");
   return JSON.stringify({ context: currentPlanProductionContext(context.variant.id), shotId: context.shot.shotId,
-    target: shotVideoSetting(), writer: effectiveStageSetting("animationPlan") });
+    target: shotPromptTarget(shotVideoSetting()), writer: effectiveStageSetting("animationPlan") });
 }
 
 async function requestStoryboardShotPrompt(context, regenerate = false) {
@@ -4977,7 +4983,8 @@ async function requestStoryboardShotPrompt(context, regenerate = false) {
   const productionContext = currentPlanProductionContext(context.variant.id);
   const artifactId = storyboardPromptArtifactId(context.variant.id, context.shot.shotId);
   const cached = state.shotVideoPrompts?.[artifactId];
-  const target = shotVideoSetting(), writer = effectiveStageSetting("animationPlan");
+  // 本地 H3 与云端 H3 共用一份单镜提示词（shotPromptTarget）：在两者之间切换不触发重写。
+  const target = shotPromptTarget(shotVideoSetting()), writer = effectiveStageSetting("animationPlan");
   if (!regenerate && storyboardPromptMatches(cached, { planDigest: productionContext.planDigest,
     provider: target.provider, model: target.model, textProvider: writer.provider, textModel: writer.model })) return cached;
   const pending = (async () => {
@@ -5875,7 +5882,19 @@ function renderCurrentShotVideoResult(shotId) {
   const boundaryHtml = stateItem.boundaryWarning ? `<p class="warn">${escape(stateItem.boundaryWarning)}</p>` : "";
   if (!videos.length) return `${continuityHtml}${boundaryHtml}<p>视频已生成，但未返回可播放地址。</p>`;
   const style = shotVideoAspectStyle(shotFrameContext(shotId)?.plan?.productionStrategy?.targetAspectRatio);
-  return `<div class="shot-video-tiles" style="${escape(style)}">${shotVideoCandidateCardsHtml(shotId, stateItem)}</div>${continuityHtml}${boundaryHtml}`;
+  return `<div class="shot-video-tiles" style="${escape(style)}">${shotVideoCandidateCardsHtml(shotId, stateItem)}</div>${continuityHtml}${boundaryHtml}${shotVideoContextIrHtml(stateItem)}`;
+}
+
+// 本地 H3（2026-10-25）：发给显卡的不是单镜提示词原文，而是 MiniMax Context-IR 整理过的英文结构化提示词。
+// 回执里有全文，这里折叠着给人看；多条候选共用同一份，只显示一次。
+function shotVideoContextIrHtml(stateItem) {
+  const contextIr = shotVideoResultVideos(stateItem).map((video) => video?.receipt?.contextIr).find((item) => item?.expandedPrompt);
+  if (!contextIr) return "";
+  const tokens = Number(contextIr.usage?.total_tokens) > 0 ? `，用量 ${Number(contextIr.usage.total_tokens).toLocaleString()} tokens` : "";
+  return `<details class="shot-video-context-ir">
+    <summary>本地 H3 实际用的提示词（MiniMax Context-IR 扩写${escape(tokens)}）</summary>
+    <pre>${escape(contextIr.expandedPrompt)}</pre>
+  </details>`;
 }
 
 // ---- 镜头视频「之前生成的版本」（2026-10-24）----
@@ -6343,6 +6362,9 @@ function renderShotVideoResolutionControl(resolution = shotVideoResolutionState(
   if (!resolution.ready) {
     hint.textContent = `服务端配置的默认分辨率不能用于这个模型：${defaultInfo.error}。请先选一个分辨率。`;
     hint.className = "shot-video-resolution-hint warn";
+  } else if (resolution.setting.provider === "LocalH3") {
+    hint.textContent = "本地 H3 只有 768P。出片前会先调一次 MiniMax Context-IR 整理提示词（约 5 毛、约 2 分钟），提示词和参考图会发给 MiniMax；之后在你自己的显卡上出片，要先开着 SSH 隧道。";
+    hint.className = "shot-video-resolution-hint";
   } else {
     hint.textContent = "分辨率越高，供应商收费越高、生成越慢。";
     hint.className = "shot-video-resolution-hint";
@@ -6378,6 +6400,7 @@ function shotVideoResultLabel(video = {}, result = {}) {
   // 型号 ID 太长又与供应商名重复（「Seedance 2.0 doubao-seedance-2-0-260128」）：已登记的三档 Seedance 与 H3 写成短名。
   if (provider === "Seedance" && /seedance-2-0/u.test(model)) return `Seedance 2.0 ${/fast/u.test(model) ? "fast" : /mini/u.test(model) ? "mini" : "标准版"}`;
   if (provider === "MiniMax" && model === "MiniMax-H3") return "MiniMax H3";
+  if (provider === "LocalH3") return /int8/u.test(model) ? "本地 H3 INT8" : "本地 H3";
   return model ? `${shotVideoProviderLabel(provider)} ${model}` : shotVideoProviderLabel(provider);
 }
 
@@ -6420,7 +6443,7 @@ function renderModelSettings() {
         <small>默认：${escape(modelDisplayLabel(defaultSetting.provider, defaultSetting.model))}<br>${escape(stage.hint)}</small>
       </div>
       <select data-model-provider="${escape(stage.key)}"${stage.providerLocked ? " disabled" : ""}>
-        ${providerOptions.map((provider) => `<option value="${escape(provider)}"${provider === selectedProvider ? " selected" : ""}>${escape(provider)}</option>`).join("")}
+        ${providerOptions.map((provider) => `<option value="${escape(provider)}"${provider === selectedProvider ? " selected" : ""}>${escape(provider === "LocalH3" ? "本地 H3" : provider)}</option>`).join("")}
       </select>
       <div class="model-picker">
         <select data-model-name="${escape(stage.key)}">
@@ -6473,6 +6496,7 @@ function modelSeriesLabel(provider, model) {
   if (provider === "Jimeng" && (match = id.match(/seedream-(\d+)-(\d+)/iu))) return `Seedream ${match[1]}.${match[2]}`;
   if (provider === "Seedance" && (match = id.match(/seedance-(\d+)-(\d+)/iu))) return `Seedance ${match[1]}.${match[2]}`;
   if (provider === "MiniMax" && (match = id.match(/^minimax-(h\d+)/iu))) return `MiniMax ${match[1].toUpperCase()}`;
+  if (provider === "LocalH3" && /^minimax_h3_/iu.test(id)) return "本地 H3";
   return MODEL_SERIES_OTHER_LABEL;
 }
 // 系列按目录里最靠前的成员排序，组内同理；目录外（接口列出来的）型号排在后面，「其他型号」永远垫底。
@@ -7923,7 +7947,7 @@ function directorAgentPlanFacts(variantId, plan) {
   if (!variantId || !plan) return null;
   const artifactId = animationPlanArtifactId(variantId);
   const productionContext = planProductionContext(state.production, artifactId);
-  const target = shotVideoSetting();
+  const target = shotPromptTarget(shotVideoSetting());
   const writer = effectiveStageSetting("animationPlan");
   const shots = (plan.shotPlan || []).map((shot) => {
     const shotId = String(shot.shotId || "");

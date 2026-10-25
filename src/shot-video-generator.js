@@ -27,10 +27,13 @@ import {
   assertShotVideoDurationSupported,
   inferShotVideoProvider,
   isShotVideoModelAllowed,
+  LOCAL_H3_CONTEXT_IR_ERROR_PREFIX,
+  LOCAL_H3_VIDEO_REFERENCE_UNSUPPORTED_MESSAGE,
   normalizeShotVideoGenerationMode,
   normalizeShotVideoProvider,
   resolveShotVideoRequestResolution,
   resolveShotVideoSetting,
+  SHOT_VIDEO_PROVIDER_NAMES_TEXT,
   shotVideoRuntimeConfig
 } from "./shot-video-providers.js";
 import { ProductionStateError } from "./production-lineage.js";
@@ -55,11 +58,11 @@ export function normalizeShotVideoAspectRatio(value, { defaultValue = "9:16" } =
 
 export async function generateShotVideo(options = {}) {
   const shot = options.shot || {};
-  // 只剩 Seedance 与 MiniMax。显式点名了别的供应商（例如已删除的可灵 / VideoHTTP）就明确失败，
+  // 只认 Seedance、MiniMax 与本地 H3。显式点名了别的供应商（例如已删除的可灵 / VideoHTTP）就明确失败，
   // 不悄悄改用默认供应商。
   const requestedProviderName = String(options.videoProvider || "").trim();
   if (requestedProviderName && !normalizeShotVideoProvider(requestedProviderName)) {
-    throw new ShotVideoConfigError(`不支持镜头视频供应商“${requestedProviderName}”：只支持 Seedance 或 MiniMax。`);
+    throw new ShotVideoConfigError(`不支持镜头视频供应商“${requestedProviderName}”：只支持 ${SHOT_VIDEO_PROVIDER_NAMES_TEXT}。`);
   }
   const requestedSetting = resolveShotVideoSetting({
     provider: options.videoProvider,
@@ -76,7 +79,7 @@ export async function generateShotVideo(options = {}) {
   // 原来「给了配置文件、认不出是哪家、也没指定供应商」会当成自定义 VideoHTTP；VideoHTTP 已删除，
   // 这里明确失败，不拿默认供应商去套一份认不出的配置文件。
   if (options.configPath && !explicitProvider && !configProvider) {
-    throw new ShotVideoConfigError(`供应商配置文件 ${options.configPath} 认不出是 Seedance 还是 MiniMax（看 videoModel / providerPreset），请求也没有指定供应商。`);
+    throw new ShotVideoConfigError(`供应商配置文件 ${options.configPath} 认不出是 ${SHOT_VIDEO_PROVIDER_NAMES_TEXT} 中的哪一家（看 videoModel / providerPreset），请求也没有指定供应商。`);
   }
   const videoProvider = explicitProvider || configProvider || requestedSetting.provider;
   const providerDefaultModel = shotVideoRuntimeConfig(videoProvider).model;
@@ -93,6 +96,8 @@ export async function generateShotVideo(options = {}) {
   const continuityReferenceMode = normalizeShotVideoContinuityReferenceMode(options.continuityReferenceMode);
   const aspectRatio = normalizeShotVideoAspectRatio(options.aspectRatio);
   const miniMaxH3Runtime = videoProvider === "MiniMax" && videoModel === "MiniMax-H3";
+  // 本地 H3 与云端 H3 是同一个模型：混合参考素材总数同样最多 12 项（Context-IR 也按这个收）。
+  const localH3Runtime = videoProvider === "LocalH3";
   // 镜头时长由 Plan 唯一决定；这里只复核当前供应商能不能原样渲染它。
   // H3 保留自己的诊断码，其余供应商走统一能力表，都不做任何钳制。
   if (miniMaxH3Runtime) {
@@ -124,12 +129,21 @@ export async function generateShotVideo(options = {}) {
     throw new ShotVideoConfigError("上一镜抽帧缺少当前 Plan 签发的受信视频来源。");
   }
   if (!providerAuthConfigured(config, providerRuntime)) {
-    throw new ShotVideoConfigError(`未配置 ${videoProvider} API Key。请设置对应 provider API Key，或在 provider config 中提供认证信息。`);
+    throw new ShotVideoConfigError(localH3Runtime
+      ? "未配置 MINIMAX_API_KEY：本地 H3 出片前要先调 MiniMax 的 Context-IR 预处理提示词。"
+      : `未配置 ${videoProvider} API Key。请设置对应 provider API Key，或在 provider config 中提供认证信息。`);
   }
   if (!videoEndpointConfigured(config, providerRuntime)) {
-    throw new ShotVideoConfigError(`未配置 ${videoProvider} 全能参考视频生成服务。请设置对应 provider endpoint/API Key，或设置 provider config 指向有效 JSON。`);
+    throw new ShotVideoConfigError(localH3Runtime
+      ? "未配置本地 H3 的 ComfyUI 地址（LOCAL_H3_COMFYUI_URL，经 SSH 隧道通常是 http://127.0.0.1:8188）。"
+      : `未配置 ${videoProvider} 全能参考视频生成服务。请设置对应 provider endpoint/API Key，或设置 provider config 指向有效 JSON。`);
   }
   assertAllReferenceRequestSize(options);
+  // 本地 H3 第一版不接参考视频（服务端建任务前已拦一次，这里是直接调用本函数时的第二道，在解码素材之前）。
+  if (localH3Runtime && (Array.isArray(options.referenceAssets) ? options.referenceAssets : []).some((asset) =>
+    String(asset?.mediaType || String(asset?.dataUrl || "").match(/^data:([a-z]+)\//iu)?.[1] || "").toLowerCase() === "video")) {
+    throw new ShotVideoConfigError(LOCAL_H3_VIDEO_REFERENCE_UNSUPPORTED_MESSAGE);
+  }
   // 分辨率（2026-10-10）：服务端建任务前已经校验过一次；这里在建工作目录、调用供应商之前，
   // 按实际读到的供应商配置文件再核对一次（直接调用本函数的路径、只有配置文件知道默认值的情况）。
   // 只有用户这次明确选了才写进发给 worker 的请求；没选时请求逐字不变，由 worker 按配置决定。
@@ -185,7 +199,7 @@ export async function generateShotVideo(options = {}) {
       ...(continuityReference?.artifacts || [])
     ];
     validateAllReferenceArtifacts(inputArtifacts, {
-      maxTotal: miniMaxH3Runtime ? MINIMAX_H3_MAX_TOTAL_ASSETS : Number.POSITIVE_INFINITY
+      maxTotal: miniMaxH3Runtime || localH3Runtime ? MINIMAX_H3_MAX_TOTAL_ASSETS : Number.POSITIVE_INFINITY
     });
     // 参考素材清单前置：服务端已经知道每张素材是什么，不写进正文模型就无从分辨。
     // 放在正文之前而不是之后，是为了让 backgroundMusicMode=none 的禁配乐句仍然是
@@ -201,6 +215,9 @@ export async function generateShotVideo(options = {}) {
       .filter(Boolean)
       .join("\n");
     const videos = [];
+    // 本地 H3：第一条候选的 worker 调过 Context-IR 后，后面几条复用同一份扩写稿（同一提示词、同一组素材），
+    // 不再每条多花一次钱。worker 会核对摘要再用。
+    let localH3ContextIr = null;
     for (let index = 0; index < count; index += 1) {
       // ② 提交这一条候选给供应商之前：过期就不再产生新的付费调用。
       await assertCurrentOrDiscard();
@@ -219,9 +236,14 @@ export async function generateShotVideo(options = {}) {
         prompt: effectiveVideoPrompt,
         resolution: resolution.explicit ? resolution.value : ""
       });
+      if (localH3Runtime && localH3ContextIr) request.contextIr = localH3ContextIr;
       const providerTimeoutMs = Number(providerRuntime.pollTimeoutMs || config.pollTimeoutMs || 900_000);
       await beforeDurableProviderCall(`video_provider_candidate_${index + 1}`, providerTimeoutMs);
       const receipt = await runGenericWorker({ request, outputPath, workDir, configPath, workerRunner: options.workerRunner, lifetimeFile: options.lifetimeFile });
+      if (localH3Runtime && !localH3ContextIr && typeof receipt?.contextIr?.expandedPrompt === "string") {
+        const { taskId, endpoint, usage, expandedPrompt, expandedPromptSha256 } = receipt.contextIr;
+        localH3ContextIr = { taskId, endpoint, usage, expandedPrompt, expandedPromptSha256 };
+      }
       await afterDurableProviderCall(`video_provider_candidate_${index + 1}_returned`, {
         candidateIndex: index,
         candidateCount: count
@@ -518,9 +540,11 @@ async function runGenericWorker({ request, outputPath, workDir, configPath, work
     const message = String(error.stderr || error.message || "生成失败").trim();
     const providerError = new ShotVideoProviderError(message);
     // 供应商与模型带上，错误出口才能查对应厂商的官方错误码表。
-    // 纯诊断信息，不参与任何控制流。
-    providerError.provider = String(request.provider || "");
-    providerError.model = String(request.model || "");
+    // 纯诊断信息，不参与任何控制流。本地 H3 在 Context-IR 那一步出的错是 MiniMax 返回的，记到 MiniMax 名下
+    // 才查得到它的码表；ComfyUI 那一步的错误没有官方码表，按 LocalH3 记、原文照显示。
+    const contextIrFailure = request.provider === "LocalH3" && message.includes(LOCAL_H3_CONTEXT_IR_ERROR_PREFIX);
+    providerError.provider = contextIrFailure ? "MiniMax" : String(request.provider || "");
+    providerError.model = contextIrFailure ? "MiniMax-H3" : String(request.model || "");
     throw providerError;
   }
   return readJsonIfExists(receiptPath);

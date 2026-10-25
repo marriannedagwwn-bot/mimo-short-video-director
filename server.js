@@ -17,6 +17,7 @@ import {
   isStoryboardPlan,
   legacyAnimationPlanMessage,
   legacyAnimationPlanVersion,
+  shotPromptTarget,
   storyboardPromptArtifactId
 } from "./public/storyboard-plan.js";
 import { CHARACTER_BOUNDARY_WARNING_PREFIX, characterPromptBoundaryMismatch, characterReferenceBoundaryMismatch, ensureCharacterPromptMatchesBoundary, ensureStoryCandidateContract, ensureStoryEntryCandidateContract, ensureThemeVariantsMatchProfile, extractFixedCharacterName, InputError, OutputContractError, requireAnimationPlanAspectRatio } from "./src/validation.js";
@@ -26,9 +27,13 @@ import { resolveAuthoritativeShotVideoInput, resolveAuthoritativeShotVideoRefere
 import {
   isShotVideoGenerationModeSupported,
   isShotVideoModelAllowed,
+  LOCAL_H3_VIDEO_REFERENCE_UNSUPPORTED_CODE,
+  LOCAL_H3_VIDEO_REFERENCE_UNSUPPORTED_MESSAGE,
   normalizeShotVideoProvider,
   resolveShotVideoRequestResolution,
   resolveShotVideoSetting,
+  SHOT_VIDEO_PROVIDER_NAMES_TEXT,
+  SHOT_VIDEO_PROVIDERS,
   shotVideoDefaultSetting,
   shotVideoProviderCatalog,
   shotVideoRuntimeConfig
@@ -1742,8 +1747,9 @@ function shotVideoPromptTaskDefinition({ projectId, runId, input }) {
       assertCompatibleProductionContext(input.productionContext, { projectId, runId, entry });
       assertSupportedAnimationPlan(entry.content);
       if (!isStoryboardPlan(entry.content)) throw new InputError("只有新版自主分镜需要单独生成镜头提示词");
+      // 本地 H3 与云端 H3 共用一份单镜提示词：目标统一记成云端 H3（shotPromptTarget，页面同一份判定）。
       return { plan: structuredClone(entry.content), shotId, planDigest: entry.lineage.contentDigest,
-        target: { provider: target.provider, model: target.model }, modelOverrides: input.modelOverrides };
+        target: shotPromptTarget(target), modelOverrides: input.modelOverrides };
     },
     invoke: (trustedInput) => animationPromptCapture.run({ route: "shotVideoPrompt", variantId, provider: "" }, () => workflow.createShotVideoPrompt(trustedInput))
   });
@@ -1756,6 +1762,13 @@ function shotVideoTaskDefinition({ projectId, runId, input }) {
   const planArtifactId = `animationPlan:${variantId}`;
   const setting = shotVideoRequestSetting(input);
   const resolution = shotVideoRequestResolution(input, setting);
+  // 本地 H3 第一版不接参考视频：建任务之前就 400，不建任务、不调 Context-IR。
+  if (setting.provider === "LocalH3" && (input.referenceAssets || []).some((asset) => String(asset?.mediaType || "").toLowerCase() === "video")) {
+    throw new ProductionStateError(LOCAL_H3_VIDEO_REFERENCE_UNSUPPORTED_MESSAGE, {
+      code: LOCAL_H3_VIDEO_REFERENCE_UNSUPPORTED_CODE,
+      httpStatus: 400
+    });
+  }
   return artifactRouteTaskDefinition({
     projectId,
     runId,
@@ -2620,20 +2633,20 @@ function shotVideoRequestSetting(body = {}) {
   const requestedModel = overrideModel || String(body.videoModel || "").trim();
   const normalizedProvider = normalizeShotVideoProvider(requestedProvider);
   if (requestedProvider && !normalizedProvider) {
-    throw new ShotVideoConfigError(`不支持镜头视频供应商“${requestedProvider}”：只支持 Seedance 或 MiniMax（可灵与自定义 VideoHTTP 已于 2026-10-11 删除）。`);
+    throw new ShotVideoConfigError(`不支持镜头视频供应商“${requestedProvider}”：只支持 ${SHOT_VIDEO_PROVIDER_NAMES_TEXT}（可灵与自定义 VideoHTTP 已于 2026-10-11 删除）。`);
   }
   // 原来「只给 configPath、不给供应商」会走按配置文件推断的通用 worker 路由（只服务自定义 VideoHTTP），
   // 已随 VideoHTTP 删除。这里明确拒绝，不悄悄改用默认供应商去读那份配置文件。
   if (String(body.configPath || "").trim() && !requestedProvider) {
-    throw new ShotVideoConfigError("指定供应商配置文件（configPath）时必须同时指定镜头视频供应商（Seedance 或 MiniMax）。");
+    throw new ShotVideoConfigError(`指定供应商配置文件（configPath）时必须同时指定镜头视频供应商（${SHOT_VIDEO_PROVIDER_NAMES_TEXT}）。`);
   }
 
   const setting = resolveShotVideoSetting({
     provider: requestedProvider,
     model: requestedModel
   });
-  if (!["Seedance", "MiniMax"].includes(setting.provider)) {
-    throw new ShotVideoConfigError(`不支持镜头视频供应商“${setting.provider || requestedProvider}”：只支持 Seedance 或 MiniMax。`);
+  if (!SHOT_VIDEO_PROVIDERS.includes(setting.provider)) {
+    throw new ShotVideoConfigError(`不支持镜头视频供应商“${setting.provider || requestedProvider}”：只支持 ${SHOT_VIDEO_PROVIDER_NAMES_TEXT}。`);
   }
   if (!isShotVideoModelAllowed(setting.provider, setting.model)) {
     throw new ShotVideoConfigError(`${setting.provider} 不支持镜头视频模型“${setting.model}”。`);

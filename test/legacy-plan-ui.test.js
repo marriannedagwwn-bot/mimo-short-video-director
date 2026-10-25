@@ -151,7 +151,7 @@ test("镜头视频只剩全能参考：请求固定 generationMode=all_reference
   assert.match(html, /全能参考：图片、视频、音频只作参考，不锁定精确首尾帧。/u);
 });
 
-test("镜头视频供应商只有 Seedance / MiniMax，没选过时兜底 Seedance", async () => {
+test("镜头视频供应商是 Seedance / MiniMax / 本地 H3，没选过时兜底 Seedance", async () => {
   const app = await loadAppUi();
   app.state.modelStages = {};
   app.state.modelOverrides = {};
@@ -159,7 +159,7 @@ test("镜头视频供应商只有 Seedance / MiniMax，没选过时兜底 Seedan
   app.openModelSettings();
   const row = app.elements.modelStageList.innerHTML.match(/<div class="model-stage-row" data-model-stage="shotVideo">([\s\S]*?)<\/select>/u)?.[1];
   assert.ok(row, "模型设置里有镜头视频这一行");
-  assert.deepEqual([...row.matchAll(/<option value="([^"]+)"/gu)].map((match) => match[1]), ["Seedance", "MiniMax"]);
+  assert.deepEqual([...row.matchAll(/<option value="([^"]+)"/gu)].map((match) => match[1]), ["Seedance", "MiniMax", "LocalH3"]);
   assert.match(row, /<option value="Seedance" selected>/u);
   assert.doesNotMatch(app.elements.modelStageList.innerHTML, /Kling|VideoHTTP|可灵/u);
 });
