@@ -5001,7 +5001,8 @@ async function confirmGenerateShotVideo() {
     await generateShotVideo(shotId, promptOverride, { count, throwOnError: true });
     assertWorkspaceCurrent(workspaceEpoch);
     const actualCount = shotVideoStateItem(shotId)?.result?.videos?.length || count;
-    setShotVideoStatus(`已生成 ${actualCount} 条视频候选，可选择一条设为当前镜头视频。`, "ready");
+    const boundaryWarning = shotVideoStateItem(shotId)?.boundaryWarning || "";
+    setShotVideoStatus(`已生成 ${actualCount} 条视频候选，可选择一条设为当前镜头视频。${boundaryWarning}`, boundaryWarning ? "warn" : "ready");
   } catch (error) {
     if (!browserWorkspace.isCurrent(workspaceEpoch)) return;
     setShotVideoStatus(
@@ -5270,7 +5271,7 @@ async function generateShotVideo(shotId, promptOverride = "", options = {}) {
       referenceAssets,
       productionContext
     }));
-    await waitForDurableTask(created.task, (current) => {
+    const task = await waitForDurableTask(created.task, (current) => {
       const completed = Number.isInteger(Number(current.progress?.candidateIndex))
         ? Number(current.progress.candidateIndex) + 1
         : Number(current.progress?.completedCandidates) || 0;
@@ -5287,8 +5288,14 @@ async function generateShotVideo(shotId, promptOverride = "", options = {}) {
     const readyResult = run.latestArtifacts?.[mediaArtifactId]?.content;
     if (!readyResult || readyResult.status !== "ready") throw new Error("视频任务完成后没有找到 ready shotVideo Artifact。");
     assertPlanProductionContextCurrent(productionContext);
-    setShotVideoStateItem(shotId, readyResult, variant.id);
-    setAnimationStatus(`${shotId} 镜头视频已生成 ${readyResult.result?.videos?.length || count} 条候选。`, "ready");
+    // 角色边界提醒（2026-10-25 起镜头视频只提醒、不拦截）只挂在页面状态上，不进 Artifact：
+    // 「设为当前」提交这一镜状态前会剥掉它，刷新后从服务端读回的结果里也没有它。
+    const boundaryWarning = (task.notices || []).join("；");
+    setShotVideoStateItem(shotId, boundaryWarning ? { ...readyResult, boundaryWarning } : readyResult, variant.id);
+    setAnimationStatus(
+      `${shotId} 镜头视频已生成 ${readyResult.result?.videos?.length || count} 条候选。${boundaryWarning}`,
+      boundaryWarning ? "warn" : "ready"
+    );
     scheduleShotVideoHistoryRefresh();
   } catch (error) {
     if (!browserWorkspace.isCurrent(workspaceEpoch)) return;
@@ -5435,7 +5442,9 @@ async function selectShotVideoCandidate(shotId, candidateIndexValue) {
   try {
     const mediaArtifactId = shotVideoArtifactId(variant.id, shotId);
     const currentMediaLineage = state.production.artifacts[mediaArtifactId];
-    const updatedStateItem = structuredClone(stateItem);
+    // 角色边界提醒只用于展示，提交前剥掉（§2.8）。
+    const { boundaryWarning: _boundaryWarning, ...stateWithoutWarning } = stateItem;
+    const updatedStateItem = structuredClone(stateWithoutWarning);
     updatedStateItem.status = "ready";
     updatedStateItem.selectedIndex = selectedIndex;
     updatedStateItem.result.selectedIndex = selectedIndex;
@@ -5490,9 +5499,10 @@ function renderCurrentShotVideoResult(shotId) {
   const continuityHtml = continuityReceipt?.mode === SHOT_VIDEO_CONTINUITY_PREVIOUS_SHOT_FRAMES
     ? `<p class="ready">连续性参考：${escape(continuityReceipt.sourceShotId)} 均匀抽帧，共 ${escape(continuityReceipt.frameCount)} 张普通参考图。</p>`
     : "";
-  if (!videos.length) return `${continuityHtml}<p>视频已生成，但未返回可播放地址。</p>`;
+  const boundaryHtml = stateItem.boundaryWarning ? `<p class="warn">${escape(stateItem.boundaryWarning)}</p>` : "";
+  if (!videos.length) return `${continuityHtml}${boundaryHtml}<p>视频已生成，但未返回可播放地址。</p>`;
   const style = shotVideoAspectStyle(shotFrameContext(shotId)?.plan?.productionStrategy?.targetAspectRatio);
-  return `<div class="shot-video-tiles" style="${escape(style)}">${shotVideoCandidateCardsHtml(shotId, stateItem)}</div>${continuityHtml}`;
+  return `<div class="shot-video-tiles" style="${escape(style)}">${shotVideoCandidateCardsHtml(shotId, stateItem)}</div>${continuityHtml}${boundaryHtml}`;
 }
 
 // ---- 镜头视频「之前生成的版本」（2026-10-24）----

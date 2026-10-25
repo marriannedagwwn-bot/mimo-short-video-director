@@ -5,8 +5,8 @@ import { ensureAnimationPlanMatchesProfile, OutputContractError } from "../src/v
 import { minimalStoryboardPlan } from "./helpers/minimal-storyboard-plan.js";
 
 // 原来这里还有一组走旧 3.0 Foundation 的 ensureAnimationPlanMatchesProfile 用例（连同 Foundation 局部纠错的
-// 否定词正则回归），已随 3.0 分镜删除（2026-10-11）。成片渲染链路走的是 characterReferenceBoundaryMismatch
-// （/api/generate-shot-video 经由 ensureCharacterReferenceMatchesBoundary 硬失败），它此前同样不放行否定语境；
+// 否定词正则回归），已随 3.0 分镜删除（2026-10-11）。镜头视频走的是 characterReferenceBoundaryMismatch
+// （2026-10-25 之前经由 ensureCharacterReferenceMatchesBoundary 硬失败，之后只提醒），它此前同样不放行否定语境；
 // 4.0 分镜签发与保留下来的 ensureAnimationPlanMatchesProfile 的 4.0 分支用的也是它。
 // 真实回放：appearancePrompt 结尾写「无企鹅服装，无动物拟态服装」——模型在服从边界，
 // 却被判「混入全局边界禁止特征」，整条角色参考在渲染前被拦死。
@@ -36,7 +36,7 @@ function reference(appearancePrompt) {
   };
 }
 
-test("成片渲染链路的角色参考检查同样放行否定约束", async () => {
+test("镜头视频与分镜签发共用的角色参考检查同样放行否定约束", async () => {
   const { characterReferenceBoundaryMismatch, ensureCharacterReferenceMatchesBoundary } =
     await import("../src/validation.js");
 
@@ -57,7 +57,7 @@ test("成片渲染链路的角色参考检查同样放行否定约束", async ()
   );
 });
 
-test("成片渲染链路仍然拒绝真正的越界，否定放行不是免检", async () => {
+test("角色参考检查仍然判出真正的越界，否定放行不是免检", async () => {
   const { characterReferenceBoundaryMismatch, ensureCharacterReferenceMatchesBoundary } =
     await import("../src/validation.js");
 
@@ -83,7 +83,7 @@ test("成片渲染链路仍然拒绝真正的越界，否定放行不是免检",
 });
 
 // ensureAnimationPlanMatchesProfile 只保留 4.0 分支（另一个会话的「一句话修改」会调用它）：
-// 角色参考走与成片渲染链路同一个判定，旧 2.0/3.0 Plan 一律按版本明确拒绝，不再静默放过。
+// 角色参考走与镜头视频同一个判定，旧 2.0/3.0 Plan 一律按版本明确拒绝，不再静默放过。
 test("保留的 ensureAnimationPlanMatchesProfile：4.0 角色参考同样放行否定约束，旧 Plan 按版本拒绝", () => {
   const planWith = (appearancePrompt) => {
     const plan = minimalStoryboardPlan({ characterName: "小白子" });

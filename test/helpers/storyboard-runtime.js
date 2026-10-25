@@ -9,19 +9,27 @@ import { lineageRef } from "../../src/production-lineage.js";
 import { storyboardDesignFromPlan } from "../../src/storyboard-contract.js";
 import { fullStoryCharacterRegistryInput, mockFullStoryCharacterRegistry } from "../../src/full-story-character-registry.js";
 import { ONE_SENTENCE_EDIT_PROMPT_MARKER } from "../../src/one-sentence-edit-prompts.js";
+import { sealGlobalCharacterBoundary } from "../../src/character-boundary.js";
 
 const listen = server => new Promise(resolve=>server.listen(0,"127.0.0.1",()=>resolve(server.address().port)));
 const pause = ms => new Promise(resolve=>setTimeout(resolve,ms));
 
 // Explicit protocol fixture. No story in this harness is a real-model result.
 // env：额外覆盖服务端的环境变量（设成空串就是钉死为空，服务端读 .env 时不会再填）。
-export async function createStoryboardRuntime({ env: envOverrides = {} } = {}) {
+// transformBoundary：改写演示边界（去掉签发字段后的 fixedCharacterBoundary），再用同一把钥匙按同一份上游重新签发；
+// 演示边界的禁止写法是空的，要测「命中禁止写法」就得自己加。剧情与分镜按改写后的边界生成。
+export async function createStoryboardRuntime({ env: envOverrides = {}, transformBoundary = null } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(),"mimo-storyboard-runtime-"));
   const workflow = new WorkflowService();
   const input = {frames:Array.from({length:3},(_,timestamp)=>({timestamp,dataUrl:"data:image/jpeg;base64,AA=="})),
     metadata:{duration:60,width:1920,height:1080,name:"协议测试"},count:4,
     creatorProfile:{fixedCharacter:"阿岚，社区修理师",vertical:"动画",constraints:""}};
   const upstream=await workflow.run(input),variant=upstream.themeVariants.variants[0];
+  if(transformBoundary){
+    const {sourceDigest:_s,boundaryDigest:_d,boundarySignature:_g,...raw}=upstream.visualGuardrails.fixedCharacterBoundary;
+    upstream.visualGuardrails=sealGlobalCharacterBoundary({...upstream.visualGuardrails,fixedCharacterBoundary:transformBoundary(raw)},
+      {...upstream,creatorProfile:input.creatorProfile},workflow.characterBoundaryKey);
+  }
   const fullStory=await workflow.createFullStory({...input,...upstream,variant});
   const plan=await workflow.createAnimationPlan({...input,...upstream,variant,fullStory,animationPlanVersion:"4.0",targetAspectRatio:"16:9",backgroundMusicEnabled:false});
   const video=await workflow.createShotVideoPrompt({plan,shotId:plan.shotPlan[0].shotId,planDigest:"fixture",target:{provider:"Seedance",model:"doubao-seedance-2-0-260128"}});

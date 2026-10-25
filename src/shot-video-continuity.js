@@ -12,6 +12,7 @@ import {
   SHOT_VIDEO_CONTINUITY_PREVIOUS_SHOT_FRAMES
 } from "../public/shot-video-continuity.js";
 import { lineageRef, ProductionStateError } from "./production-lineage.js";
+import { characterReferenceBoundaryMismatch, InputError } from "./validation.js";
 import {
   characterReferenceAudioClips,
   shotRelatedCharacterAudioClips
@@ -91,6 +92,33 @@ export function resolveAuthoritativeShotVideoInput({
     characterReferences: structuredClone(plan?.characterReferencePrompts || []),
     planVariantId
   };
+}
+
+// 镜头视频这一步对角色参考的写法偏差只提醒、不拦截（2026-10-25，用户决定）。判定仍是
+// characterReferenceBoundaryMismatch 那一份，一字未改；返回空串即合规，非空就是给用户看的偏差原文，
+// 调用方照常生成视频。起因：固定角色穿企鹅连体衣，精修写出「（服装配套，非真实企鹅脚）」——
+// 模型在服从边界，否定判定却不认「非」，整镜在调供应商之前被拦死。代价：真写错也照常出片、
+// 照常计费，只剩这条提示。这段文字本来也不发给视频供应商，只有单镜写稿会读它。
+// 仍然硬失败的只有「镜头里有固定角色、请求却没带它的角色参考」：那是缺数据，不是写法偏差。
+export function shotVideoCharacterBoundaryWarning(characterReferences, visualGuardrails, shot = {}) {
+  const references = Array.isArray(characterReferences) ? characterReferences : [];
+  const boundaryName = String(visualGuardrails?.fixedCharacterBoundary?.characterName || "").trim();
+  if (boundaryName && shotShowsCharacter(shot, boundaryName) && !references.some((reference) => (
+    String(reference?.characterName || "").trim() === boundaryName
+  ))) {
+    throw new InputError(`当前镜头包含固定角色「${boundaryName}」，但请求未携带其全局角色参考边界`);
+  }
+  return references
+    .map((reference) => characterReferenceBoundaryMismatch(reference, visualGuardrails))
+    .filter(Boolean)
+    .join("；");
+}
+
+// 原来还先看 v2 的 startFrame/endFrame 结构化角色与首尾帧提示词。4.0 镜头行受严格 Schema 约束，
+// 没有这四个键（投影出的视频镜头同样没有），所以对 4.0 只剩下面两项，结果不变。
+function shotShowsCharacter(shot, characterName) {
+  return [shot?.videoPrompt, shot?.characterAction]
+    .some((value) => String(value || "").includes(characterName));
 }
 
 export function resolveAuthoritativeShotVideoReferenceAssets(referenceAssets, plan = {}, shot = {}) {

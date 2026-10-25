@@ -9,7 +9,8 @@ import path from "node:path";
 import { WorkflowService } from "../src/workflow.js";
 import { getConfig } from "../src/config.js";
 import { ANALYSIS_OUTPUT_TOKEN_DEFAULT } from "../src/output-token-ceilings.js";
-import { InputError, OutputContractError } from "../src/validation.js";
+import { CHARACTER_BOUNDARY_WARNING_PREFIX, InputError, OutputContractError } from "../src/validation.js";
+import { shotVideoCharacterBoundaryWarning } from "../src/shot-video-continuity.js";
 import { CREATIVE_BRIEF_SCHEMA_VERSION, characterPromptBoundaryMismatch, ensureCharacterPromptMatchesBoundary, ensureCharacterReferenceMatchesBoundary, ensureFullStoryMatchesProfile, ensureOutputContract, ensureVisualGuardrailsMatchesProfile, extractFixedCharacterName, materializeGlobalCharacterBoundaryViews, normalizeGlobalCharacterBoundaryTerms } from "../src/validation.js";
 import { buildRequestBody, MimoClient, ModelResponseError, parseModelJson } from "../src/mimo-client.js";
 import { buildQwenRequestBody, isZhipuGlm53Model, modelAcceptsTemperature, qwenCompatibleProviderName, QwenClient } from "../src/qwen-client.js";
@@ -1234,7 +1235,7 @@ test("人物参考图可用 MiMo 修正角色参考提示词", async () => {
   assert.ok(result.consistencyTags.includes("狼耳发饰"));
 });
 
-test("人物参考精修的边界偏差只回传提醒，参考图照常挂上，成片链路仍硬失败", async () => {
+test("人物参考精修的边界偏差只回传提醒，参考图照常挂上；镜头视频也只提醒，分镜签发仍硬失败", async () => {
   const creatorProfile = {
     fixedCharacter: "小白子，狼耳少女，儿童体型",
     constraints: "保持治愈风格",
@@ -1279,12 +1280,13 @@ test("人物参考精修的边界偏差只回传提醒，参考图照常挂上�
   assert.equal(result.referenceImageAdded, true);
   assert.equal(result.referenceImageName, "xiaobaizi.png");
   assert.match(result.appearancePrompt, /参考图中的小白子/u);
-  assert.match(result.boundaryWarning, /^模型输出未通过校验：characterReference 未沿用全局角色边界：缺少全局必需角色事实：/u);
+  assert.ok(result.boundaryWarning.startsWith(`${CHARACTER_BOUNDARY_WARNING_PREFIX}characterReference 未沿用全局角色边界：缺少全局必需角色事实：`), result.boundaryWarning);
   assert.match(result.boundaryWarning, /狼耳/u);
 
-  // 同一份内容进入成片渲染链路时仍然硬失败，提醒不等于放行。
+  // 同一份内容进入镜头视频时（2026-10-25 起）也只提醒、照常生成；4.0 分镜签发用的抛错版本判定不变。
   const { boundaryWarning, ...persisted } = result;
   assert.equal(Object.hasOwn(persisted, "boundaryWarning"), false);
+  assert.match(shotVideoCharacterBoundaryWarning([persisted], context.visualGuardrails, {}), /缺少全局必需角色事实：狼耳/u);
   assert.throws(
     () => ensureCharacterReferenceMatchesBoundary(persisted, context.visualGuardrails),
     OutputContractError
@@ -1475,7 +1477,7 @@ test("精修丢掉身份类必需事实时，服务端按签发顺序补回一�
   assert.equal(Object.hasOwn(persisted, "boundaryRestoreNotice"), false);
 });
 
-test("外观类必需事实缺失不会被补标签顶替，仍然提醒并在渲染前硬失败", async () => {
+test("外观类必需事实缺失不会被补标签顶替，仍然提醒；分镜签发用的判定仍会拒绝", async () => {
   const creatorProfile = {
     fixedCharacter: "小白子，狼耳少女，儿童体型",
     constraints: "保持治愈风格",
@@ -1520,7 +1522,7 @@ test("外观类必需事实缺失不会被补标签顶替，仍然提醒并在�
   assert.deepEqual(result.consistencyTags, ["短发", "粉色上衣"]);
   // 缺的是 appearance scope 的狼尾（狼耳由沿用下来的 identity「狼耳少女」满足），不补标签。
   assert.match(result.boundaryWarning, /缺少全局必需角色事实：狼尾/u);
-  // 同一份内容进入成片渲染链路仍然硬失败。
+  // 同一份内容在 4.0 分镜签发时仍然硬失败（镜头视频 2026-10-25 起只提醒）。
   assert.throws(
     () => ensureCharacterReferenceMatchesBoundary(
       (({ boundaryWarning, ...rest }) => rest)(result),
@@ -3577,7 +3579,7 @@ test("必需写法包含禁止写法的边界必须在签发时就失败（否�
 });
 
 // 正向型没有 allowNegativeContext 兜底：边界把「浅灰蓝色长发」列为该必需事实的可接受
-// 写法之一，同时禁止「蓝色长发」，模型按边界自己认可的拼法写就会在成片渲染前硬失败。
+// 写法之一，同时禁止「蓝色长发」，模型按边界自己认可的拼法写就会被判混入禁止写法（当时成片渲染前硬失败）。
 test("必需写法包含禁止写法的边界必须在签发时就失败（正向型）", () => {
   const creatorProfile = { fixedCharacter: "小白子，浅灰蓝色长发少女", vertical: "治愈日常", constraints: "" };
   const raw = mockVisualGuardrails({ ...input, creatorProfile, creativeBrief: {} });

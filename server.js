@@ -19,10 +19,10 @@ import {
   legacyAnimationPlanVersion,
   storyboardPromptArtifactId
 } from "./public/storyboard-plan.js";
-import { characterPromptBoundaryMismatch, characterReferenceBoundaryMismatch, ensureCharacterPromptMatchesBoundary, ensureCharacterReferenceMatchesBoundary, ensureStoryCandidateContract, ensureStoryEntryCandidateContract, ensureThemeVariantsMatchProfile, extractFixedCharacterName, InputError, OutputContractError, requireAnimationPlanAspectRatio } from "./src/validation.js";
+import { CHARACTER_BOUNDARY_WARNING_PREFIX, characterPromptBoundaryMismatch, characterReferenceBoundaryMismatch, ensureCharacterPromptMatchesBoundary, ensureStoryCandidateContract, ensureStoryEntryCandidateContract, ensureThemeVariantsMatchProfile, extractFixedCharacterName, InputError, OutputContractError, requireAnimationPlanAspectRatio } from "./src/validation.js";
 import { ONE_SENTENCE_EDIT_TARGETS, chosenRoleImageCount, oneSentenceEditDependents, oneSentenceEditInvalidation } from "./src/one-sentence-edit.js";
 import { generateShotVideo, shotVideoGenerationPromptText, ShotVideoConfigError } from "./src/shot-video-generator.js";
-import { resolveAuthoritativeShotVideoInput, resolveAuthoritativeShotVideoReferenceAssets, resolvePreviousShotFrameReference, resolveTrustedGeneratedVideoPath } from "./src/shot-video-continuity.js";
+import { resolveAuthoritativeShotVideoInput, resolveAuthoritativeShotVideoReferenceAssets, resolvePreviousShotFrameReference, resolveTrustedGeneratedVideoPath, shotVideoCharacterBoundaryWarning } from "./src/shot-video-continuity.js";
 import {
   isShotVideoGenerationModeSupported,
   isShotVideoModelAllowed,
@@ -427,7 +427,8 @@ const routes = {
       videoPromptSource: authoritativeInput.promptSource
     };
     const visualGuardrails = verifyBoundaryForMedia(productionMedia, body);
-    ensureCharacterReferencesMatchBoundary(request.characterReferences, visualGuardrails, request.shot);
+    // 角色参考的写法偏差只提醒、照常生成（2026-10-25）；缺固定角色参考仍在这里抛错。
+    const boundaryWarning = shotVideoCharacterBoundaryWarning(request.characterReferences, visualGuardrails, request.shot);
     const setting = shotVideoRequestSetting(body);
     ensureCharacterPromptMatchesBoundary(shotVideoGenerationPromptText(request), visualGuardrails, {
       requireRequiredTraits: false,
@@ -456,7 +457,7 @@ const routes = {
         filenamePrefix: productionMedia.filenamePrefix
       })
       : null;
-    return generateShotVideo({
+    const generated = await generateShotVideo({
       ...request,
       visualGuardrails,
       aspectRatio: productionMedia?.planAspectRatio || requireAnimationPlanAspectRatio(body.aspectRatio || "9:16", "aspectRatio"),
@@ -497,6 +498,10 @@ const routes = {
         }
       }
     });
+    // boundaryWarning 只用于展示：镜头视频任务把它转成 notices，写 Artifact 前剥掉。
+    return boundaryWarning
+      ? { ...generated, boundaryWarning: `${CHARACTER_BOUNDARY_WARNING_PREFIX}${boundaryWarning}` }
+      : generated;
   },
   "/api/run": (body) => workflow.run(body)
 };
@@ -1580,7 +1585,7 @@ async function executeCharacterReferenceImagesTask(input, context) {
       boundaryWarnings
     },
     usage,
-    notices: boundaryWarnings,
+    notices: boundaryWarnings.map((warning) => `${CHARACTER_BOUNDARY_WARNING_PREFIX}${warning}`),
     progress: {
       expectedCount: input.count,
       readyCount: ready.length,
@@ -1660,7 +1665,10 @@ function shotVideoTaskDefinition({ projectId, runId, input }) {
       };
     },
     resolveDependencies: (trustedInput) => trustedInput.__dependencies,
-    contentForArtifact: (result) => {
+    noticesForResult: (generated) => [generated?.boundaryWarning].filter(Boolean),
+    contentForArtifact: (generated) => {
+      // 角色边界提醒只用于展示，不进 Artifact（§2.8）。
+      const { boundaryWarning: _boundaryWarning, ...result } = generated || {};
       const videos = Array.isArray(result?.videos) && result.videos.length
         ? result.videos
         : result?.outputUrl ? [result] : [];
@@ -3698,7 +3706,7 @@ async function streamCharacterReferenceImages(request, response) {
         }
       );
     // 角色参考图是用户可改写提示词的环节：边界偏差只提醒，不阻断本次生成。
-    // 成片渲染链路（/api/generate-shot-video）仍然硬失败。
+    // 镜头视频（/api/generate-shot-video）自 2026-10-25 起同样只提醒。
     const boundaryWarnings = [
       characterReferenceBoundaryMismatch(body.characterReference, visualGuardrails),
       characterPromptBoundaryMismatch(prompt, visualGuardrails, {
@@ -3716,7 +3724,7 @@ async function streamCharacterReferenceImages(request, response) {
       send("progress", {
         type: "boundary-warning",
         characterName: body.characterReference?.characterName || "",
-        message: `模型输出未通过校验：${boundaryWarnings.join("；")}`
+        message: `${CHARACTER_BOUNDARY_WARNING_PREFIX}${boundaryWarnings.join("；")}`
       });
     }
     await jimengClient.generateImagesStream({
@@ -3841,24 +3849,6 @@ async function streamDurableCharacterImageTask(initialTask, send, response, prom
     code: task.error?.code || "TASK_FAILED",
     error: task.error?.message || `任务以 ${task.status} 结束`
   });
-}
-
-function ensureCharacterReferencesMatchBoundary(characterReferences, visualGuardrails, shot = {}) {
-  const references = Array.isArray(characterReferences) ? characterReferences : [];
-  const boundaryName = String(visualGuardrails?.fixedCharacterBoundary?.characterName || "").trim();
-  if (boundaryName && shotShowsCharacter(shot, boundaryName) && !references.some((reference) => (
-    String(reference?.characterName || "").trim() === boundaryName
-  ))) {
-    throw new InputError(`当前镜头包含固定角色「${boundaryName}」，但请求未携带其全局角色参考边界`);
-  }
-  references.forEach((reference) => ensureCharacterReferenceMatchesBoundary(reference, visualGuardrails));
-}
-
-// 原来还先看 v2 的 startFrame/endFrame 结构化角色与首尾帧提示词。4.0 镜头行受严格 Schema 约束，
-// 没有这四个键（投影出的视频镜头同样没有），所以对 4.0 只剩下面两项，结果不变。
-function shotShowsCharacter(shot, characterName) {
-  return [shot?.videoPrompt, shot?.characterAction]
-    .some((value) => String(value || "").includes(characterName));
 }
 
 async function persistGeneratedImage(event, characterReference = {}, productionMedia = null) {
