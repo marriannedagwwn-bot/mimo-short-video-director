@@ -7,7 +7,7 @@ import {
 } from "../src/contracts/storyboard-design-model-schema.js";
 import { storyboardDesignSchema, storyboardDesignFromPlan, storyboardValidationErrors } from "../src/storyboard-contract.js";
 import { storyboardInput, createStoryboardPlan, createSingleShotPrompt } from "../src/storyboard-workflow.js";
-import { storyboardPrompt, storyboardPromptWithLockedDialogue, storyboardRetryPrompt, storyboardSystem } from "../src/storyboard-prompts.js";
+import { shotPrompt, storyboardPrompt, storyboardPromptWithLockedDialogue, storyboardRetryPrompt, storyboardSystem } from "../src/storyboard-prompts.js";
 import { fullStoryCharacterRegistryInput, mockFullStoryCharacterRegistry } from "../src/full-story-character-registry.js";
 import { catalog } from "../src/storyboard-editorial-utils.js";
 import { storyboardReviewPrompt } from "../src/storyboard-review.js";
@@ -199,6 +199,25 @@ test("审阅不把新写法里的空镜、留空、先局部后脸、人声、�
   assert.ok(prompt.startsWith("你是分镜修稿编辑。"), "测试替身靠开头一句认出审阅");
   // 2026-10-21：Claude 带结构化输出后 5 份审阅里有 1 份整份写成英文；提示词此前从没写过用什么语言。
   assert.ok(prompt.includes("所有文字用中文写，quote 照原文逐字复制。"));
+});
+
+// 2026-10-26：《借伞》剧本写「眼睛眯成一条缝，嘴抿得紧紧的」，一路照抄到视频模型，近景画成生气、像在忍着哭。
+// 分镜写法加「近景表情」，单镜写稿给认真、坚持类近景加排除句，审阅不把写轻了的表情当成与原文矛盾。
+test("近景表情：分镜写轻、平视拍头和肩膀，写稿加排除句，审阅不当错误；锁台词版同样生效", async () => {
+  const { projected } = await fixture();
+  const design = storyboardPrompt(projected);
+  for (const phrase of ["近景表情：", "拍脸的镜头在人物眼睛的高度平视，拍头和肩膀", "镜头跟着降到他眼睛的高度",
+    "眼睛睁着，情绪落在一两处小地方", "眨眼只写一下",
+    "认真、坚持、守着、不服气、硬撑这类情绪，写成眼睛睁得圆圆的、一脸认真、嘴角带一点笑",
+    "「眯成一条缝」「抿得紧紧的」「咬着牙」「鼓着腮帮子」「皱着眉」「东西砸在脸上、缩脖子」", "视频模型会把它们画成哭、疼或生气",
+    "Full Story 原文这样写的，也按这条改写", "只写一处最明显的样子，不叠几种", "笑的时候可以笑眯了眼"]) {
+    assert.ok(design.includes(phrase), phrase);
+  }
+  assert.ok(storyboardPromptWithLockedDialogue(projected).includes("Full Story 原文这样写的，也按这条改写"));
+  const writing = shotPrompt({});
+  assert.ok(writing.includes("脸部近景、特写写清眼睛、眉毛、嘴角各是什么样，照 visibleAction 写，不加重"));
+  assert.ok(writing.includes("（不是笑、哭、疼、害怕、生气）时，在这一 beat 末尾加一句“[登记名]不眯眼、不鼓腮帮子、不皱眉、不哭。”"));
+  assert.ok(storyboardReviewPrompt({ input: {}, plan: {} }).includes("把原文用力、忍着的表情写轻了的近景（睁着眼、认真、嘴角带一点笑）当错误"));
 });
 
 test("片段数由模型自己决定，不锁 shotPlan 条数", async () => {
