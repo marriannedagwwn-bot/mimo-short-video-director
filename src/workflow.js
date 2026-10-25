@@ -85,7 +85,7 @@ import {
   findCandidate,
   mergeStoryCandidateRevision
 } from "./story-candidate-revision.js";
-import { InputError, OutputContractError, characterReferenceBoundaryMismatch, characterReferenceRestorableMissingTraits, CREATIVE_BRIEF_SCHEMA_VERSION, ensureFullStoryMatchesProfile, ensureOutputContract, ensureThemeVariantsMatchProfile, ensureVisualGuardrailsMatchesProfile, materializeGlobalCharacterBoundaryViews, normalizeGlobalCharacterBoundaryTerms, requireFrames, requireObject, requireText,
+import { CHARACTER_BOUNDARY_WARNING_PREFIX, InputError, OutputContractError, characterReferenceBoundaryMismatch, characterReferenceRestorableMissingTraits, CREATIVE_BRIEF_SCHEMA_VERSION, ensureFullStoryMatchesProfile, ensureOutputContract, ensureThemeVariantsMatchProfile, ensureVisualGuardrailsMatchesProfile, materializeGlobalCharacterBoundaryViews, normalizeGlobalCharacterBoundaryTerms, requireFrames, requireObject, requireText,
   deriveStoryCandidateProjections,
   ensureAnimationPlanMatchesProfile,
   ensureStoryEntryCandidatesContract,
@@ -2396,13 +2396,13 @@ function normalizeCharacterReference(result = {}, fallback = {}, input = {}) {
   // consistencyTags 尾部按签发顺序补它的 exact canonicalName：冻结 appearancePrompt，
   // 不用同义词、不重排、不改写外观，与原 Foundation 局部纠错（已删除）同一条最小补写语义。
   // 缺失清单来自与判定共用的扫描口径，不另建。只补非 appearance 事实：外观写错了
-  // 必须继续提醒并在渲染前硬失败，补标签不能顶替把长相写对。
+  // 必须继续提醒（镜头视频这一步自 2026-10-25 起也只提醒），补标签不能顶替把长相写对。
   const restoredRequiredTraits = characterReferenceRestorableMissingTraits(normalized, input.visualGuardrails);
   if (restoredRequiredTraits.length) {
     normalized.consistencyTags = [...normalized.consistencyTags, ...restoredRequiredTraits];
   }
   const boundaryWarning = characterReferenceBoundaryMismatch(normalized, input.visualGuardrails);
-  if (boundaryWarning) normalized.boundaryWarning = `模型输出未通过校验：${boundaryWarning}`;
+  if (boundaryWarning) normalized.boundaryWarning = `${CHARACTER_BOUNDARY_WARNING_PREFIX}${boundaryWarning}`;
   if (referenceImageOverrideNotice) normalized.referenceImageOverrideNotice = referenceImageOverrideNotice;
   // 服务端改了模型输出就必须说出来，不做静默修补。
   if (restoredRequiredTraits.length) {

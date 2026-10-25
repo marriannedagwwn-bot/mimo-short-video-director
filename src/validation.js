@@ -2624,7 +2624,7 @@ export function parseSceneTimeRangeSeconds(timeRange) {
 }
 
 // 返回空字符串表示合规；非空字符串就是唯一的偏差描述。
-// 角色参考阶段只提醒不阻断，成片渲染阶段仍由 ensure* 包装器硬失败。
+// 角色参考阶段与镜头视频只提醒不阻断（镜头视频自 2026-10-25 起），4.0 分镜签发仍由 ensure* 包装器硬失败。
 // 判定与补写必须共用同一份扫描口径：补写要补的，就是判定要查的那几个字段。
 // 两边各写一份必然漂移，那正是「判定规则只有一份」要防的事。
 function characterReferenceBoundaryScanFields(value = {}) {
@@ -2645,7 +2645,7 @@ export function characterReferenceMissingRequiredTraits(value, visualGuardrails 
 
 // 可由服务端确定性补回的缺失事实：**只包含非 appearance scope**。
 // 外观必需事实缺失意味着模型真的把长相写错了（比如把狼耳少女写成短发儿童），
-// 补一个标签不会让图里长出狼耳——那种情况必须继续提醒，并在成片渲染前硬失败。
+// 补一个标签不会让图里长出狼耳——那种情况必须继续提醒（2026-10-25 起镜头视频也只提醒、不再硬失败）。
 // 身份、性格、职业、剧情功能这类事实天然不属于给图像模型的外观描述，判定又同时扫
 // identity 与 consistencyTags，把它们补回标签是如实记账，不是掩盖。
 export function characterReferenceRestorableMissingTraits(value, visualGuardrails = null) {
@@ -2665,7 +2665,7 @@ function missingRequiredTraitEntries(value, visualGuardrails = null) {
 // 这条角色参考混进的全局边界禁止写法。非固定角色恒为空数组，与下面的短路口径一致。
 // 否定语境放行：「无企鹅服装、无动物拟态服装」是模型在**服从**边界，不是把禁止
 // 特征写了回来。缺了这个参数，模型照做反而被判违规——实测 appearancePrompt 结尾
-// 那句「无企鹅服装，无动物拟态服装」把整条角色参考在成片渲染前拦死。
+// 那句「无企鹅服装，无动物拟态服装」把整条角色参考在成片渲染前拦死（当时镜头视频这一步还是硬失败）。
 // 判定与 characterPromptBoundaryMismatch 共用同一份实现，不新建第二套词表。
 export function characterReferenceForbiddenHits(value, visualGuardrails = null) {
   const boundary = visualGuardrails?.fixedCharacterBoundary;
@@ -2682,6 +2682,10 @@ export function requiredTraitAcceptedWordings(trait) {
   return [...new Set([trait?.canonicalName, ...(Array.isArray(trait?.terms) ? trait.terms : [])]
     .map((term) => String(term || "").trim()).filter(Boolean))];
 }
+
+// 只提醒的那几处（人物精修、角色参考图、镜头视频）给偏差原文加的前缀，只有这一份。
+// 原来写「模型输出未通过校验：」，可这几处都照常完成了，用户读成被拦（2026-10-25）。
+export const CHARACTER_BOUNDARY_WARNING_PREFIX = "角色边界提醒（未拦截）：";
 
 export function characterReferenceBoundaryMismatch(value, visualGuardrails = null) {
   const boundary = visualGuardrails?.fixedCharacterBoundary;

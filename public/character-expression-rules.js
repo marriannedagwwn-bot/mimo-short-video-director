@@ -11,7 +11,8 @@
 //
 // 它只管表情与表演表现，**不能改变角色身份、外观或物种**：
 // fixedCharacterBoundary 始终优先。若模型把它写成外观事实并命中禁止特征，
-// ensureCharacterReferenceMatchesBoundary 仍会在成片渲染前硬失败。
+// 4.0 分镜签发时 ensureCharacterReferenceMatchesBoundary 仍会硬失败；镜头视频这一步
+// 自 2026-10-25 起只提醒、照常出片。
 
 // 浏览器侧的存档 key。**独立于 directorProfile**：那是 profile() 的存档，而
 // profile() 整体进 character-boundary 的 sourceDigest，混进去会让「改一句表情」
