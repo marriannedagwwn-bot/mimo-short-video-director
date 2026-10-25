@@ -42,7 +42,7 @@ export function scriptVariantOriginalHtml(themeVariants, { escape }) {
   </div>`;
 }
 
-/** 剧本格式的变体卡：标题、方向、概要，「看剧本」展开，按钮进分场页。topMeta 是 app.js 拼好的配乐开关。 */
+/** 剧本格式的变体卡：标题、方向、概要，「看剧本」展开，按钮进分场页。topMeta 是 app.js 拼好的配乐状态（开关在分场页）。 */
 export function scriptVariantCardsHtml(themeVariants, { escape, regenerating = false, topMeta = () => "" }) {
   const variants = Array.isArray(themeVariants?.variants) ? themeVariants.variants : [];
   return `<div class="variant-grid">${variants.map((variant) => `<div class="variant script-variant">
