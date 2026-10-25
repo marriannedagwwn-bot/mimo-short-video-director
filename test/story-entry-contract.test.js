@@ -191,7 +191,8 @@ test("视频入口的完整剧情、角色边界与 4.0 分镜提示词与改动
   // 同日第二轮：节奏改成一般 2–3 秒，加一镜一事（小动作合并、每段最多 4 镜）、镜头大多固定、关键接触特写、视角镜头、主角叫声与一段写法示范，重算。
   // 2026-10-20 有意修改：分镜写法换成《天使降临》全集版（节奏、开场与收尾、同构图重复、揭底无声、对话主镜头、真心话、人声位置、
   // 不放人声的地方、第二段写法示范），只动 directorGuidance，按同一份输入重算（docs/storyboard-style-full-series-2026-10-20.md）。
-  assert.equal(sha(storyboardPrompt({ durationWindow: { min: 51, max: 69 }, targetDurationSeconds: 60, targetAspectRatio: "16:9", fullStory: {} })), "e4b20d4bcdf38f1ee4fed352af723789669af9c1f71b04acf6963fc4d64e3242");
+  // 2026-10-26 有意修改：directorGuidance 加「近景表情」一节，按同一份输入重算（docs/storyboard-closeup-expression-2026-10-26.md）。
+  assert.equal(sha(storyboardPrompt({ durationWindow: { min: 51, max: 69 }, targetDurationSeconds: 60, targetAspectRatio: "16:9", fullStory: {} })), "fcab9030b4d39a6b1013d5a70d8643a1aeeabf7db007193a7ff9bb85c40dd4c7");
 });
 
 test("角色边界的共用判断规则仍逐字出现在视频版提示词里（防漂移）", () => {
