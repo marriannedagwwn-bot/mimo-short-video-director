@@ -546,11 +546,7 @@ function bindEvents() {
     const useButton = event.target.closest("[data-use-generated-reference]");
     if (useButton) useGeneratedCharacterReference(useButton.dataset.useGeneratedReference);
   });
-  elements.variants.addEventListener("change", (event) => {
-    const toggle = event.target.closest("[data-background-music]");
-    if (toggle) handleBackgroundMusicToggle(toggle.dataset.backgroundMusic, toggle.checked);
-  });
-  // 粘贴完整故事没有候选卡，配乐开关放在分场页的「生成分镜」旁边。
+  // 配乐开关只在分场页的「生成分镜」旁边（候选卡上只显示状态）。
   elements.storyMusicControl.addEventListener("change", (event) => {
     const toggle = event.target.closest("[data-background-music]");
     if (toggle) handleBackgroundMusicToggle(toggle.dataset.backgroundMusic, toggle.checked);
@@ -1481,7 +1477,9 @@ async function requestProductionArtifact({
   state.productionTasks ||= {};
   state.productionTasks[artifactId] = task;
   recordStageUsage(task.usage);
-  const run = await reloadActiveProductionRun(state.production, { preserveSelectedVariant: kind === "fullStory" });
+  // 分镜也保留当前选中篇（2026-10-25）：不保留时按「最新提交了分镜的那篇」恢复，用户已经点进
+  // 另一篇时会被悄悄切回去，那一篇的分镜被画到当前页上。
+  const run = await reloadActiveProductionRun(state.production, { preserveSelectedVariant: ["fullStory", "animationPlan"].includes(kind) });
   const entry = run.latestArtifacts?.[artifactId];
   if (!entry?.lineage || entry.lineage.status !== "current") {
     throw new Error(`任务完成后没有找到 current Artifact：${artifactId}`);
@@ -2143,7 +2141,7 @@ function renderVariants(data) {
   if (isScriptThemeVariants(data)) {
     elements.variants.innerHTML = `${resultHeader("THEME VARIANTS", "看参考片写的几篇完整剧本", "", regenerateButton)}
       ${scriptVariantOriginalHtml(data, { escape })}
-      ${scriptVariantCardsHtml(data, { escape, regenerating, topMeta: (variant) => backgroundMusicSwitchHtml(variant, regenerating) })}`;
+      ${scriptVariantCardsHtml(data, { escape, regenerating, topMeta: (variant) => backgroundMusicStateHtml(variant) })}`;
     reveal(elements.variants);
     elements.variants.querySelector("[data-script-variants-download]")?.addEventListener("click", () => downloadScriptVariants(data));
     renderFrameStripMore();
@@ -2156,7 +2154,7 @@ function renderVariants(data) {
       <div class="variant-top">
         <div><span class="variant-number">${escape(variant.id)} · ${storyEntry ? "STORY" : "NEW EPISODE"}</span><h4>${escape(variant.title)}</h4></div>
         <div class="variant-top-meta">
-          ${backgroundMusicSwitchHtml(variant, regenerating)}
+          ${backgroundMusicStateHtml(variant)}
           ${variantDurationBadge(variant.storyOutline)}
           ${narrativeModeBadge(variant.narrativeMode)}
           ${storyEntry ? "" : `<span class="risk">相似风险 ${escape(variant.originalityRiskCheck?.riskLevel || "-")}</span>`}
@@ -2183,12 +2181,11 @@ function renderVariants(data) {
   if (reviewButton) reviewButton.addEventListener("click", () => runStoryCandidateReview(data, reviewButton));
 }
 
-function backgroundMusicSwitchHtml(variant, regenerating) {
-  return `<label class="variant-switch" title="${backgroundMusicEnabled(variant.id) ? "开启：允许为该主题生成背景音乐" : "关闭：成片只保留现场环境声与动作声"}">
-            <input type="checkbox" data-background-music="${escape(variant.id)}" aria-label="${escape(variant.title)} 的背景音乐"${backgroundMusicEnabled(variant.id) ? " checked" : ""}${regenerating ? " disabled" : ""}>
-            <span class="variant-switch-track" aria-hidden="true"></span>
-            <span class="variant-switch-label">配乐</span>
-          </label>`;
+// 候选卡上只显示配乐状态，开关在分场页（2026-10-25）：开关原来就在每张卡的右上角，挑别的篇时
+// 一碰、确认框一点，就把那篇已有的分镜整份重新生成了（作废它的单镜提示词与镜头视频）。
+function backgroundMusicStateHtml(variant) {
+  const enabled = backgroundMusicEnabled(variant.id);
+  return `<span class="variant-music-state${enabled ? " is-on" : ""}" title="在这一篇的分场页、生成分镜旁边改">配乐 ${enabled ? "开" : "关"}</span>`;
 }
 
 // 「下载剧本」：浏览器生成 Markdown 文件，用户主动导出；不经过服务端。
@@ -2912,36 +2909,64 @@ async function handleBackgroundMusicToggle(variantId, enabled) {
     renderBackgroundMusicControls();
     return;
   }
+  // 只重新生成正在看的这一篇：开关只在分场页上，正常走不到这里；万一走到，不替别的篇花钱，开关回弹。
+  // 原来这里会把选中篇改成被拨的那篇，用户此时若已点进另一篇，分镜跑完会被画到那一篇的页面上。
+  const variant = selectedVariant();
+  if (String(variant?.id || "") !== String(variantId)) {
+    renderBackgroundMusicControls();
+    return;
+  }
   // 已有 Plan：切换必须重生整包，不能只改提示词末尾。明确征求同意。
-  const confirmed = window.confirm(
-    `切换背景音乐需要用模型重新生成整个 Animation Plan。\n`
-    + `新 Plan 会签发新的 revision 和媒体目录，该变体已生成的镜头视频将全部失效。\n\n是否继续？`
-  );
-  if (!confirmed) {
+  if (!window.confirm(backgroundMusicRegenerateConfirmText(variant))) {
     renderBackgroundMusicControls();
     return;
   }
   state.backgroundMusicDrafts[variantId] = enabled;
   renderBackgroundMusicControls();
-  state.selectedVariantId = variantId;
   await generateAnimationPlan({ force: true });
+  // 分镜没换成（生成失败、任务被强制释放、被校验拦下）：分镜还是原来那份，开关回到它的值，
+  // 不然开关一直停在没生效的那一边（2026-10-25 释放 V3 分镜任务后就停在了「关」）。
+  const mode = state.animationPlans[variantId]?.productionStrategy?.backgroundMusicMode;
+  if (!mode || (mode !== "none") !== enabled) {
+    delete state.backgroundMusicDrafts[variantId];
+    renderBackgroundMusicControls();
+  }
 }
 
-// 配乐开关在哪：候选卡上（参考视频入口、只给角色设定），或分场页上（粘贴完整故事没有候选卡）。
+// 确认框写明是哪一篇、会作废什么（2026-10-25）：原来只说「该变体已生成的镜头视频将全部失效」，
+// 看不出在重做哪一篇。数的是 Run 里当前有效的单镜提示词与镜头视频，每镜各算一个。
+function backgroundMusicRegenerateConfirmText(variant) {
+  const name = variant.title ? `${variant.id}「${variant.title}」` : variant.id;
+  const currentCount = (prefix) => Object.entries(state.production?.artifacts || {})
+    .filter(([artifactId, entry]) => artifactId.startsWith(prefix) && entry?.status === "current").length;
+  const prompts = currentCount(`shotVideoPrompt:${variant.id}:`);
+  const videos = currentCount(`shotVideo:${variant.id}:`);
+  const lost = [prompts ? `${prompts} 镜的视频提示词` : "", videos ? `${videos} 镜的视频` : ""].filter(Boolean).join("和");
+  return `要重新生成 ${name} 的${planShortLabel()}吗？\n`
+    + `切换配乐需要用模型重新生成整份${planShortLabel()}，会签发新的版本和媒体目录。`
+    + (lost ? `\n这一篇已有的${lost}会失效：文件留在磁盘上，但页面上换不回来。` : "")
+    + `\n\n是否继续？`;
+}
+
+// 配乐开关只在分场页「生成分镜」旁（2026-10-25 起所有入口都一样），拨的就是正在看的这一篇；
+// 候选卡上只显示状态（backgroundMusicStateHtml）。
 function renderBackgroundMusicControls() {
-  if (isStorySourceRun()) renderStoryMusicControl();
-  else renderVariants(state.output.themeVariants);
+  renderStoryMusicControl();
+  if (!isStorySourceRun() && state.output.themeVariants) renderVariants(state.output.themeVariants);
 }
 
 function renderStoryMusicControl() {
   const container = elements.storyMusicControl;
-  if (!isStorySourceRun()) {
+  const variant = selectedVariant();
+  if (!variant) {
     container.innerHTML = "";
     return;
   }
-  const enabled = backgroundMusicEnabled(STORY_ENTRY_VARIANT_ID);
+  const enabled = backgroundMusicEnabled(variant.id);
+  // 别的篇的分镜在生成时，这一篇的「生成分镜」按钮也是禁用的（页面一次只跑一份），开关跟着禁用。
+  const busy = state.animationRunning || elements.animationGenerate.classList.contains("running");
   container.innerHTML = `<label class="variant-switch" title="${enabled ? "开启：允许为分镜生成背景音乐" : "关闭：成片只保留现场环境声与动作声"}">
-      <input type="checkbox" data-background-music="${escape(STORY_ENTRY_VARIANT_ID)}" aria-label="分镜的背景音乐"${enabled ? " checked" : ""}${state.animationRunning ? " disabled" : ""}>
+      <input type="checkbox" data-background-music="${escape(variant.id)}" aria-label="${escape(variant.id)} 的背景音乐"${enabled ? " checked" : ""}${busy ? " disabled" : ""}>
       <span class="variant-switch-track" aria-hidden="true"></span>
       <span class="variant-switch-label">配乐</span>
     </label>`;
@@ -3903,15 +3928,17 @@ async function generateAnimationPlan({ force = false } = {}) {
       createMediaNamespace: true,
       contentForArtifact: (value) => normalizeAnimationPlanResponse(value).animationPlan
     });
-    assertSelectedVariant(variant.id);
+    // 按篇存的结果先存下（分镜已在服务端签发，调用次数与被拦诊断也要留着给那一篇的卡片显示），
+    // 生成期间切到了别的篇，就只是不画到当前页上。
     const { animationPlan, metadata } = normalizeAnimationPlanResponse(result);
     state.animationPlans[variant.id] = animationPlan;
     if (metadata?.storyboard) state.animationPlanMetadata[variant.id] = metadata;
     else delete state.animationPlanMetadata[variant.id];
     state.output.animationPlans = state.animationPlans;
     state.output.animationPlanMetadata = state.animationPlanMetadata;
-    state.output.animationPlan = animationPlan;
     state.animationAspectRatioDrafts[variant.id] = normalizeAnimationPlanAspectRatio(animationPlan.productionStrategy?.targetAspectRatio);
+    assertSelectedVariant(variant.id);
+    state.output.animationPlan = animationPlan;
     renderAnimationPlan(animationPlan, metadata);
     void refreshStoryDialogueCheck();
     setAnimationStatus(`${planShortLabel()}已生成 · ${state.animationAspectRatioDrafts[variant.id]} · ${persistedTaskModelLabel(`animationPlan:${variant.id}`, "animationPlan", animationModelLabel())}${formatStageUsageSuffix(endStageUsage())}`, "ready");
@@ -3919,6 +3946,12 @@ async function generateAnimationPlan({ force = false } = {}) {
     elements.export.classList.remove("hidden");
   } catch (error) {
     if (!browserWorkspace.isCurrent(workspaceEpoch)) return;
+    // 生成期间切到了别的篇：分镜已经签发、也存进了那一篇，不是失败，不在当前这一篇下面报错。
+    if (error?.code === "STALE_VARIANT_RESULT") {
+      state.animationWaitingFor = "";
+      setAnimationStatus(`${variant.id} 的${planShortLabel()}已生成，回到 ${variant.id} 查看。`, "ready");
+      return;
+    }
     setAnimationStatus(
       isTaskCapacityError(error) ? taskCapacityMessage(error) : `${error.message || `${planShortLabel()}生成失败`}${failedStageUsageSuffix()}`,
       isTaskCapacityError(error) ? "warn" : "error"
@@ -5736,28 +5769,40 @@ function taskUiView(task) {
   return view;
 }
 
-function activeTaskForKinds(kinds, { rootOnly = false } = {}) {
+function activeTaskForKinds(kinds, { rootOnly = false, artifactId } = {}) {
   return latestTaskForTarget(Object.fromEntries(Object.entries(state.taskSnapshots)
-    .filter(([, task]) => isActiveTask(task))), { kinds, rootOnly });
+    .filter(([, task]) => isActiveTask(task))), { kinds, rootOnly, artifactId });
 }
 
 function syncStoryTaskStatus({ includeTerminal = false } = {}) {
   syncFullStoryTaskStatus({ includeTerminal });
   const variant = selectedVariant();
   if (!variant) return;
+  // 分镜一栏只显示这一篇的任务（2026-10-25）。原来 Run 里任何一篇的分镜任务都套到当前页上，
+  // 只加个「V3 · 」前缀，在 V2 页上看到的是 V3 的步骤和推理字数。页面一次只跑一份分镜
+  // （state.animationRunning 是全局的），所以别的篇在跑时这一篇的按钮仍然禁用，只是写明在等谁。
   const apply = (kinds, artifactId, localRunning, setRunning, setStatus, button, label) => {
-    const active = activeTaskForKinds(kinds);
-    const task = active || taskForUi({ kinds, artifactId });
-    const busy = Boolean(active) || localRunning;
-    setRunning(busy);
-    if (active || (includeTerminal && task && !localRunning)) {
+    const own = activeTaskForKinds(kinds, { artifactId });
+    const other = own ? null : activeTaskForKinds(kinds);
+    const task = own || taskForUi({ kinds, artifactId });
+    setRunning(Boolean(own || other) || localRunning);
+    const ownPlan = isStoryboardPlan(state.animationPlans[variant.id]);
+    const wasWaiting = Boolean(state.animationWaitingFor);
+    state.animationWaitingFor = "";
+    if (own || (includeTerminal && task && !localRunning && !other)) {
       const view = taskUiView(task);
-      const target = durableTaskTargetContext(task);
-      const prefix = target.variantId && target.variantId !== variant.id ? `${target.variantId} · ` : "";
-      setStatus(`${prefix}${view.message}`, view.tone);
-      if (view.busy) button.textContent = `${prefix}${view.buttonLabel}`;
+      setStatus(view.message, view.tone);
+      if (view.busy) button.textContent = view.buttonLabel;
+    } else if (other) {
+      const waitingFor = durableTaskTargetContext(other).variantId || "另一篇";
+      state.animationWaitingFor = waitingFor;
+      setStatus(`${ownPlan ? `已生成${planShortLabel()}；` : ""}${waitingFor} 的${planShortLabel()}还在生成，完成后才能在这里生成。`, "");
+      button.textContent = `${waitingFor} 的${planShortLabel()}还在生成…`;
     } else if (localRunning) {
       setStatus(`正在生成${label}…`, "active");
+    } else if (wasWaiting) {
+      // 等的那一篇跑完了：「还在生成」的说明换回这一篇自己的状态（按钮文字由 setRunning 复原）。
+      setStatus(ownPlan ? `已生成${planShortLabel()}。` : "", "");
     }
   };
   apply(["animationPlan", "characterReferenceRefine"], `animationPlan:${variant.id}`, state.animationRunning,
@@ -6765,7 +6810,10 @@ async function attachRestoredStandaloneTask(task) {
     });
     state.productionTasks ||= {};
     for (const artifactId of completed.targetArtifactIds || []) state.productionTasks[artifactId] = completed;
-    await reloadActiveProductionRun(state.production, { preserveSelectedVariant: task.kind === "fullStory" });
+    // 分镜同完整剧情一样保留当前选中篇（2026-10-25），见 requestProductionArtifact。
+    await reloadActiveProductionRun(state.production, {
+      preserveSelectedVariant: ["fullStory", "animationPlan", "characterReferenceRefine"].includes(task.kind)
+    });
     const artifactId = completed.targetArtifactIds?.[0] || "";
     if (completed.kind === "variants") {
       setStage("variants", "done");
@@ -6779,8 +6827,11 @@ async function attachRestoredStandaloneTask(task) {
     } else if (["animationPlan", "characterReferenceRefine"].includes(completed.kind)) {
       const variantId = artifactId.slice("animationPlan:".length);
       const plan = state.animationPlans[variantId];
-      if (plan) renderAnimationPlan(plan);
-      setAnimationStatus(`服务端任务已完成${formatStageUsageSuffix(completed.usage)}`, "ready");
+      // 只画到它自己那一篇的页面上；当前在看别的篇时，回到那一篇就能看到。
+      if (variantId === state.selectedVariantId) {
+        if (plan) renderAnimationPlan(plan);
+        setAnimationStatus(`服务端任务已完成${formatStageUsageSuffix(completed.usage)}`, "ready");
+      }
     } else if (completed.kind === "characterReferenceImages") {
       adoptCharacterImageTaskTarget(completed);
       applyCharacterImageTaskProgress(completed);

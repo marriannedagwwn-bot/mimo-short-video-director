@@ -319,6 +319,9 @@ h1 em { color: var(--accent); font-style: normal; }
 .variant-switch input:focus-visible + .variant-switch-track { box-shadow: 0 0 0 3px rgba(240,90,42,.22); }
 .variant-switch-label { color: var(--muted); font-size: var(--fs-xs); font-weight: 600; letter-spacing: .04em; white-space: nowrap; }
 .variant-switch input:checked ~ .variant-switch-label { color: var(--accent); }
+/* 候选卡上的配乐只显示状态，开关在分场页（2026-10-25）。 */
+.variant-music-state { color: var(--muted); font-size: var(--fs-xs); font-weight: 600; letter-spacing: .04em; white-space: nowrap; cursor: default; }
+.variant-music-state.is-on { color: var(--accent); }
 .variant-story-button { width: 100%; margin-top: 16px; }
 
 .story-page { max-width: 1240px; margin: auto; padding: 0 26px 80px; }
