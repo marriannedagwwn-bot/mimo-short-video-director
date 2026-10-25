@@ -1,0 +1,455 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import {
+  LOCATION_REFERENCE_MAX_BYTES,
+  locationReferenceErrors,
+  locationReferenceImageBytes,
+  locationShotIds,
+  shotLocationNames,
+  shotLocationReferences,
+  withLocationReference,
+  withoutLocationReference
+} from "../public/location-references.js";
+import { buildLocationReferenceImagePrompt, layoutWithoutCharacters, locationImageSize, openingLighting } from "../public/location-reference-prompt.js";
+import { buildJimengImageRequestBody } from "../src/jimeng-client.js";
+import { ensureStoryboardPlan } from "../src/storyboard-contract.js";
+import { OutputContractError } from "../src/validation.js";
+import {
+  buildReferenceManifestText,
+  resolveAuthoritativeShotVideoReferenceAssets,
+  SHOT_VIDEO_CONTINUITY_PREVIOUS_SHOT_FRAMES
+} from "../src/shot-video-continuity.js";
+import { generateShotVideo } from "../src/shot-video-generator.js";
+import { minimalStoryboardPlan } from "./helpers/minimal-storyboard-plan.js";
+import { createStoryboardRuntime } from "./helpers/storyboard-runtime.js";
+import { loadAppUi } from "./helpers/app-ui-harness.js";
+
+// 场景参考图（2026-10-25）：分镜的可选顶层键 locationReferences，按场次编号对上地点，生成镜头视频时
+// 自动附上，素材清单说明它管什么。起因：run-cf9e4c2c 的 A01、A02 把同一个院子画成了两样。
+// 图的来源：即梦按地点设计生成的空景，或用户上传。原来还能从镜头视频截一帧，截到的帧里有人和当时的道具，同日去掉。
+
+const png = (text) => `data:image/png;base64,${Buffer.from(text).toString("base64")}`;
+const YARD = png("yard");
+const GATE = png("gate");
+const ref = (locationName, referenceImageDataUrl, notes = "") => ({
+  locationName, referenceImageDataUrl, referenceImageName: `${locationName}.png`, referenceImageNotes: notes
+});
+
+function yardPlan(extra = {}) {
+  return {
+    visualDesign: { locations: [
+      { name: "爷爷家小院院子", sourceSceneIds: ["S1", "S2"] },
+      { name: "爷爷家小院院门口", sourceSceneIds: ["S3"] },
+      { name: "屋檐下", sourceSceneIds: ["S2", "S4"] }
+    ] },
+    shotPlan: [
+      { shotId: "A01", sourceSceneIds: ["S1"], beats: [] },
+      { shotId: "A02", sourceSceneIds: ["S2"], beats: [] },
+      { shotId: "A03", sourceSceneIds: ["S3"], beats: [] },
+      { shotId: "A04", sourceSceneIds: ["S5"], beats: [] }
+    ],
+    ...extra
+  };
+}
+
+// ---- 共用判定 ----
+
+test("按场次编号对上地点：一镜可以落在两个地点，没有交集就是空", () => {
+  const plan = yardPlan({ locationReferences: [ref("爷爷家小院院子", YARD), ref("爷爷家小院院门口", GATE)] });
+  assert.deepEqual(shotLocationNames(plan, plan.shotPlan[0]), ["爷爷家小院院子"]);
+  assert.deepEqual(shotLocationNames(plan, plan.shotPlan[1]), ["爷爷家小院院子", "屋檐下"]);
+  assert.deepEqual(shotLocationNames(plan, plan.shotPlan[3]), []);
+  // 屋檐下没设图，A02 只附院子那张。
+  assert.deepEqual(shotLocationReferences(plan, plan.shotPlan[1]).map((row) => row.locationName), ["爷爷家小院院子"]);
+  assert.deepEqual(shotLocationReferences(plan, plan.shotPlan[2]).map((row) => row.referenceImageDataUrl), [GATE]);
+  assert.deepEqual(locationShotIds(plan, "爷爷家小院院子"), ["A01", "A02"]);
+});
+
+test("校验：没有这个键合规；未知地点、同名地点、重复、非图片、超限、多余字段都拒", () => {
+  assert.deepEqual(locationReferenceErrors(yardPlan()), []);
+  assert.deepEqual(locationReferenceErrors(yardPlan({ locationReferences: [ref("爷爷家小院院子", YARD)] })), []);
+  const errorsOf = (locationReferences, plan = yardPlan()) => locationReferenceErrors({ ...plan, locationReferences }).join("；");
+  assert.match(errorsOf([ref("胡同", YARD)]), /「胡同」不是分镜里的地点/u);
+  assert.match(errorsOf([ref("爷爷家小院院子", YARD), ref("爷爷家小院院子", GATE)]), /重复/u);
+  assert.match(errorsOf([ref("爷爷家小院院子", "data:image/gif;base64,R0lG")]), /只收 PNG、JPEG、WebP/u);
+  assert.match(errorsOf([ref("爷爷家小院院子", "https://example.com/a.png")]), /只收 PNG、JPEG、WebP/u);
+  assert.match(errorsOf([{ ...ref("爷爷家小院院子", YARD), extra: 1 }]), /必须恰好包含/u);
+  assert.match(errorsOf("院子"), /必须是数组/u);
+  const twins = yardPlan();
+  twins.visualDesign.locations.push({ name: "屋檐下", sourceSceneIds: ["S6"] });
+  assert.match(errorsOf([ref("屋檐下", YARD)], twins), /有 2 个同名地点/u);
+  const huge = `data:image/jpeg;base64,${"A".repeat(Math.ceil((LOCATION_REFERENCE_MAX_BYTES + 3) * 4 / 3))}`;
+  assert.ok(locationReferenceImageBytes(huge) > LOCATION_REFERENCE_MAX_BYTES);
+  assert.match(errorsOf([ref("爷爷家小院院子", huge)]), /超过 8MB/u);
+});
+
+test("设与移除：替换同一地点的图；一张都不剩时去掉这个键，原分镜不被改", () => {
+  const plan = yardPlan();
+  const first = withLocationReference(plan, ref("爷爷家小院院子", YARD, "用户上传"));
+  const second = withLocationReference(first, ref("爷爷家小院院子", GATE, "取自 A02 视频第 0.5 秒"));
+  assert.equal(Object.hasOwn(plan, "locationReferences"), false);
+  assert.deepEqual(second.locationReferences, [ref("爷爷家小院院子", GATE, "取自 A02 视频第 0.5 秒")]);
+  const removed = withoutLocationReference(second, "爷爷家小院院子");
+  assert.equal(Object.hasOwn(removed, "locationReferences"), false);
+  assert.equal(second.locationReferences.length, 1);
+});
+
+test("分镜契约：旧分镜照常通过；合法的场景参考图通过，不合法的拒；其它多余键照旧拒", () => {
+  const plan = minimalStoryboardPlan();
+  assert.equal(ensureStoryboardPlan(plan), plan);
+  assert.doesNotThrow(() => ensureStoryboardPlan({ ...plan, locationReferences: [ref("屋檐下", YARD)] }));
+  assert.throws(() => ensureStoryboardPlan({ ...plan, locationReferences: [ref("院子", YARD)] }),
+    (error) => error instanceof OutputContractError && /场景参考图无效：.*「院子」不是分镜里的地点/u.test(error.message));
+  assert.throws(() => ensureStoryboardPlan({ ...plan, sceneReferences: [] }), /字段或版本无效/u);
+});
+
+// ---- 镜头视频 ----
+
+test("权威解析：本镜地点的图通过并按分镜覆写名字；别的地点的图、篡改的图都 409", () => {
+  const plan = yardPlan({ locationReferences: [ref("爷爷家小院院子", YARD), ref("爷爷家小院院门口", GATE)] });
+  const shot = plan.shotPlan[0];
+  const [resolved] = resolveAuthoritativeShotVideoReferenceAssets(
+    [{ mediaType: "image", name: "页面送来的名字", dataUrl: YARD, source: "location_reference", sourceLocationName: "随便" }], plan, shot);
+  assert.equal(resolved.name, "爷爷家小院院子场景参考图");
+  assert.equal(resolved.sourceLocationName, "爷爷家小院院子");
+  assert.throws(() => resolveAuthoritativeShotVideoReferenceAssets([{ mediaType: "image", dataUrl: GATE, source: "location_reference" }], plan, shot),
+    (error) => error.code === "SHOT_VIDEO_LOCATION_REFERENCE_NOT_IN_SHOT" && error.httpStatus === 409);
+  assert.throws(() => resolveAuthoritativeShotVideoReferenceAssets([{ mediaType: "image", dataUrl: png("tampered"), source: "location_reference" }], plan, shot),
+    (error) => error.code === "SHOT_VIDEO_LOCATION_REFERENCE_UNTRUSTED" && error.httpStatus === 409);
+});
+
+const character = { mediaType: "image", source: "character_reference", sourceCharacterName: "咕嘎" };
+const location = { mediaType: "image", source: "location_reference", sourceLocationName: "爷爷家小院院子" };
+const frames = Array.from({ length: 5 }, () => ({ mediaType: "image", source: "previous_shot_frame", sourceShotId: "A01" }));
+
+test("素材清单：场景参考图那句；带了场景图时抽帧只承接道具状态与光线", () => {
+  assert.equal(buildReferenceManifestText([character, location, ...frames]),
+    "本次提供的参考素材：参考图1 是「咕嘎」的角色参考图，是该角色长相与服装的唯一依据；"
+    + "参考图2 是「爷爷家小院院子」的场景参考图：这个地点固定的房屋、门、墙和树的样子与位置以它为准；镜头角度和景别按本镜的描述，不要照抄它的构图；图里如果有人物，不要带进本镜；"
+    + "参考图3-7 是上一镜 A01 从头到尾的均匀抽帧，其中参考图7是上一镜的最后一帧，本镜必须从它的状态与位置继续，其余几张只说明这一镜经过了什么，不代表本镜的起始位置；"
+    + "这批帧只用于承接道具状态与光线，地点的样子以场景参考图为准；角色的长相与服装一律以角色参考图为准，不要沿用抽帧里的角色外观，不要复制它的构图与动作。");
+});
+
+test("素材清单：没带场景图时与之前逐字相同", () => {
+  // A02（run-cf9e4c2c，2026-10-25）实际发出去的那段清单。
+  assert.equal(buildReferenceManifestText([character, ...frames]),
+    "本次提供的参考素材：参考图1 是「咕嘎」的角色参考图，是该角色长相与服装的唯一依据；参考图2-6 是上一镜 A01 从头到尾的均匀抽帧，"
+    + "其中参考图6是上一镜的最后一帧，本镜必须从它的状态与位置继续，其余几张只说明这一镜经过了什么，不代表本镜的起始位置；"
+    + "这批帧只用于承接场景、道具与光线；角色的长相与服装一律以角色参考图为准，不要沿用抽帧里的角色外观，不要复制它的构图与动作。");
+});
+
+test("生成器：场景参考图的地点名带进素材，清单发给供应商", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "location-reference-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const configPath = path.join(root, "provider.json");
+  await fs.writeFile(configPath, JSON.stringify({ videoEndpoint: "https://provider.invalid/video",
+    providerPreset: "modelark_content_generation", videoModel: "doubao-seedance-2-0-260128", apiKey: "test-key" }));
+  let providerRequest = null;
+  const result = await generateShotVideo({
+    configPath, outputRoot: path.join(root, "out"), publicBasePath: "/generated-videos/test",
+    videoProvider: "Seedance", videoModel: "doubao-seedance-2-0-260128", generationMode: "all_reference",
+    referenceAssets: [
+      { mediaType: "image", name: "x.png", dataUrl: png("char"), source: "character_reference", sourceCharacterName: "咕嘎" },
+      { mediaType: "image", name: "y.png", dataUrl: YARD, source: "location_reference", sourceLocationName: "爷爷家小院院子" }
+    ],
+    workerRunner: async ({ request, output, receipt }) => {
+      providerRequest = JSON.parse(await fs.readFile(request, "utf8"));
+      await fs.writeFile(output, Buffer.alloc(600, 3));
+      await fs.writeFile(receipt, JSON.stringify({ ok: true }));
+    },
+    videoOutputProbe: async () => {},
+    shot: { shotId: "A01", durationSeconds: 5, videoPrompt: "咕嘎跑进院子。" }
+  });
+  assert.match(result.referenceManifest, /参考图2 是「爷爷家小院院子」的场景参考图/u);
+  assert.equal(providerRequest.prompt, result.effectiveVideoPrompt);
+});
+
+test("真实 HTTP：提交口校验场景参考图；本镜地点的图越过素材校验，篡改的图 409", async () => {
+  const runtime = await createStoryboardRuntime({ env: { SEEDANCE_VIDEO_RESOLUTION: "", MINIMAX_VIDEO_RESOLUTION: "" } });
+  try {
+    const { api, wait, run, variant, input } = runtime;
+    const planTask = await wait((await api("/api/tasks/create", { ...run, kind: "animationPlan", input: {
+      variantId: variant.id, creatorProfile: input.creatorProfile, animationPlanVersion: "4.0", targetAspectRatio: "16:9", backgroundMusicEnabled: false
+    } })).task);
+    assert.equal(planTask.status, "completed", JSON.stringify(planTask.error));
+    const planId = `animationPlan:${variant.id}`;
+    const loaded = await api("/api/production/run/load", { ...run, includeContent: true });
+    const planEntry = loaded.latestArtifacts[planId];
+    const firstShot = planEntry.content.shotPlan[0];
+    const [locationName] = shotLocationNames(planEntry.content, firstShot);
+    assert.ok(locationName, "第一镜落在某个地点");
+    const commit = (content, requestId, expectedCurrentRevision) => api("/api/production/artifact/commit", {
+      ...run, artifactId: planId, artifactType: "animationPlan", content, requestId, expectedCurrentRevision,
+      dependencies: planEntry.lineage.dependencies, createMediaNamespace: true
+    });
+
+    await assert.rejects(commit({ ...planEntry.content, locationReferences: [ref("不存在的地点", YARD)] }, "request-bad-location", planEntry.lineage.revision),
+      (error) => error.status === 400 && error.response.code === "LOCATION_REFERENCE_INVALID");
+    const committed = await commit(withLocationReference(planEntry.content, ref(locationName, YARD, "用户上传")), "request-location", planEntry.lineage.revision);
+    const lineage = committed.lineage;
+
+    const shotTask = async (dataUrl) => wait((await api("/api/tasks/create", { ...run, kind: "shotVideo", input: {
+      creatorProfile: input.creatorProfile,
+      referenceAnalysis: loaded.latestArtifacts.referenceAnalysis.content,
+      sourceScriptReconstruction: loaded.latestArtifacts.sourceScriptReconstruction.content,
+      creativeBrief: loaded.latestArtifacts.creativeBrief.content,
+      visualGuardrails: loaded.latestArtifacts.visualGuardrails.content,
+      variantId: variant.id, selectedVariantId: variant.id, shotId: firstShot.shotId, count: 1,
+      generationMode: "all_reference", continuityReferenceMode: "none", aspectRatio: "16:9", animationPromptSchemaVersion: "4.0",
+      promptOverride: "阿岚抱起小猫。", resolution: "720p",
+      modelOverrides: { shotVideo: { provider: "Seedance", model: "doubao-seedance-2-0-260128" } },
+      productionContext: { projectId: run.projectId, runId: run.runId, planArtifactId: planId,
+        planRevision: lineage.revision, planDigest: lineage.contentDigest, mediaNamespace: lineage.mediaNamespace },
+      referenceAssets: [{ mediaType: "image", name: "院子.png", dataUrl, source: "location_reference" }]
+    } })).task);
+    const trusted = await shotTask(YARD);
+    // 测试服务器没有视频密钥，任务仍会失败——但必须是越过参考素材校验之后、在供应商那一步。
+    assert.notEqual(trusted.status, "completed");
+    assert.doesNotMatch(String(trusted.error?.message), /场景参考图|location_reference/u, JSON.stringify(trusted.error));
+    assert.match(String(trusted.error?.message), /Seedance|SEEDANCE|密钥|API Key/iu, JSON.stringify(trusted.error));
+    const tampered = await shotTask(png("tampered"));
+    assert.match(String(tampered.error?.message), /不属于当前签发 Animation Plan 的场景参考图/u, JSON.stringify(tampered.error));
+  } finally {
+    await runtime.close();
+  }
+});
+
+// ---- 页面 ----
+
+const PLAN_LINEAGE = { artifactId: "animationPlan:V2", status: "current", revision: "animationPlan-V2-r1",
+  contentDigest: "d".repeat(64), mediaNamespace: "project/run/animationPlan-V2-r1", dependencies: [] };
+
+// 生成图的地址读成 data URL 要用 FileReader，沙箱里没有，给一个只认 data URL 的替身。
+class DataUrlReader {
+  addEventListener(type, listener) { this[type] = listener; }
+  readAsDataURL(blob) { blob.text().then((text) => { this.result = text; this.load(); }); }
+}
+
+async function locationPage({ confirm = () => true } = {}) {
+  const requests = [];
+  const fetch = async (url, options = {}) => {
+    if (String(url).startsWith("data:")) return { ok: true, status: 200, blob: async () => new Blob([url]) };
+    requests.push({ url, body: options.body ? JSON.parse(options.body) : null });
+    return { ok: false, status: 500, json: async () => ({ ok: false, error: "UI 测试桩：不放行这个请求" }) };
+  };
+  const app = await loadAppUi({ story: true, plan: true, fetch, confirm, globals: { FileReader: DataUrlReader } });
+  app.state.production.artifacts = { "animationPlan:V2": structuredClone(PLAN_LINEAGE) };
+  return { app, requests };
+}
+
+test("页面：场景与道具里每个地点有参考图一行；设了图显示缩略图、来历与会用到的镜头", async () => {
+  const { app } = await locationPage();
+  const plan = app.fixture.animationPlan;
+  app.renderAnimationPlan(plan);
+  assert.match(app.elements.animationPlan.innerHTML, /data-location-image-generate="出发点"[^>]*>用即梦生成</u);
+  assert.match(app.elements.animationPlan.innerHTML, /data-location-reference-upload="出发点"[^>]*>上传</u);
+  assert.match(app.elements.animationPlan.innerHTML, /生成 A01 的视频时自动附上/u);
+  app.renderAnimationPlan(withLocationReference(plan, ref("出发点", YARD, "取自 A02 视频第 0.5 秒")));
+  const html = app.elements.animationPlan.innerHTML;
+  assert.ok(html.includes(`<img class="location-reference-thumb" src="${YARD}"`), "显示缩略图");
+  assert.match(html, /取自 A02 视频第 0\.5 秒。生成 A01 的视频时自动附上/u);
+  assert.match(html, /data-location-reference-remove="出发点"/u);
+});
+
+test("页面：设场景参考图提交分镜新版本（签新媒体命名空间），内容只多了这一张图", async () => {
+  const { app, requests } = await locationPage();
+  const plan = app.fixture.animationPlan;
+  const outcome = await app.setLocationReferenceImage("出发点", { dataUrl: YARD, imageName: "A02-0.5s.jpg", notes: "取自 A02 视频第 0.5 秒" });
+  assert.equal(outcome, "failed", "测试桩不放行提交");
+  const commit = requests.find((request) => request.url === "/api/production/artifact/commit");
+  assert.ok(commit, "发出了提交");
+  assert.equal(commit.body.artifactId, "animationPlan:V2");
+  assert.equal(commit.body.createMediaNamespace, true);
+  assert.deepEqual(commit.body.content.locationReferences, [{ locationName: "出发点", referenceImageDataUrl: YARD,
+    referenceImageName: "A02-0.5s.jpg", referenceImageNotes: "取自 A02 视频第 0.5 秒" }]);
+  const { locationReferences: _added, ...rest } = commit.body.content;
+  assert.deepEqual(rest, JSON.parse(JSON.stringify(plan)));
+});
+
+test("页面：这篇已有镜头视频时先确认，取消就不提交；不合法的地点在本地就拦下", async () => {
+  let asked = "";
+  const { app, requests } = await locationPage({ confirm: (message) => { asked = message; return false; } });
+  app.state.production.artifacts["shotVideo:V2:A01"] = { artifactId: "shotVideo:V2:A01", status: "current" };
+  assert.equal(await app.setLocationReferenceImage("出发点", { dataUrl: YARD, imageName: "a.png", notes: "" }), "cancelled");
+  assert.match(asked, /会让这篇已经生成的 1 个镜头视频过期/u);
+  assert.equal(requests.some((request) => request.url === "/api/production/artifact/commit"), false);
+  assert.equal(await app.setLocationReferenceImage("不存在的地点", { dataUrl: YARD, imageName: "a.png", notes: "" }), "failed");
+  assert.equal(requests.some((request) => request.url === "/api/production/artifact/commit"), false);
+});
+
+test("页面：镜头视频弹窗按场次附上本镜的场景图，排在角色图之后；取消勾选就不附", async () => {
+  const { app } = await locationPage();
+  const plan = withLocationReference(app.fixture.animationPlan, ref("出发点", YARD));
+  plan.characterReferencePrompts[0].referenceImageDataUrl = png("protagonist");
+  app.state.animationPlans.V2 = plan;
+  const sources = (shotId) => app.allReferenceAssetDescriptors(shotId).map((asset) => `${asset.source}:${asset.sourceLocationName || asset.sourceCharacterName || ""}`);
+  const a01 = sources("A01");
+  assert.ok(a01.includes("location_reference:出发点"), a01.join(","));
+  assert.ok(a01.indexOf("location_reference:出发点") > a01.findIndex((row) => row.startsWith("character_reference")));
+  assert.equal(sources("A02").some((row) => row.startsWith("location_reference")), false, "A02 的场次不在出发点");
+  app.state.shotVideoGeneration.includeLocationReferences = false;
+  assert.equal(sources("A01").some((row) => row.startsWith("location_reference")), false);
+});
+
+test("页面：视频截帧已经去掉（截到的帧里有人和当时的道具）", async () => {
+  const source = await fs.readFile(new URL("../public/app.js", import.meta.url), "utf8");
+  const html = await fs.readFile(new URL("../public/index.html", import.meta.url), "utf8");
+  for (const removed of ["captureVideoFrameDataUrl", "setLocationReferenceFromPreview", "shotVideoPreviewLocation", "data-preview-shot-id"]) {
+    assert.equal(source.includes(removed) || html.includes(removed), false, removed);
+  }
+});
+
+// ---- 即梦空景 ----
+
+const YARD_LOCATION = {
+  name: "爷爷家小院院子", sourceSceneIds: ["S1"],
+  layout: "院门在画面左前方；院中央铺一大块蓝白条塑料布，摊满带壳沾泥的花生；右侧是屋檐；院里一棵树。咕嘎最后坐在摊花生那块布的前右角上。",
+  lighting: "午后暖黄的光"
+};
+
+test("空景提示词：删掉写到登记角色名的分句，画风为空整行省略，画幅定尺寸", () => {
+  assert.equal(layoutWithoutCharacters(YARD_LOCATION.layout, ["咕嘎", "爷爷"]),
+    "院门在画面左前方；院中央铺一大块蓝白条塑料布，摊满带壳沾泥的花生；右侧是屋檐；院里一棵树。");
+  assert.equal(layoutWithoutCharacters("左边有树；咕嘎在右边", ["咕嘎"]), "左边有树。");
+  const prompt = buildLocationReferenceImagePrompt({ location: YARD_LOCATION, characterNames: ["咕嘎", "爷爷"], artStyle: "二维日系动画", count: 2 });
+  assert.equal(prompt, [
+    "生成一张场景参考图：只画地点本身，画面里不要出现任何人物或动物。",
+    "地点：爷爷家小院院子",
+    "布局：院门在画面左前方；院中央铺一大块蓝白条塑料布，摊满带壳沾泥的花生；右侧是屋檐；院里一棵树。",
+    "光线：午后暖黄的光",
+    "画风：二维日系动画",
+    "构图：平视广角全景，看得清整个地点的布局和固定的房屋、门、墙和树；画面干净，不要文字和水印。",
+    "本次需要输出 2 张候选图，都是同一个地点、同样的布局，取景角度可以轻微变化。"
+  ].join("\n"));
+  assert.doesNotMatch(buildLocationReferenceImagePrompt({ location: YARD_LOCATION, characterNames: [], artStyle: "" }), /画风|候选图/u);
+  assert.equal(buildLocationReferenceImagePrompt({ location: {} }), "");
+  assert.equal(locationImageSize("16:9"), "2560x1440");
+  assert.equal(locationImageSize("9:16"), "1440x2560");
+  assert.equal(locationImageSize("4:3"), "");
+});
+
+test("空景光线只取开场那个时段：第一句的第一个分句，不把后来的天气变化写进去", () => {
+  // run-cf9e4c2c 第一张空景：整段光线写进去，晴天、乌云和积水画进了同一张图。
+  const yard = "午后暖黄的光，随乌云压来转为灰蓝；大雨时整体偏暗，只剩湿润的反光。";
+  assert.equal(openingLighting(yard), "午后暖黄的光");
+  assert.equal(openingLighting("雨中檐下偏暗但有锅里的热气和暖色；傍晚是柔和的橘灰光。"), "雨中檐下偏暗但有锅里的热气和暖色");
+  assert.equal(openingLighting("毛毛雨中的灰亮柔光。"), "毛毛雨中的灰亮柔光");
+  // 只按标点切，不按词判断；后面的静态细节一并切掉，用户在预览框里补。
+  assert.equal(openingLighting("清晨低角度阳光，暖黄色斜光，屋檐下留柔和阴影"), "清晨低角度阳光");
+  assert.equal(openingLighting(""), "");
+  const prompt = buildLocationReferenceImagePrompt({ location: { ...YARD_LOCATION, lighting: yard }, characterNames: ["咕嘎"] });
+  assert.match(prompt, /^光线：午后暖黄的光$/mu);
+  assert.doesNotMatch(prompt, /乌云|大雨|湿润/u);
+});
+
+test("即梦请求体：场景图按次指定尺寸与 JPEG；角色图不传时与原来逐字相同", () => {
+  const config = { model: "seedream", size: "1728x2304", outputFormat: "png", maxImages: 6, imageField: "image" };
+  const scene = buildJimengImageRequestBody(config, { prompt: "空景", count: 2, size: "2560x1440", outputFormat: "jpeg" });
+  assert.equal(scene.size, "2560x1440");
+  assert.equal(scene.output_format, "jpeg");
+  assert.equal(Object.hasOwn(scene, "image"), false, "空景不带参考图");
+  const character = buildJimengImageRequestBody(config, { prompt: "角色", count: 1 });
+  assert.deepEqual(character, { model: "seedream", prompt: "角色", size: "1728x2304", stream: true, response_format: "b64_json",
+    watermark: false, sequential_image_generation: "disabled", output_format: "png" });
+});
+
+async function fakeJimeng() {
+  const requests = [];
+  const server = http.createServer(async (req, res) => {
+    let raw = ""; for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw || "{}");
+    requests.push({ url: req.url, body });
+    const count = Number(body.sequential_image_generation_options?.max_images) || 1;
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ model: body.model, created: 1, data: Array.from({ length: count }, (_, index) => ({
+      b64_json: Buffer.from(`scene-${index}`).toString("base64"), size: body.size })) }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return { requests, base: `http://127.0.0.1:${server.address().port}/api/v3`, close: () => new Promise((resolve) => server.close(resolve)) };
+}
+
+test("真实 HTTP：即梦空景任务发出的请求、落盘的产物，以及地点不对时的拒绝", async () => {
+  const jimeng = await fakeJimeng();
+  const runtime = await createStoryboardRuntime({ env: { JIMENG_BASE_URL: jimeng.base, JIMENG_API_KEY: "fake-jimeng-key", JIMENG_IMAGE_MODEL: "doubao-seedream-test" } });
+  try {
+    const { api, wait, run, variant, input } = runtime;
+    const planTask = await wait((await api("/api/tasks/create", { ...run, kind: "animationPlan", input: {
+      variantId: variant.id, creatorProfile: input.creatorProfile, animationPlanVersion: "4.0", targetAspectRatio: "16:9", backgroundMusicEnabled: false
+    } })).task);
+    assert.equal(planTask.status, "completed", JSON.stringify(planTask.error));
+    const planId = `animationPlan:${variant.id}`;
+    const planEntry = (await api("/api/production/run/load", { ...run, includeContent: true })).latestArtifacts[planId];
+    const plan = planEntry.content;
+    const locations = plan.visualDesign.locations;
+    const index = locations.findIndex((row) => locations.filter((other) => other.name === row.name).length === 1);
+    assert.ok(index >= 0, "有名字唯一的地点");
+    const productionContext = { projectId: run.projectId, runId: run.runId, planArtifactId: planId,
+      planRevision: planEntry.lineage.revision, planDigest: planEntry.lineage.contentDigest, mediaNamespace: planEntry.lineage.mediaNamespace };
+
+    const done = await wait((await api("/api/tasks/create", { ...run, kind: "locationReferenceImages", input: {
+      variantId: variant.id, locationIndex: index, count: 2, productionContext
+    } })).task);
+    assert.equal(done.status, "completed", JSON.stringify(done.error));
+    const [request] = jimeng.requests;
+    assert.equal(request.body.size, "2560x1440");
+    assert.equal(request.body.output_format, "jpeg");
+    assert.equal(Object.hasOwn(request.body, "image"), false);
+    assert.equal(request.body.prompt, buildLocationReferenceImagePrompt({ location: locations[index],
+      characterNames: plan.productionStrategy.characterNames, artStyle: plan.productionStrategy.artStyle, count: 2 }), "没传提示词时用同一份构建器");
+    const artifact = (await api("/api/production/run/load", { ...run, includeContent: true })).latestArtifacts[`locationImages:${variant.id}:${index}`];
+    assert.equal(artifact.content.locationName, locations[index].name);
+    assert.equal(artifact.content.results.length, 2);
+    assert.match(artifact.content.results[0].url, /scene-\d+-reference-.*\.jpg$/u);
+    assert.equal(artifact.content.results[0].locationName, locations[index].name);
+
+    // 页面传来的提示词原样发出。
+    await wait((await api("/api/tasks/create", { ...run, kind: "locationReferenceImages", input: {
+      variantId: variant.id, locationIndex: index, count: 1, prompt: "只画一个空院子。", productionContext
+    } })).task);
+    assert.equal(jimeng.requests.at(-1).body.prompt, "只画一个空院子。");
+
+    await assert.rejects(api("/api/tasks/create", { ...run, kind: "locationReferenceImages", input: {
+      variantId: variant.id, locationIndex: locations.length + 3, count: 1, productionContext } }),
+      (error) => error.response.code === "TASK_LOCATION_MISSING");
+  } finally {
+    await runtime.close();
+    await jimeng.close();
+  }
+});
+
+test("页面：生成场景参考图弹窗预填提示词，生成时发出地点序号与可编辑的提示词", async () => {
+  const { app, requests } = await locationPage();
+  app.openLocationImageGenerator("临时受阻点");
+  assert.equal(app.elements.locationImageLocation.value, "2");
+  assert.match(app.elements.locationImagePromptPreview.value, /^生成一张场景参考图：只画地点本身/u);
+  assert.match(app.elements.locationImagePromptPreview.value, /地点：临时受阻点/u);
+  app.elements.locationImagePromptPreview.value = "只画空街口。";
+  app.elements.locationImageCount.value = "3";
+  await app.generateLocationReferenceImages();
+  const created = requests.find((request) => request.url === "/api/tasks/create");
+  assert.equal(created.body.kind, "locationReferenceImages");
+  assert.equal(created.body.input.locationIndex, 2);
+  assert.equal(created.body.input.count, 3);
+  assert.equal(created.body.input.prompt, "只画空街口。");
+  assert.equal(created.body.input.productionContext.planArtifactId, "animationPlan:V2");
+  assert.match(app.elements.locationImageStatus.textContent, /测试桩/u, "失败原样显示");
+});
+
+test("页面：挑一张空景设为场景参考图，提交的分镜里写明是即梦生成的空景", async () => {
+  const { app, requests } = await locationPage();
+  app.openLocationImageGenerator("出发点");
+  app.state.locationImageGeneration.resultsTarget = "V2:0";
+  app.state.locationImageGeneration.results = [{ status: "ready", url: YARD, filename: "scene-1.jpg", model: "doubao-seedream-5-0-260128" }];
+  await app.useGeneratedLocationImage("0");
+  const commit = requests.find((request) => request.url === "/api/production/artifact/commit");
+  assert.ok(commit, "发出了提交");
+  const [entry] = commit.body.content.locationReferences;
+  assert.equal(entry.locationName, "出发点");
+  assert.equal(entry.referenceImageName, "scene-1.jpg");
+  assert.match(entry.referenceImageNotes, /生成的空景$/u);
+  assert.match(entry.referenceImageDataUrl, /^data:image\/png;base64,/u);
+});

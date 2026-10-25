@@ -17,6 +17,7 @@ import {
   characterReferenceAudioClips,
   shotRelatedCharacterAudioClips
 } from "../public/character-reference-audio.js";
+import { planLocationReferences, shotLocationReferences } from "../public/location-references.js";
 
 export {
   mediaFilenameSegment,
@@ -139,6 +140,9 @@ export function resolveAuthoritativeShotVideoReferenceAssets(referenceAssets, pl
     })));
   const currentShotCharacterAudio = shotRelatedCharacterAudioClips(shot, characterReferences)
     .map(({ characterName, clip }) => ({ characterName, dataUrl: clip.dataUrl }));
+  // 场景参考图只认本镜所属地点在分镜里的那张：地点按场次编号对上（public/location-references.js），
+  // 名字按分镜覆写，页面送来的名字不进素材清单。
+  const currentShotLocationImages = shotLocationReferences(plan, shot);
   return assets.map((asset, index) => {
     const source = String(asset?.source || "upload").trim() || "upload";
     if (["previous_shot_frame", "previous_shot_frames"].includes(source)) {
@@ -171,6 +175,25 @@ export function resolveAuthoritativeShotVideoReferenceAssets(referenceAssets, pl
         name: `${matches[0].characterName || "角色"}参考声音`,
         source: "character_audio_reference",
         sourceCharacterName: matches[0].characterName
+      };
+    }
+    if (source === "location_reference") {
+      const matches = currentShotLocationImages.filter((reference) => reference.referenceImageDataUrl === dataUrl);
+      if (matches.length !== 1) {
+        const inPlan = planLocationReferences(plan).some((reference) => reference?.referenceImageDataUrl === dataUrl);
+        throw new ProductionStateError(inPlan
+          ? `referenceAssets[${index}] 是分镜里别的地点的场景参考图，本镜的场次不在那个地点。`
+          : `referenceAssets[${index}] 声明为 location_reference，但内容不属于当前签发 Animation Plan 的场景参考图。`, {
+          code: inPlan ? "SHOT_VIDEO_LOCATION_REFERENCE_NOT_IN_SHOT" : "SHOT_VIDEO_LOCATION_REFERENCE_UNTRUSTED",
+          httpStatus: 409
+        });
+      }
+      return {
+        ...structuredClone(asset),
+        mediaType: "image",
+        name: `${matches[0].locationName}场景参考图`,
+        source: "location_reference",
+        sourceLocationName: matches[0].locationName
       };
     }
     if (source !== "character_reference") return structuredClone(asset);
@@ -397,11 +420,12 @@ function manifestGroupKey(artifact = {}) {
     String(artifact.mediaType || ""),
     String(artifact.source || ""),
     manifestSafeTerm(artifact.sourceCharacterName, 40),
+    manifestSafeTerm(artifact.sourceLocationName, 40),
     manifestSafeTerm(artifact.sourceShotId, 16)
   ].join(" ");
 }
 
-function manifestClause(artifact, label, { hasCharacterReference = false, endLabel = "" } = {}) {
+function manifestClause(artifact, label, { hasCharacterReference = false, hasLocationReference = false, endLabel = "" } = {}) {
   const source = String(artifact.source || "");
   if ([PREVIOUS_SHOT_FRAME_SOURCE, SHOT_VIDEO_CONTINUITY_PREVIOUS_SHOT_FRAMES].includes(source)) {
     const shotId = manifestSafeTerm(artifact.sourceShotId, 16) || "上一镜";
@@ -426,7 +450,19 @@ function manifestClause(artifact, label, { hasCharacterReference = false, endLab
     const appearanceRule = hasCharacterReference
       ? "；角色的长相与服装一律以角色参考图为准，不要沿用抽帧里的角色外观"
       : "";
-    return `${label} 是上一镜 ${shotId} 从头到尾的均匀抽帧，${continuationRule}；这批帧只用于承接场景、道具与光线${appearanceRule}，不要复制它的构图与动作`;
+    // 带了场景参考图时，地点的样子归场景图管，抽帧只承接道具此刻的状态与光线——
+    // 两样素材都声称管场景，就是当年抽帧与角色图都声称管服装的那种冲突。没带就逐字不变。
+    const sceneRule = hasLocationReference
+      ? "这批帧只用于承接道具状态与光线，地点的样子以场景参考图为准"
+      : "这批帧只用于承接场景、道具与光线";
+    return `${label} 是上一镜 ${shotId} 从头到尾的均匀抽帧，${continuationRule}；${sceneRule}${appearanceRule}，不要复制它的构图与动作`;
+  }
+  // 场景参考图（2026-10-25）管的是地点固定的样子与位置；镜头角度归本镜描述，图里的人不进本镜
+  // （图常常是从别的镜头截的，里面有人）。道具会随剧情变（布盖上了、伞拿走了），所以只说固定的房屋、门、墙和树。
+  if (source === "location_reference") {
+    const name = manifestSafeTerm(artifact.sourceLocationName, 40);
+    const subject = name ? `「${name}」` : "本镜地点";
+    return `${label} 是${subject}的场景参考图：这个地点固定的房屋、门、墙和树的样子与位置以它为准；镜头角度和景别按本镜的描述，不要照抄它的构图；图里如果有人物，不要带进本镜`;
   }
   if (source === "character_reference") {
     const name = manifestSafeTerm(artifact.sourceCharacterName, 40);
@@ -477,6 +513,9 @@ export function buildReferenceManifestText(inputArtifacts = []) {
   const hasCharacterReference = numbered.some(
     (entry) => String(entry.artifact?.source || "") === "character_reference"
   );
+  const hasLocationReference = numbered.some(
+    (entry) => String(entry.artifact?.source || "") === "location_reference"
+  );
 
   const clauses = [];
   let run = null;
@@ -486,7 +525,7 @@ export function buildReferenceManifestText(inputArtifacts = []) {
     const label = run.first === run.last ? `${word}${run.first}` : `${word}${run.first}-${run.last}`;
     // 抽帧成组时点名末帧的编号；单张时它自己就是末帧，由 manifestClause 处理。
     const endLabel = run.first === run.last ? "" : `${word}${run.last}`;
-    clauses.push(manifestClause(run.artifact, label, { hasCharacterReference, endLabel }));
+    clauses.push(manifestClause(run.artifact, label, { hasCharacterReference, hasLocationReference, endLabel }));
     run = null;
   };
   for (const entry of numbered) {

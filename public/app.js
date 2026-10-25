@@ -118,6 +118,16 @@ import {
 } from "./production-lineage-client.js";
 import { normalizeAnimationPlanAspectRatio } from "./animation-plan-settings.js";
 import {
+  LOCATION_REFERENCE_MAX_BYTES,
+  locationReferenceErrors,
+  locationShotIds,
+  planLocationReferences,
+  shotLocationReferences,
+  withLocationReference,
+  withoutLocationReference
+} from "./location-references.js";
+import { LOCATION_IMAGE_MAX_COUNT, buildLocationReferenceImagePrompt } from "./location-reference-prompt.js";
+import {
   dropStaleMediaResults,
   previousShotReferenceFrameCount,
   previousShotInPlan,
@@ -163,6 +173,7 @@ const state = {
   shotVideoHistoryOpen: {},
   characterReferenceStatuses: {},
   characterAudioStatuses: {},
+  locationReferenceStatuses: {},
   taskSnapshots: {},
   directorTaskId: "",
   directorControlRequest: null,
@@ -181,6 +192,15 @@ const state = {
     boundaryWarning: "",
     results: []
   },
+  // 场景参考图（空景）弹窗（2026-10-25）：结果只在页面内存里，刷新后不接管生成中的任务。
+  locationImageGeneration: {
+    open: false,
+    running: false,
+    locationIndex: 0,
+    resultsTarget: "",
+    count: 2,
+    results: []
+  },
   shotVideoGeneration: {
     open: false,
     running: false,
@@ -189,6 +209,7 @@ const state = {
     validationRevision: 0,
     includePreviousShotFrames: false,
     includeCharacterReferences: true,
+    includeLocationReferences: true,
     referenceAssets: []
   },
   mode: "demo",
@@ -216,7 +237,7 @@ const state = {
 };
 
 const emptyMediaDialogs = Object.fromEntries(
-  ["characterImageGeneration", "shotVideoGeneration"].map((key) => [key, structuredClone(state[key])])
+  ["characterImageGeneration", "locationImageGeneration", "shotVideoGeneration"].map((key) => [key, structuredClone(state[key])])
 );
 const browserWorkspace = createBrowserWorkspaceClient({
   storage: sessionStorage,
@@ -280,6 +301,10 @@ const elements = {
   replaceCharacterImage: $("#replaceCharacterImage"), removeCharacterImage: $("#removeCharacterImage"), characterImagePromptPreview: $("#characterImagePromptPreview"),
   characterImageStatus: $("#characterImageStatus"), generateCharacterImages: $("#generateCharacterImages"),
   characterImageResults: $("#characterImageResults"),
+  locationImageModal: $("#locationImageModal"), closeLocationImageModal: $("#closeLocationImageModal"),
+  locationImageLocation: $("#locationImageLocation"), locationImageCount: $("#locationImageCount"),
+  locationImagePromptPreview: $("#locationImagePromptPreview"), locationImageStatus: $("#locationImageStatus"),
+  generateLocationImages: $("#generateLocationImages"), locationImageResults: $("#locationImageResults"),
   shotVideoModal: $("#shotVideoModal"), closeShotVideoModal: $("#closeShotVideoModal"),
   shotVideoEyebrow: $("#shotVideoModal .eyebrow"),
   shotVideoModalTitle: $("#shotVideoModalTitle"), shotVideoMeta: $("#shotVideoMeta"),
@@ -288,6 +313,7 @@ const elements = {
   shotVideoResolutionHint: $("#shotVideoResolutionHint"),
   shotVideoIncludePreviousShotFrames: $("#shotVideoIncludePreviousShotFrames"),
   shotVideoIncludeCharacterReferences: $("#shotVideoIncludeCharacterReferences"),
+  shotVideoIncludeLocationReferences: $("#shotVideoIncludeLocationReferences"),
   shotVideoReferenceDrop: $("#shotVideoReferenceDrop"), shotVideoReferenceInput: $("#shotVideoReferenceInput"),
   shotVideoPromptPreview: $("#shotVideoPromptPreview"), shotVideoStatus: $("#shotVideoStatus"),
   confirmGenerateShotVideo: $("#confirmGenerateShotVideo"), shotVideoResults: $("#shotVideoResults"),
@@ -573,6 +599,10 @@ function bindEvents() {
     state.shotVideoGeneration.includeCharacterReferences = elements.shotVideoIncludeCharacterReferences.checked;
     updateShotVideoGeneratorPreview({ preservePrompt: true });
   });
+  elements.shotVideoIncludeLocationReferences.addEventListener("change", () => {
+    state.shotVideoGeneration.includeLocationReferences = elements.shotVideoIncludeLocationReferences.checked;
+    updateShotVideoGeneratorPreview({ preservePrompt: true });
+  });
   elements.shotVideoReferenceInput.addEventListener("change", async (event) => {
     const files = [...(event.target.files || [])];
     event.target.value = "";
@@ -612,6 +642,7 @@ function bindEvents() {
     else if (event.key === "Escape" && !elements.modelSettingsModal.classList.contains("hidden")) closeModelSettings();
     else if (event.key === "Escape" && !elements.shotVideoModal.classList.contains("hidden")) closeShotVideoGenerator();
     else if (event.key === "Escape" && !elements.characterImageModal.classList.contains("hidden")) closeCharacterImageGenerator();
+    else if (event.key === "Escape" && !elements.locationImageModal.classList.contains("hidden")) closeLocationImageGenerator();
   });
   elements.characterImageRole.addEventListener("change", () => {
     state.characterImageGeneration.selectedIndex = Number(elements.characterImageRole.value) || 0;
@@ -639,6 +670,22 @@ function bindEvents() {
     setCharacterImageStatus("已移除参考图，将只按文字设定出图。", "ready");
   });
   elements.generateCharacterImages.addEventListener("click", generateCharacterReferenceImages);
+  elements.closeLocationImageModal.addEventListener("click", closeLocationImageGenerator);
+  elements.locationImageModal.addEventListener("click", (event) => {
+    if (event.target === elements.locationImageModal) return closeLocationImageGenerator();
+    const useButton = event.target.closest?.("[data-use-location-image]");
+    if (useButton) useGeneratedLocationImage(useButton.dataset.useLocationImage);
+  });
+  elements.locationImageLocation.addEventListener("change", () => {
+    state.locationImageGeneration.locationIndex = Number(elements.locationImageLocation.value) || 0;
+    renderLocationImagePromptPreview();
+    renderLocationImageResults();
+  });
+  elements.locationImageCount.addEventListener("change", () => {
+    state.locationImageGeneration.count = Number(elements.locationImageCount.value) || 1;
+    renderLocationImagePromptPreview();
+  });
+  elements.generateLocationImages.addEventListener("click", generateLocationReferenceImages);
   ["dragenter", "dragover"].forEach((name) => elements.characterImageDrop.addEventListener(name, (event) => { event.preventDefault(); elements.characterImageDrop.classList.add("dragging"); }));
   ["dragleave", "drop"].forEach((name) => elements.characterImageDrop.addEventListener(name, (event) => { event.preventDefault(); elements.characterImageDrop.classList.remove("dragging"); }));
   elements.characterImageDrop.addEventListener("drop", (event) => {
@@ -658,6 +705,13 @@ function bindEvents() {
     if (previewShotVideo) return openShotVideoPreview(previewShotVideo);
     const restoreShotVideoButton = event.target.closest("[data-restore-shot-video]");
     if (restoreShotVideoButton) return restoreShotVideoVersion(restoreShotVideoButton.dataset.restoreShotVideo, restoreShotVideoButton.dataset.revision);
+    if (event.target.closest("[data-location-reference-input]")) return;
+    const locationGenerateButton = event.target.closest("[data-location-image-generate]");
+    if (locationGenerateButton) return openLocationImageGenerator(locationGenerateButton.dataset.locationImageGenerate);
+    const locationUploadButton = event.target.closest("[data-location-reference-upload]");
+    if (locationUploadButton) return openLocationReferenceInput(locationUploadButton.dataset.locationReferenceUpload);
+    const locationRemoveButton = event.target.closest("[data-location-reference-remove]");
+    if (locationRemoveButton) return removeLocationReferenceImage(locationRemoveButton.dataset.locationReferenceRemove);
     const referenceUploadButton = event.target.closest("[data-character-reference-upload]");
     if (referenceUploadButton) return openCharacterReferenceInput(referenceUploadButton.dataset.characterReferenceUpload);
     const audioUploadButton = event.target.closest("[data-character-audio-upload]");
@@ -685,6 +739,13 @@ function bindEvents() {
       const files = [...(audioInput.files || [])];
       audioInput.value = "";
       if (files.length) addCharacterReferenceAudioFiles(audioInput.dataset.characterAudioInput, files);
+      return;
+    }
+    const locationInput = event.target.closest("[data-location-reference-input]");
+    if (locationInput) {
+      const file = locationInput.files?.[0];
+      locationInput.value = "";
+      if (file) uploadLocationReferenceImage(locationInput.dataset.locationReferenceInput, file);
       return;
     }
     const input = event.target.closest("[data-character-reference-input]");
@@ -797,13 +858,13 @@ function clearVideoWorkspaceUi({ keepSource = false } = {}) {
   }
   for (const element of [elements.sourceTranscript, elements.analysis, elements.script, elements.brief, elements.guardrails, elements.variants,
     elements.fullStory, elements.animationPlan, elements.selectedVariantSummary, elements.characterImageResults,
-    elements.shotVideoResults]) {
+    elements.locationImageResults, elements.shotVideoResults]) {
     element.innerHTML = "";
   }
   for (const element of [elements.storyStatus, elements.animationStatus,
-    elements.characterImageStatus, elements.shotVideoStatus]) element.textContent = "";
+    elements.characterImageStatus, elements.locationImageStatus, elements.shotVideoStatus]) element.textContent = "";
   for (const key of Object.keys(emptyMediaDialogs)) state[key] = structuredClone(emptyMediaDialogs[key]);
-  for (const element of [elements.characterImageModal, elements.shotVideoModal,
+  for (const element of [elements.characterImageModal, elements.locationImageModal, elements.shotVideoModal,
     elements.generatedImagePreview, elements.export,
     elements.resultStack]) element.classList.add("hidden");
   elements.generatedImagePreviewImage.removeAttribute("src");
@@ -1825,6 +1886,7 @@ function applyStaleProductionArtifacts(artifactIds = []) {
       if (String(state.selectedVariantId || "") === variantId) {
         state.characterReferenceStatuses = {};
         state.characterAudioStatuses = {};
+        state.locationReferenceStatuses = {};
       }
       elements.animationPlan.innerHTML = "";
       elements.animationPlan.classList.add("hidden");
@@ -4116,6 +4178,7 @@ function renderAnimationPlan(data, metadata = selectedAnimationPlanMetadata()) {
   }
   elements.animationPlan.innerHTML = renderStoryboard(data, { escape, block, cell, resultHeader,
     renderCharacters: refs => renderCharacterReferencePrompts(refs) + `<button class="outline-button add-character-image-button" type="button" data-open-character-image-generator>＋ 生成角色参考图</button>`,
+    renderLocationReference: (location) => renderLocationReferenceControls(data, location),
     // 服务端拦过一次就必须说出来：六个分镜阶段各自允许「第一次做错」，
     // metadata.storyboard.calls 如实记着每个阶段的实际调用次数与被拦诊断。
     renderVideo: renderShotVideoResult, videoLabel: shotVideoProviderLabel(), metadata });
@@ -4832,6 +4895,7 @@ async function openShotVideoGenerator(shotId) {
   });
   elements.shotVideoIncludePreviousShotFrames.checked = state.shotVideoGeneration.includePreviousShotFrames;
   elements.shotVideoIncludeCharacterReferences.checked = state.shotVideoGeneration.includeCharacterReferences;
+  elements.shotVideoIncludeLocationReferences.checked = state.shotVideoGeneration.includeLocationReferences;
   if (!syncShotVideoTaskStatus()) setShotVideoGeneratorRunning(false);
   elements.shotVideoModal.classList.remove("hidden");
   elements.shotVideoModal.setAttribute("aria-hidden", "false");
@@ -5022,6 +5086,7 @@ function setShotVideoGeneratorRunning(running) {
   elements.shotVideoIncludePreviousShotFrames.disabled = running
     || !previousShotVideoReferenceContext(state.shotVideoGeneration.shotId).available;
   elements.shotVideoIncludeCharacterReferences.disabled = running;
+  elements.shotVideoIncludeLocationReferences.disabled = running;
   elements.shotVideoReferenceInput.disabled = running;
   elements.shotVideoPromptPreview.disabled = running;
   elements.confirmGenerateShotVideo.disabled = running;
@@ -5083,6 +5148,22 @@ function allReferenceAssetDescriptors(shotId) {
         durationSeconds: clip.durationSeconds,
         source: "character_audio_reference",
         sourceCharacterName: characterName
+      });
+    }
+  }
+  // 场景参考图（2026-10-25）：按场次编号对上本镜的地点，排在角色图之后、用户上传之前。
+  if (state.shotVideoGeneration.includeLocationReferences) {
+    for (const reference of shotLocationReferences(context.plan, context.shot)) {
+      assets.push({
+        id: `location-${reference.locationName}`,
+        mediaType: "image",
+        name: `${reference.locationName}场景参考图`,
+        dataUrl: reference.referenceImageDataUrl,
+        sizeBytes: 0,
+        durationSeconds: 0,
+        source: "location_reference",
+        // 服务端按分镜覆写这个值，这里只是让本地描述符与之一致。
+        sourceLocationName: reference.locationName
       });
     }
   }
@@ -5213,7 +5294,8 @@ function renderShotVideoReferenceList(shotId) {
             ? `${escape(asset.durationSeconds.toFixed(2))} 秒`
             : asset.sizeBytes
               ? escape(formatBytes(asset.sizeBytes))
-              : escape(["character_reference", "character_audio_reference"].includes(asset.source) ? "角色锁定" : "工作流参考")}</small>
+              : escape(["character_reference", "character_audio_reference"].includes(asset.source) ? "角色锁定"
+                : asset.source === "location_reference" ? "场景锁定" : "工作流参考")}</small>
         ${asset.source === "upload" ? `<button class="shot-video-reference-remove" type="button" data-remove-shot-video-reference="${escape(asset.id)}" aria-label="移除 ${escape(asset.name)}">×</button>` : ""}
       </div>`).join("")}
     </div>
@@ -5429,6 +5511,297 @@ function closeShotVideoPreview() {
   elements.shotVideoPreviewVideo.load();
   elements.shotVideoPreview.classList.add("hidden");
   elements.shotVideoPreview.setAttribute("aria-hidden", "true");
+}
+
+// ---- 场景参考图（2026-10-25）----
+// 给分镜里的地点各配一张图，存进分镜（同「设为人物参考图」：分镜出新版本，这篇已有的镜头视频与单镜提示词过期）。
+// 判定与对应关系只在 public/location-references.js 一份；服务端提交口与镜头视频解析用的是同一份。
+
+function locationReferenceStatusKey(name) {
+  return `${selectedVariant()?.id || "variant"}:${name}`;
+}
+
+function renderLocationReferenceControls(plan, location) {
+  const name = String(location?.name || "");
+  const sameName = (plan?.visualDesign?.locations || []).filter((row) => row?.name === name).length;
+  if (sameName > 1) return `<span class="location-reference-note">分镜里有 ${escape(sameName)} 个同名地点，对不上是哪一个，不能设场景参考图。</span>`;
+  const reference = planLocationReferences(plan).find((row) => row?.locationName === name);
+  const shotIds = locationShotIds(plan, name);
+  const status = state.locationReferenceStatuses[locationReferenceStatusKey(name)];
+  const running = status?.status === "running";
+  const usage = shotIds.length ? `生成 ${shotIds.join("、")} 的视频时自动附上。` : "目前没有镜头的场次落在这个地点。";
+  return `<div class="location-reference">
+    ${reference
+      ? `<img class="location-reference-thumb" src="${escape(reference.referenceImageDataUrl)}" alt="${escape(name)} 的场景参考图">`
+      : `<span class="location-reference-thumb location-reference-empty">未设</span>`}
+    <div class="location-reference-side">
+      <span class="location-reference-note">${reference && reference.referenceImageNotes ? `${escape(reference.referenceImageNotes)}。` : reference ? "" : "用即梦按这个地点生成一张没有人的空景，或上传一张图。"}${escape(usage)}</span>
+      <div class="location-reference-actions">
+        <input class="hidden" type="file" accept="image/png,image/jpeg,image/webp" data-location-reference-input="${escape(name)}">
+        <button class="outline-button" type="button" data-location-image-generate="${escape(name)}"${running ? " disabled" : ""}>用即梦生成</button>
+        <button class="outline-button" type="button" data-location-reference-upload="${escape(name)}"${running ? " disabled" : ""}>上传</button>
+        ${reference ? `<button class="outline-button" type="button" data-location-reference-remove="${escape(name)}"${running ? " disabled" : ""}>移除</button>` : ""}
+      </div>
+      ${status?.message ? `<span class="location-reference-status ${escape(status.status || "")}">${escape(status.message)}</span>` : ""}
+    </div>
+  </div>`;
+}
+
+function openLocationReferenceInput(name) {
+  if (state.locationReferenceStatuses[locationReferenceStatusKey(name)]?.status === "running") return;
+  const input = [...elements.animationPlan.querySelectorAll("[data-location-reference-input]")]
+    .find((item) => String(item.dataset.locationReferenceInput) === String(name));
+  if (input) input.click();
+}
+
+function currentShotVideoCount(variantId) {
+  return Object.entries(state.production.artifacts || {})
+    .filter(([artifactId, lineage]) => artifactId.startsWith(`shotVideo:${variantId}:`) && lineage?.status === "current").length;
+}
+
+// 设、换、移除共用：先在本地按同一份判定检查，再提交分镜（签新媒体命名空间，同「设为人物参考图」）。
+// 这篇已有镜头视频时先确认，取消就什么都不改。返回 "done" / "cancelled" / "failed"。
+async function commitLocationReferencePlan(name, buildPlan, doneMessage) {
+  const workspaceEpoch = browserWorkspace.epoch;
+  const variant = selectedVariant();
+  const plan = variant ? state.animationPlans[variant.id] || state.output.animationPlan : state.output.animationPlan;
+  if (!variant || !plan) {
+    setAnimationStatus("没有找到当前分镜。", "error");
+    return "failed";
+  }
+  const key = locationReferenceStatusKey(name);
+  if (state.locationReferenceStatuses[key]?.status === "running") return "failed";
+  const updatedPlan = buildPlan(plan);
+  const errors = locationReferenceErrors(updatedPlan);
+  if (errors.length) {
+    state.locationReferenceStatuses[key] = { status: "error", message: errors.join("；") };
+    renderAnimationPlan(plan);
+    setAnimationStatus(`场景参考图无效：${errors.join("；")}`, "error");
+    return "failed";
+  }
+  const videoCount = currentShotVideoCount(variant.id);
+  if (videoCount && !window.confirm(`改场景参考图会让这篇已经生成的 ${videoCount} 个镜头视频过期，要重新生成。继续吗？`)) return "cancelled";
+  state.locationReferenceStatuses[key] = { status: "running", message: "正在写入场景参考图…" };
+  renderAnimationPlan(plan);
+  try {
+    assertWorkspaceCurrent(workspaceEpoch);
+    await commitProductionArtifact({
+      artifactId: animationPlanArtifactId(variant.id),
+      artifactType: "animationPlan",
+      content: updatedPlan,
+      dependencyRefs: currentPlanDependencyRefs(variant.id),
+      createMediaNamespace: true
+    });
+    assertSelectedVariant(variant.id);
+    state.animationPlans[variant.id] = updatedPlan;
+    state.output.animationPlans = state.animationPlans;
+    state.output.animationPlan = updatedPlan;
+    state.locationReferenceStatuses[key] = { status: "ready", message: doneMessage };
+    renderAnimationPlan(updatedPlan);
+    setAnimationStatus(`「${name}」${doneMessage}`, "ready");
+    updateStoryExportActions();
+    return "done";
+  } catch (error) {
+    if (!browserWorkspace.isCurrent(workspaceEpoch)) return "failed";
+    state.locationReferenceStatuses[key] = { status: "error", message: error.message || "场景参考图写入失败" };
+    renderAnimationPlan(state.animationPlans[variant.id] || plan);
+    setAnimationStatus(error.message || "场景参考图写入失败。", "error");
+    return "failed";
+  }
+}
+
+function setLocationReferenceImage(name, { dataUrl, imageName, notes }) {
+  return commitLocationReferencePlan(name, (plan) => withLocationReference(plan, {
+    locationName: name, referenceImageDataUrl: dataUrl, referenceImageName: imageName, referenceImageNotes: notes
+  }), "已设为场景参考图");
+}
+
+function removeLocationReferenceImage(name) {
+  return commitLocationReferencePlan(name, (plan) => withoutLocationReference(plan, name), "已移除场景参考图");
+}
+
+async function uploadLocationReferenceImage(name, file) {
+  if (!["image/png", "image/jpeg", "image/webp"].includes(String(file?.type || ""))) {
+    return setAnimationStatus("场景参考图只收 PNG、JPEG、WebP 图片。", "error");
+  }
+  if (file.size > LOCATION_REFERENCE_MAX_BYTES) {
+    return setAnimationStatus(`场景参考图不能超过 ${formatBytes(LOCATION_REFERENCE_MAX_BYTES)}。`, "error");
+  }
+  const dataUrl = await readFileAsDataUrl(file);
+  return setLocationReferenceImage(name, { dataUrl, imageName: file.name, notes: "用户上传" });
+}
+
+// 「生成场景参考图」弹窗（2026-10-25）：按分镜里的地点设计用即梦生成没有人的空景，挑一张「设为场景参考图」。
+// 地点下拉只列名字唯一的地点（同名地点对不上是哪一个，服务端同样拒绝）。提示词由 public/location-reference-prompt.js
+// 构建，预览框可编辑，发出去的就是预览框里的字。
+function locationImageContext() {
+  const variant = selectedVariant();
+  const plan = variant ? state.animationPlans[variant.id] || state.output.animationPlan : state.output.animationPlan;
+  const locations = Array.isArray(plan?.visualDesign?.locations) ? plan.visualDesign.locations : [];
+  const choices = locations.map((location, index) => ({ location, index }))
+    .filter(({ location }) => location?.name && locations.filter((row) => row?.name === location.name).length === 1);
+  return { variant, plan, choices };
+}
+
+function currentLocationImageChoice() {
+  const { choices } = locationImageContext();
+  return choices.find((choice) => choice.index === Number(state.locationImageGeneration.locationIndex)) || null;
+}
+
+function openLocationImageGenerator(name) {
+  const { variant, plan, choices } = locationImageContext();
+  if (!variant || !plan || !choices.length) return setAnimationStatus("当前分镜里没有可以生成场景参考图的地点。", "error");
+  const picked = choices.find((choice) => choice.location.name === name) || choices[0];
+  state.locationImageGeneration.open = true;
+  state.locationImageGeneration.locationIndex = picked.index;
+  elements.locationImageLocation.innerHTML = choices
+    .map(({ location, index }) => `<option value="${escape(index)}">${escape(location.name)}</option>`).join("");
+  elements.locationImageLocation.value = String(picked.index);
+  elements.locationImageCount.value = String(state.locationImageGeneration.count);
+  renderLocationImagePromptPreview();
+  renderLocationImageResults();
+  if (!state.locationImageGeneration.running) {
+    setLocationImageStatus(state.imageProviderConfigured ? "按分镜里这个地点的布局、光线和画风生成没有人的空景；提示词可以先改再生成。" : "未检测到 JIMENG_API_KEY，生成时会提示配置错误。",
+      state.imageProviderConfigured ? "" : "error");
+  }
+  setLocationImageRunning(state.locationImageGeneration.running);
+  elements.locationImageModal.classList.remove("hidden");
+  elements.locationImageModal.setAttribute("aria-hidden", "false");
+}
+
+function closeLocationImageGenerator() {
+  if (state.locationImageGeneration.running) return setLocationImageStatus("场景参考图仍在生成中，完成后再关闭。", "active");
+  state.locationImageGeneration.open = false;
+  elements.locationImageModal.classList.add("hidden");
+  elements.locationImageModal.setAttribute("aria-hidden", "true");
+}
+
+function renderLocationImagePromptPreview() {
+  const { plan } = locationImageContext();
+  const choice = currentLocationImageChoice();
+  elements.locationImagePromptPreview.value = choice ? buildLocationReferenceImagePrompt({
+    location: choice.location,
+    characterNames: plan?.productionStrategy?.characterNames,
+    artStyle: plan?.productionStrategy?.artStyle,
+    count: Number(elements.locationImageCount.value) || state.locationImageGeneration.count || 1
+  }) : "";
+}
+
+function setLocationImageStatus(message, tone = "") {
+  elements.locationImageStatus.textContent = message;
+  elements.locationImageStatus.className = `story-status ${tone}`;
+}
+
+function setLocationImageRunning(running) {
+  state.locationImageGeneration.running = running;
+  for (const element of [elements.locationImageLocation, elements.locationImageCount, elements.locationImagePromptPreview, elements.generateLocationImages]) {
+    element.disabled = running;
+  }
+  elements.generateLocationImages.querySelector("span").textContent = running ? "生成中…" : "生成空景";
+}
+
+function locationImageResultsTarget() {
+  return `${selectedVariant()?.id || "variant"}:${state.locationImageGeneration.locationIndex}`;
+}
+
+function renderLocationImageResults() {
+  const results = state.locationImageGeneration.resultsTarget === locationImageResultsTarget() ? state.locationImageGeneration.results : [];
+  elements.locationImageResults.innerHTML = results.map((item, index) => {
+    if (item.status === "loading") return `<div class="generated-reference-card location-image-card loading"><span>第 ${index + 1} 张生成中…</span></div>`;
+    if (item.status === "error") return `<div class="generated-reference-card location-image-card error"><strong>第 ${index + 1} 张失败</strong><p>${escape(item.error || "生成失败")}</p></div>`;
+    return `<div class="generated-reference-card location-image-card">
+      <img src="${escape(item.url)}" alt="生成的场景参考图 ${index + 1}">
+      <small>${escape(item.size || "")} · ${escape(modelName(item.model || state.imageModel))}</small>
+      <button class="outline-button" type="button" data-use-location-image="${escape(index)}">设为场景参考图</button>
+    </div>`;
+  }).join("");
+}
+
+function applyLocationImageTaskProgress(task) {
+  const expectedCount = Number(task.progress?.expectedCount) || state.locationImageGeneration.count || 1;
+  const next = Array.from({ length: expectedCount }, (_, imageIndex) => ({
+    status: isActiveTask(task) ? "loading" : "error", imageIndex,
+    ...(!isActiveTask(task) ? { error: taskErrorMessage(task, "任务已结束，未返回该图片。") } : {})
+  }));
+  for (const result of task.progress?.results || []) {
+    const index = Number(result.imageIndex) || 0;
+    next[index] = result.status === "error" ? { ...result, status: "error" } : { ...result, status: "ready" };
+  }
+  state.locationImageGeneration.results = next;
+  renderLocationImageResults();
+}
+
+async function generateLocationReferenceImages() {
+  const workspaceEpoch = browserWorkspace.epoch;
+  if (state.locationImageGeneration.running) return;
+  const choice = currentLocationImageChoice();
+  if (!choice) return setLocationImageStatus("请选择要生成场景参考图的地点。", "error");
+  const prompt = elements.locationImagePromptPreview.value.trim();
+  if (!prompt) return setLocationImageStatus("生成提示词不能为空。", "error");
+  const variant = selectedVariant();
+  if (!variant) return setLocationImageStatus("当前没有选中的主题变体。", "error");
+  const count = Math.max(1, Math.min(LOCATION_IMAGE_MAX_COUNT, Number(elements.locationImageCount.value) || 1));
+  let productionContext;
+  try {
+    productionContext = currentPlanProductionContext(variant.id);
+  } catch (error) {
+    return setLocationImageStatus(error.message, "error");
+  }
+  state.locationImageGeneration.count = count;
+  state.locationImageGeneration.resultsTarget = locationImageResultsTarget();
+  state.locationImageGeneration.results = Array.from({ length: count }, (_, index) => ({ status: "loading", imageIndex: index }));
+  renderLocationImageResults();
+  setLocationImageRunning(true);
+  setLocationImageStatus(`正在用 ${state.imageProvider} ${modelName(state.imageModel)} 生成 ${count} 张空景…`, "active");
+  try {
+    assertWorkspaceCurrent(workspaceEpoch);
+    const created = await createDurableTask("locationReferenceImages", withModelOverrides({
+      variantId: variant.id,
+      locationIndex: choice.index,
+      count,
+      prompt,
+      productionContext
+    }));
+    const task = await waitForDurableTask(created.task, (current) => {
+      assertPlanProductionContextCurrent(productionContext);
+      applyLocationImageTaskProgress(current);
+    });
+    assertPlanProductionContextCurrent(productionContext);
+    applyLocationImageTaskProgress(task);
+    const readyCount = state.locationImageGeneration.results.filter((item) => item.status === "ready").length;
+    setLocationImageStatus(readyCount ? `已生成 ${readyCount} 张空景，挑一张设为场景参考图。` : "生成结束，但没有返回可用图片。", readyCount ? "ready" : "error");
+  } catch (error) {
+    if (!browserWorkspace.isCurrent(workspaceEpoch)) return;
+    if (state.locationImageGeneration.results.every((item) => item.status === "loading")) state.locationImageGeneration.results = [];
+    renderLocationImageResults();
+    setLocationImageStatus(
+      isTaskCapacityError(error) ? taskCapacityMessage(error) : error.message || "场景参考图生成失败。",
+      isTaskCapacityError(error) ? "warn" : "error"
+    );
+  } finally {
+    if (browserWorkspace.isCurrent(workspaceEpoch)) setLocationImageRunning(false);
+  }
+}
+
+async function useGeneratedLocationImage(resultIndexValue) {
+  const result = state.locationImageGeneration.results[Number(resultIndexValue)];
+  const choice = currentLocationImageChoice();
+  if (!result?.url || result.status !== "ready" || !choice) return setLocationImageStatus("没有可用的生成图或地点。", "error");
+  setLocationImageStatus("正在写入场景参考图…", "active");
+  let dataUrl;
+  try {
+    dataUrl = await urlToDataUrl(result.url);
+  } catch (error) {
+    return setLocationImageStatus(error.message || "读取生成图失败。", "error");
+  }
+  const outcome = await setLocationReferenceImage(choice.location.name, {
+    dataUrl,
+    imageName: result.filename || `scene-${Number(resultIndexValue) + 1}.jpg`,
+    notes: `由${state.imageProvider} ${modelName(result.model || state.imageModel)} 生成的空景`
+  });
+  if (outcome === "done") setLocationImageStatus(`已设为「${choice.location.name}」的场景参考图。`, "ready");
+  else if (outcome === "cancelled") setLocationImageStatus("已取消，没有改动。");
+  else setLocationImageStatus("没有写入，原因见分镜卡上的提示。", "error");
 }
 
 async function selectShotVideoCandidate(shotId, candidateIndexValue) {
@@ -7483,7 +7856,8 @@ function directorAgentFacts() {
     planTaskId: planTask?.status === "completed" ? planTask.taskId : "",
     planBusy: state.animationRunning || Boolean(activeTaskForKinds(["animationPlan"])),
     planFailure: directorAgentFailure(planTask, planShortLabel()),
-    imagesBusy: state.characterImageGeneration.running || Boolean(activeTaskForKinds(["characterReferenceImages"])),
+    imagesBusy: state.characterImageGeneration.running || state.locationImageGeneration.running
+      || Boolean(activeTaskForKinds(["characterReferenceImages", "locationReferenceImages"])),
     videoBusy: state.shotVideoGeneration.running || Boolean(activeTaskForKinds(["shotVideo", "shotVideoPrompt"])),
     busyText: directorAgentBusyText(pipelineKind, pipelineLabel),
     failures: failures.filter(Boolean),
@@ -7601,7 +7975,7 @@ function directorAgentBusyText(pipelineKind, pipelineLabel) {
   if (oneSentenceEdit?.status === "writing") return `正在按你的话写${editLabel}的修改稿…`;
   if (oneSentenceEdit?.adopting) return `正在签发${editLabel}的修改…`;
   for (const kind of [pipelineKind, "variants", "fullStory", "animationPlan", "characterReferenceRefine",
-    "characterReferenceImages", "shotVideoPrompt", "shotVideo"]) {
+    "characterReferenceImages", "locationReferenceImages", "shotVideoPrompt", "shotVideo"]) {
     const task = activeTaskForKinds([kind], { rootOnly: true });
     if (!task) continue;
     if (task.progress?.controlState === "paused") {

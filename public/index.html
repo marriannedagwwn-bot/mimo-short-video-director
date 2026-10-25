@@ -308,6 +308,46 @@
     </div>
   </div>
 
+  <div class="modal-backdrop hidden" id="locationImageModal" aria-hidden="true">
+    <div class="modal-card character-image-modal location-image-modal" role="dialog" aria-modal="true" aria-labelledby="locationImageModalTitle">
+      <div class="modal-head">
+        <div>
+          <p class="eyebrow">JIMENG · 空景</p>
+          <h2 id="locationImageModalTitle">生成场景参考图</h2>
+        </div>
+        <button class="icon-button" id="closeLocationImageModal" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-grid">
+        <div class="modal-panel">
+          <label class="field">
+            <span>选择地点</span>
+            <select id="locationImageLocation"></select>
+          </label>
+          <label class="field">
+            <span>一次生成数量</span>
+            <select id="locationImageCount">
+              <option value="1">1 张</option>
+              <option value="2" selected>2 张</option>
+              <option value="3">3 张</option>
+              <option value="4">4 张</option>
+            </select>
+          </label>
+          <p class="muted-note">按分镜里这个地点的布局、光线和画风出图，画面里不放人；布局里写到角色的句子不写进提示词。挑中的图存进分镜后，生成这个地点的镜头视频时自动附上。</p>
+        </div>
+        <div class="modal-panel">
+          <span class="block-label">生成提示词预览 · 可编辑</span>
+          <textarea class="prompt-preview prompt-preview-editor" id="locationImagePromptPreview" rows="9"></textarea>
+          <p class="story-status" id="locationImageStatus"></p>
+          <button class="primary-button" id="generateLocationImages" type="button">
+            <span>生成空景</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-5-5 5 5-5 5"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="generated-reference-results location-image-results" id="locationImageResults"></div>
+    </div>
+  </div>
+
   <div class="modal-backdrop hidden" id="shotVideoModal" aria-hidden="true">
     <div class="modal-card shot-video-modal" role="dialog" aria-modal="true" aria-labelledby="shotVideoModalTitle">
       <div class="modal-head">
@@ -346,6 +386,10 @@
             <label class="shot-video-reference-toggle">
               <input id="shotVideoIncludeCharacterReferences" type="checkbox" checked>
               <span>加入本镜头角色参考图与明确说话人的声音</span>
+            </label>
+            <label class="shot-video-reference-toggle">
+              <input id="shotVideoIncludeLocationReferences" type="checkbox" checked>
+              <span>加入本镜头的场景参考图</span>
             </label>
             <label class="shot-video-reference-drop" id="shotVideoReferenceDrop" for="shotVideoReferenceInput">
               <span>添加全能参考素材</span>

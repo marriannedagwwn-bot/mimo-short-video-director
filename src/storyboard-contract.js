@@ -6,6 +6,7 @@ import { DIRECT_SHOT_MAX_DURATION_SECONDS, DIRECT_SHOT_MIN_DURATION_SECONDS } fr
 import { OutputContractError } from "./validation.js";
 import { storyDurationWindow } from "../public/story-duration.js";
 import { STORYBOARD_PLAN_VERSION } from "../public/storyboard-plan.js";
+import { locationReferenceErrors } from "../public/location-references.js";
 import { storyCharacterNames } from "./full-story-character-registry.js";
 import { validateFullStoryRegistryStrict } from "./contracts/contract-validator.js";
 
@@ -99,7 +100,8 @@ export function ensureStoryboardDesign(value,input,{extraErrors = null} = {}) {
 
 export function ensureStoryboardPlan(value,input = {}) {
   const keys = [...storyboardDesignKeys,"promptSchemaVersion","selectedVariantId","title","productionStrategy","characterRegistry","characterReferencePrompts","editorial"];
-  if(!value || Object.keys(value).sort().join(",") !== keys.sort().join(",") || value.promptSchemaVersion !== STORYBOARD_PLAN_VERSION) throw new OutputContractError("新版 Animation Plan 字段或版本无效");
+  // 场景参考图（2026-10-25）是可选键：之前签发的分镜没有它，照常可用；有就按 public/location-references.js 校验。
+  if(!value || Object.keys(value).filter(key => key !== "locationReferences").sort().join(",") !== keys.sort().join(",") || value.promptSchemaVersion !== STORYBOARD_PLAN_VERSION) throw new OutputContractError("新版 Animation Plan 字段或版本无效");
   const strategy = value.productionStrategy;
   if(!strategy || !["16:9","9:16"].includes(strategy.targetAspectRatio) || !["none","allowed"].includes(strategy.backgroundMusicMode)
     || !Array.isArray(strategy.characterNames) || !Array.isArray(strategy.sourceSceneIds)
@@ -120,5 +122,7 @@ export function ensureStoryboardPlan(value,input = {}) {
   if(!Array.isArray(value.characterReferencePrompts) || value.characterReferencePrompts.length !== strategy.characterNames.length || new Set(value.characterReferencePrompts.map(row => row.characterName)).size !== strategy.characterNames.length || strategy.characterNames.some(name => !value.characterReferencePrompts.some(row => row.characterName === name))) throw new OutputContractError("角色参考必须与完整角色名单一致");
   for(const row of value.characterReferencePrompts) if(!["characterName","storyRole","identity","appearancePrompt"].every(key => typeof row[key] === "string") || !Array.isArray(row.consistencyTags) || !Array.isArray(row.forbiddenChanges)) throw new OutputContractError("角色参考结构无效");
   if(!value.editorial || !Array.isArray(value.editorial.repairs) || !Array.isArray(value.editorial.guidance)) throw new OutputContractError("分镜修订说明缺失");
+  const locationErrors = locationReferenceErrors(value);
+  if(locationErrors.length) throw new OutputContractError(`场景参考图无效：${locationErrors.join("；")}`);
   return ensureStoryboardDesign(value,input);
 }
