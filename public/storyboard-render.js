@@ -40,9 +40,11 @@ function statRow(data, e) {
     `<div${wide ? ` class="stat-wide"` : ""}><dt>${label}</dt><dd>${e(value || "待确认")}</dd></div>`).join("")}</dl>`;
 }
 
-function scenesAndProps(data, e) {
+// renderLocationReference：页面传进来的场景参考图那一行（缩略图与按钮，已转义好）；静态页不传，输出逐字不变。
+function scenesAndProps(data, e, renderLocationReference = null) {
   const locations = data.visualDesign.locations.map(row => ({ name: row.name, note: (row.sourceSceneIds || []).join("、"),
-    facts: [{ label: "布局", html: e(row.layout) }, { label: "光线", html: e(row.lighting) }] }));
+    facts: [{ label: "布局", html: e(row.layout) }, { label: "光线", html: e(row.lighting) },
+      ...(renderLocationReference ? [{ label: "参考图", html: renderLocationReference(row) }] : [])] }));
   const props = data.visualDesign.props.map(row => ({ name: row.name, text: e(row.appearanceAndSupport) }));
   return `${locations.length ? `<p class="sub-label">场景</p>${factSheet(locations, e)}` : ""}
     ${props.length ? `<p class="sub-label">道具</p>${factSheet(props, e)}` : ""}`;
@@ -124,14 +126,14 @@ function editorial(data, e) {
   return sections.join("") || "<p>本轮没有额外修订说明。</p>";
 }
 
-export function renderStoryboard(data, { escape: e, block, resultHeader, renderCharacters, renderVideo, videoLabel, metadata = null }) {
+export function renderStoryboard(data, { escape: e, block, resultHeader, renderCharacters, renderLocationReference = null, renderVideo, videoLabel, metadata = null }) {
   return `${resultHeader("ANIMATION PLAN", data.title, "自主分镜")}
     ${retryNote(metadata, e)}
     ${boundaryRestoreNote(metadata, e)}
     <div class="summary-strip">${e(data.viewingIntent)}</div>
     ${statRow(data, e)}
     ${block("角色设定与参考图", renderCharacters(data.characterReferencePrompts))}
-    ${block("场景与道具", scenesAndProps(data, e))}
+    ${block("场景与道具", scenesAndProps(data, e, renderLocationReference))}
     ${block("完整分镜", `<div class="shot-list">${data.shotPlan.map(shot => shotCard(shot, { e, renderVideo, videoLabel })).join("")}</div>`)}
     ${data.adaptations.length ? block("改编说明", adaptations(data.adaptations, e)) : ""}
     ${block("修订与引导说明", editorial(data, e))}`;

@@ -480,6 +480,19 @@ h1 em { color: var(--accent); font-style: normal; }
 .character-reference-status.ready { color: var(--green); }
 .character-reference-status.warn { color: var(--warn); }
 .character-reference-status.error { color: var(--danger); }
+/* 场景参考图（2026-10-25）：「场景与道具」里每个地点一行缩略图与按钮。 */
+.location-reference { display: flex; gap: 12px; align-items: flex-start; }
+.location-reference-thumb { flex: 0 0 auto; width: 144px; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 10px; border: 1px solid var(--line-soft); background: #fff; }
+.location-reference-empty { display: grid; place-items: center; border-style: dashed; color: var(--muted); font-size: var(--fs-xs); }
+.location-reference-side { display: grid; gap: 6px; min-width: 0; }
+.location-reference-note { color: var(--muted); font-size: var(--fs-sm); line-height: 1.6; }
+.location-reference-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.location-reference-status { font-size: var(--fs-sm); }
+.location-reference-status.running { color: var(--accent); }
+.location-reference-status.ready { color: var(--green); }
+.location-reference-status.error { color: var(--danger); }
+.location-image-results { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
+.location-image-card img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 10px; }
 .character-audio-upload-button { width: fit-content; min-height: 30px; display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 8px; background: rgba(255,255,255,.58); color: var(--ink); cursor: pointer; font-size: var(--fs-xs); }
 .character-audio-upload-button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
 .character-audio-upload-button:disabled { cursor: progress; opacity: .55; }

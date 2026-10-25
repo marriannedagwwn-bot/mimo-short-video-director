@@ -103,7 +103,8 @@ export function buildJimengImageRequestBody(config = {}, input = {}) {
     response_format: "b64_json",
     watermark: config.watermark === true,
     sequential_image_generation: count > 1 ? "auto" : "disabled",
-    output_format: config.outputFormat || "png"
+    // 场景参考图（2026-10-25）按次指定 JPEG；角色图不传，与原来相同。
+    output_format: input.outputFormat || config.outputFormat || "png"
   };
   if (referenceImages.length) {
     if (config.imageField === "image") body.image = referenceImages[0];

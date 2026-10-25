@@ -97,7 +97,9 @@ export async function loadAppUi({ story = false, plan = false, createElement,
   windowSetTimeout = setTimeout, confirm = () => false,
   storage = { getItem: () => null, setItem() {}, removeItem() {} },
   // 需要分清两种存储时分别传；不传就和以前一样共用 storage。
-  sessionStorage: sessionStorageOverride, localStorage: localStorageOverride } = {}) {
+  sessionStorage: sessionStorageOverride, localStorage: localStorageOverride,
+  // 页面里用到、沙箱默认没有的浏览器全局（比如 FileReader），按需传。
+  globals = {} } = {}) {
   let source = await readFile(new URL("../../public/app.js", import.meta.url), "utf8");
   const bindings = {};
   for (const match of source.matchAll(/import\s*\{([^}]+)\}\s*from\s*"([^"]+)";/g)) {
@@ -118,7 +120,7 @@ export async function loadAppUi({ story = false, plan = false, createElement,
     window: { scrollTo() {}, setTimeout: windowSetTimeout, CSS: { escape: (s) => s }, location, confirm },
     location, history, sessionStorage: sessionStorageOverride || storage, localStorage: localStorageOverride || storage,
     navigator: {}, structuredClone, crypto, URL, URLSearchParams, Blob, File, console,
-    fetch, setTimeout, clearTimeout });
+    fetch, setTimeout, clearTimeout, ...globals });
   vm.runInContext(`${source}\nglobalThis.app = { state, elements, renderRoute, renderStoryPage, renderAnimationPlan,
     renderCurrentMainOutputs, restoreRunArtifacts, markRestoredTaskRunning, updateTaskSnapshot,
     syncStoryTaskStatus, syncCharacterImageTaskStatus, syncShotVideoTaskStatus,
@@ -151,7 +153,9 @@ export async function loadAppUi({ story = false, plan = false, createElement,
     shotVideoSetting, shotVideoResolutionState, shotVideoResolutionRequestFields, renderShotVideoResolutionControl,
     handleShotVideoResolutionChange, shotVideoResolutionText, renderShotVideoResult, setShotVideoStateItem,
     refreshShotVideoHistory, restoreShotVideoVersion, openShotVideoPreview, closeShotVideoPreview,
-    generateShotVideo, selectShotVideoCandidate, renderShotVideoModalResults, setShotVideoGeneratorRunning, updateShotVideoProviderUi, taskUiView,
+    generateShotVideo, selectShotVideoCandidate, renderShotVideoModalResults,
+    setLocationReferenceImage, removeLocationReferenceImage, allReferenceAssetDescriptors,
+    openLocationImageGenerator, generateLocationReferenceImages, useGeneratedLocationImage, setShotVideoGeneratorRunning, updateShotVideoProviderUi, taskUiView,
     startOneSentenceEdit, adoptOneSentenceEdit, discardOneSentenceEdit, renderOneSentenceEditHosts, expireStaleOneSentenceEdit,
     closeShotVideoGenerator, confirmGenerateShotVideo,
     renderVariants, renderSelectedVariantSummary, renderSourceTranscript, renderFrameStripMore, renderRunWorkflowHint,

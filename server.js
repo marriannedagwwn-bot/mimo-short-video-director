@@ -113,6 +113,8 @@ import {
   productionRequestHeaders
 } from "./public/production-lineage-client.js";
 import { shotVideoArtifactIdFor } from "./public/shot-video-continuity.js";
+import { locationReferenceErrors } from "./public/location-references.js";
+import { LOCATION_IMAGE_MAX_COUNT, LOCATION_IMAGE_OUTPUT_FORMAT, buildLocationReferenceImagePrompt, locationImageSize } from "./public/location-reference-prompt.js";
 
 loadEnv();
 const systemProxy = await initializeSystemProxy();
@@ -656,6 +658,7 @@ function taskDefinitionForRequest(body = {}) {
   if (kind === "shotVideoPrompt") return shotVideoPromptTaskDefinition({ projectId, runId, input });
   if (kind === "characterReferenceRefine") return characterReferenceRefineTaskDefinition({ projectId, runId, input });
   if (kind === "characterReferenceImages") return characterReferenceImagesTaskDefinition({ projectId, runId, input });
+  if (kind === "locationReferenceImages") return locationReferenceImagesTaskDefinition({ projectId, runId, input });
   if (kind === "shotVideo") return shotVideoTaskDefinition({ projectId, runId, input });
   // 旧的 shotVideoBatch / shotFrameImage / animationPromptRewrite 已于 2026-10-11 随旧 2.0/3.0 分镜删除：
   // 建新任务一律落到下面的 TASK_KIND_UNSUPPORTED；Task Store 不校验 kind，旧任务记录照常读出。
@@ -1491,6 +1494,72 @@ function characterReferenceImagesTaskDefinition({ projectId, runId, input }) {
   };
 }
 
+// 场景参考图（空景）任务：照 characterReferenceImages 的规格。地点按序号从冻结的分镜里取，同名地点拒绝；
+// 提示词由页面传来（预览框可编辑），没传就用 public/location-reference-prompt.js 那一份；不带参考图、不带角色。
+function locationReferenceImagesTaskDefinition({ projectId, runId, input }) {
+  const variantId = safeIdentifier(input.variantId || input.selectedVariantId, "variantId");
+  const locationIndex = requireNonNegativeInteger(input.locationIndex, "locationIndex");
+  const artifactId = `locationImages:${variantId}:${locationIndex}`;
+  const planArtifactId = `animationPlan:${variantId}`;
+  const imageModel = modelOverrideFor(input, "imageGeneration") || config.jimeng.model;
+  return {
+    projectId,
+    runId,
+    kind: "locationReferenceImages",
+    pool: "media",
+    targetArtifactIds: [artifactId],
+    dependencyIds: [planArtifactId],
+    modelSnapshot: { imageGeneration: { provider: "Jimeng", model: imageModel } },
+    prepare: async ({ run }) => {
+      const planEntry = requireCurrentArtifact(run, planArtifactId);
+      assertSupportedAnimationPlan(planEntry.content);
+      const plan = planEntry.content;
+      const locations = Array.isArray(plan?.visualDesign?.locations) ? plan.visualDesign.locations : [];
+      const location = locations[locationIndex];
+      if (!location) {
+        throw new ProductionStateError("分镜里没有这个地点。", { code: "TASK_LOCATION_MISSING", httpStatus: 409 });
+      }
+      if (locations.filter((row) => row?.name === location.name).length > 1) {
+        throw new ProductionStateError(`分镜里有同名地点「${location.name}」，对不上是哪一个。`, {
+          code: "TASK_LOCATION_AMBIGUOUS",
+          httpStatus: 409
+        });
+      }
+      const size = locationImageSize(plan.productionStrategy?.targetAspectRatio);
+      if (!size) {
+        throw new ProductionStateError("分镜画幅不是 16:9 或 9:16，定不了场景图尺寸。", { code: "TASK_LOCATION_ASPECT_RATIO_INVALID", httpStatus: 409 });
+      }
+      assertCompatibleProductionContext(input.productionContext, { projectId, runId, entry: planEntry });
+      const count = Math.max(1, Math.min(LOCATION_IMAGE_MAX_COUNT, config.jimeng.maxImages, Math.round(Number(input.count) || 1)));
+      const prompt = String(input.prompt || "").trim() || buildLocationReferenceImagePrompt({
+        location,
+        characterNames: plan.productionStrategy?.characterNames,
+        artStyle: plan.productionStrategy?.artStyle,
+        count
+      });
+      return {
+        input: {
+          count,
+          prompt,
+          promptDigest: contentDigest(prompt),
+          locationIndex,
+          locationName: location.name,
+          size,
+          productionContext: productionContextForLineage(projectId, runId, planEntry.lineage),
+          imageModel,
+          artifactId
+        },
+        idempotencyInput: { count, promptDigest: contentDigest(prompt), size, model: imageModel },
+        targetArtifactIds: [artifactId],
+        dependencyIds: [planArtifactId],
+        modelSnapshot: { imageGeneration: { provider: "Jimeng", model: imageModel } },
+        progress: { expectedCount: count, readyCount: 0, results: [], promptDigest: contentDigest(prompt) }
+      };
+    },
+    execute: (trustedInput, context) => executeLocationReferenceImagesTask(trustedInput, context)
+  };
+}
+
 async function executeCharacterReferenceImagesTask(input, context) {
   if (!jimengClient) throw new JimengImageConfigError("未配置即梦文生图服务。请在 .env 中设置 JIMENG_API_KEY。");
   const productionMedia = await resolveProductionMediaContext({ productionContext: input.productionContext }, { required: true });
@@ -1501,23 +1570,112 @@ async function executeCharacterReferenceImagesTask(input, context) {
       characterName: input.characterReference?.characterName || ""
     })
   ].filter(Boolean);
-  const ready = [];
-  const failed = [];
-  const { usage } = await runWithUsageAccounting(
-    () => runWithDurableTaskContext(context, () => jimengClient.generateImagesStream({
+  const { ready, failed, usage } = await streamJimengImagesIntoTask({
+    input,
+    context,
+    productionMedia,
+    request: {
       referenceImageDataUrl: input.referenceImageDataUrl,
       characterReference: input.characterReference,
       count: input.count,
       prompt: input.prompt,
       model: input.imageModel
-    }, async (event) => {
+    },
+    fileLabel: input.characterReference?.characterName || "",
+    resultFields: { characterName: input.characterReference?.characterName || "" },
+    codes: { streamFailed: "CHARACTER_IMAGE_STREAM_FAILED", empty: "CHARACTER_IMAGES_EMPTY" }
+  });
+  await context.assertFrozenContextCurrent();
+  const content = {
+    characterName: input.characterReference?.characterName || "",
+    // Artifact 保持旧浏览器提交的精确业务形状；status 只属于 Task progress。
+    results: ready.map(({ status: _status, ...result }) => result)
+  };
+  const committed = await context.commitArtifact({
+    artifactId: input.artifactId,
+    artifactType: "characterImages",
+    content
+  });
+  return {
+    compatibilityResult: {
+      ...content,
+      partialSuccess: ready.length < input.count,
+      failedCount: failed.length,
+      boundaryWarnings
+    },
+    usage,
+    notices: boundaryWarnings.map((warning) => `${CHARACTER_BOUNDARY_WARNING_PREFIX}${warning}`),
+    progress: {
+      expectedCount: input.count,
+      readyCount: ready.length,
+      failedCount: failed.length,
+      partialSuccess: ready.length < input.count,
+      results: [...ready, ...failed]
+    },
+    resultArtifactRefs: [lineageRef(committed.lineage)]
+  };
+}
+
+// 场景参考图（空景，2026-10-25）：按分镜里的地点设计用即梦生成没有人的空景，结果存进
+// locationImages:<variantId>:<地点序号>；用户在页面上挑一张「设为场景参考图」才写进分镜。
+async function executeLocationReferenceImagesTask(input, context) {
+  if (!jimengClient) throw new JimengImageConfigError("未配置即梦文生图服务。请在 .env 中设置 JIMENG_API_KEY。");
+  const productionMedia = await resolveProductionMediaContext({ productionContext: input.productionContext }, { required: true });
+  const { ready, failed, usage } = await streamJimengImagesIntoTask({
+    input,
+    context,
+    productionMedia,
+    request: {
+      count: input.count,
+      prompt: input.prompt,
+      model: input.imageModel,
+      size: input.size,
+      outputFormat: LOCATION_IMAGE_OUTPUT_FORMAT
+    },
+    fileLabel: `scene-${input.locationIndex + 1}`,
+    outputFormat: LOCATION_IMAGE_OUTPUT_FORMAT,
+    resultFields: { locationName: input.locationName },
+    codes: { streamFailed: "LOCATION_IMAGE_STREAM_FAILED", empty: "LOCATION_IMAGES_EMPTY" }
+  });
+  await context.assertFrozenContextCurrent();
+  const content = {
+    locationName: input.locationName,
+    results: ready.map(({ status: _status, ...result }) => result)
+  };
+  const committed = await context.commitArtifact({
+    artifactId: input.artifactId,
+    artifactType: "locationImages",
+    content
+  });
+  return {
+    compatibilityResult: { ...content, partialSuccess: ready.length < input.count, failedCount: failed.length },
+    usage,
+    notices: [],
+    progress: {
+      expectedCount: input.count,
+      readyCount: ready.length,
+      failedCount: failed.length,
+      partialSuccess: ready.length < input.count,
+      results: [...ready, ...failed]
+    },
+    resultArtifactRefs: [lineageRef(committed.lineage)]
+  };
+}
+
+// 即梦流式出图：收图 → 落盘 → 心跳。角色参考图与场景参考图共用，2026-10-25 从角色图执行器里
+// 原样抽出，角色图的行为与结果形状不变（resultFields 插在 imageIndex 之后，与原来的键顺序一致）。
+async function streamJimengImagesIntoTask({ input, context, productionMedia, request, fileLabel, outputFormat = "", resultFields, codes }) {
+  const ready = [];
+  const failed = [];
+  const { usage } = await runWithUsageAccounting(
+    () => runWithDurableTaskContext(context, () => jimengClient.generateImagesStream(request, async (event) => {
       if (event.type === "image_generation.partial_succeeded") {
-        const image = await persistGeneratedImage(event, input.characterReference, productionMedia);
+        const image = await persistGeneratedImage(event, { characterName: fileLabel }, productionMedia, { outputFormat });
         const result = {
           type: "image",
           status: "ready",
           imageIndex: Number(event.image_index) || 0,
-          characterName: input.characterReference?.characterName || "",
+          ...resultFields,
           model: event.model || input.imageModel,
           created: event.created || Math.round(Date.now() / 1000),
           size: event.size || image.size || "",
@@ -1552,7 +1710,7 @@ async function executeCharacterReferenceImagesTask(input, context) {
       }
       if (event.error) {
         throw new ProductionStateError(String(event.error.message || "即梦图片生成失败"), {
-          code: String(event.error.code || "CHARACTER_IMAGE_STREAM_FAILED"),
+          code: String(event.error.code || codes.streamFailed),
           category: "provider"
         });
       }
@@ -1562,39 +1720,11 @@ async function executeCharacterReferenceImagesTask(input, context) {
   if (usage) await context.updateUsage(usage);
   if (!ready.length) {
     throw new ProductionStateError("生成结束，但没有返回可用图片。", {
-      code: "CHARACTER_IMAGES_EMPTY",
+      code: codes.empty,
       category: "provider"
     });
   }
-  await context.assertFrozenContextCurrent();
-  const content = {
-    characterName: input.characterReference?.characterName || "",
-    // Artifact 保持旧浏览器提交的精确业务形状；status 只属于 Task progress。
-    results: ready.map(({ status: _status, ...result }) => result)
-  };
-  const committed = await context.commitArtifact({
-    artifactId: input.artifactId,
-    artifactType: "characterImages",
-    content
-  });
-  return {
-    compatibilityResult: {
-      ...content,
-      partialSuccess: ready.length < input.count,
-      failedCount: failed.length,
-      boundaryWarnings
-    },
-    usage,
-    notices: boundaryWarnings.map((warning) => `${CHARACTER_BOUNDARY_WARNING_PREFIX}${warning}`),
-    progress: {
-      expectedCount: input.count,
-      readyCount: ready.length,
-      failedCount: failed.length,
-      partialSuccess: ready.length < input.count,
-      results: [...ready, ...failed]
-    },
-    resultArtifactRefs: [lineageRef(committed.lineage)]
-  };
+  return { ready, failed, usage };
 }
 
 function shotVideoPromptTaskDefinition({ projectId, runId, input }) {
@@ -2624,6 +2754,7 @@ function taskRequestBodyLimit(kind) {
   return [
     "directorPipeline",
     "characterReferenceImages",
+    "locationReferenceImages",
     "characterReferenceRefine",
     "shotVideo"
   ].includes(String(kind || "").trim())
@@ -3035,6 +3166,16 @@ function assertBrowserCommittableArtifact(body = {}) {
     });
   }
   assertSupportedAnimationPlan(content);
+  // 场景参考图由页面写进分镜（同「设为人物参考图」）。提交口原来只查版本，这里不拦，坏数据会留到
+  // 写单镜提示词、生成视频时才炸。只在带这个键时查，其余分镜内容的处理不变。
+  const locationErrors = locationReferenceErrors(content);
+  if (locationErrors.length) {
+    throw new ProductionStateError(`场景参考图无效：${locationErrors.join("；")}`, {
+      code: "LOCATION_REFERENCE_INVALID",
+      httpStatus: 400,
+      details: locationErrors.map((reason) => ({ artifactId, reason }))
+    });
+  }
   return true;
 }
 
@@ -3851,12 +3992,13 @@ async function streamDurableCharacterImageTask(initialTask, send, response, prom
   });
 }
 
-async function persistGeneratedImage(event, characterReference = {}, productionMedia = null) {
+// outputFormat：这次请求的图片格式（场景图用 JPEG）；不传就是即梦配置的格式，与原来相同。
+async function persistGeneratedImage(event, characterReference = {}, productionMedia = null, { outputFormat = "" } = {}) {
   const outputRoot = productionMedia?.imageOutputRoot || path.join(publicDir, "generated-images");
   const stamp = new Date().toISOString().replace(/[-:.]/gu, "").replace(/Z$/u, "");
   const name = safeSegment(characterReference.characterName || "character");
   const index = Number(event.image_index) || 0;
-  const extension = extensionForImage(config.jimeng.outputFormat || "png");
+  const extension = extensionForImage(outputFormat || config.jimeng.outputFormat || "png");
   const prefix = productionMedia?.filenamePrefix ? `${productionMedia.filenamePrefix}-` : "";
   const filename = `${prefix}${name}-reference-${stamp}-${index + 1}${extension}`;
   const file = path.join(outputRoot, filename);

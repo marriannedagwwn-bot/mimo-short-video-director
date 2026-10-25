@@ -9,6 +9,7 @@ const LABELS = Object.freeze({
   directorPipeline: "AI 导演", variants: "主题变体", fullStory: "完整剧情",
   animationPlan: "动画生产包",
   characterReferenceRefine: "人物参考精修", characterReferenceImages: "角色参考图",
+  locationReferenceImages: "场景参考图",
   shotVideo: "镜头视频",
   // AI 导演第一步（2026-10-24）：本机去配乐与转写，不调模型。
   sourceTranscript: "去配乐与转写"
@@ -75,10 +76,10 @@ export function taskStatusView(task, { modelLabel = "", kindLabel = "" } = {}) {
       message = `正在进行${label}${model}${progress}…`;
       buttonLabel = `${label}进行中…`;
     }
-    if (task.kind === "characterReferenceImages") {
+    if (task.kind === "characterReferenceImages" || task.kind === "locationReferenceImages") {
       const count = Number(task.progress?.expectedCount) || 0;
       const ready = Number(task.progress?.readyCount) || 0;
-      message = count ? `角色参考图已返回 ${ready}/${count} 张${model}…` : message;
+      message = count ? `${label}已返回 ${ready}/${count} 张${model}…` : message;
     }
   } else {
     message = taskErrorMessage(task, `${label}任务${TERMINAL_LABELS[task.status] || "状态未知"}${model}`);
