@@ -37,20 +37,40 @@ export function openingLighting(lighting) {
   return firstSentence.split(/[，,]/u)[0].trim();
 }
 
+// 参照另一个地点已设的场景参考图（2026-10-26）：run-7494cdb4 先给「李爷爷家院子」设了空景，再生成
+// 「李爷爷家屋檐下」时只发文字，即梦重新编了一栋瓦色、墙色都不一样的房子。带上院子那张图时加这一行，
+// 说明它管房屋、墙、门窗与地面的样子，取景仍按本地点的布局。不带时提示词逐字不变。
+function referenceLocationLine(referenceName) {
+  return `参考图：本片另一个地点「${referenceName}」的场景参考图，和这里连在一起。`
+    + "画面里看得到的房屋、屋顶、墙、门窗和地面，样式、材质和颜色都照参考图画，画风和色调与参考图一致；"
+    + "取景按下面的布局来，不要照抄参考图的构图。";
+}
+
+// 弹窗里「参照已设的场景图」的默认值：与目标地点 sourceSceneIds 有交集（同一场戏里出现过）的第一个，
+// 按 candidates 的顺序（即 visualDesign.locations 的顺序）。纯集合运算，不按地点名字猜；没有就返回 null。
+export function defaultReferenceLocation(target, candidates = []) {
+  const scenes = new Set(Array.isArray(target?.sourceSceneIds) ? target.sourceSceneIds : []);
+  return candidates.find((candidate) => (Array.isArray(candidate?.sourceSceneIds) ? candidate.sourceSceneIds : [])
+    .some((id) => scenes.has(id))) || null;
+}
+
 /**
- * location：visualDesign.locations 里的一项；characterNames：productionStrategy.characterNames。
+ * location：visualDesign.locations 里的一项；characterNames：productionStrategy.characterNames；
+ * referenceLocationName：随请求一起发给即梦的那张场景参考图属于哪个地点，不带图时留空。
  * 没有地点名时返回空串，调用方决定那是输入错误还是空预览。
  */
-export function buildLocationReferenceImagePrompt({ location = {}, characterNames = [], artStyle = "", count = 1 } = {}) {
+export function buildLocationReferenceImagePrompt({ location = {}, characterNames = [], artStyle = "", count = 1, referenceLocationName = "" } = {}) {
   const name = String(location?.name || "").trim();
   if (!name) return "";
   const layout = layoutWithoutCharacters(location.layout, characterNames);
   const lighting = openingLighting(location?.lighting);
   const style = normalizeCharacterArtStyle(artStyle);
   const total = Number(count) || 1;
+  const referenceName = String(referenceLocationName || "").trim();
   return [
     EMPTY_SCENE_HEAD,
     `地点：${name}`,
+    referenceName ? referenceLocationLine(referenceName) : "",
     layout ? `布局：${layout}` : "",
     lighting ? `光线：${lighting}` : "",
     style ? `画风：${style}` : "",

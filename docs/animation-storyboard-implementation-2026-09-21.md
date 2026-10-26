@@ -529,6 +529,7 @@ run-cf9e4c2c（参考视频《打枣》，咕嘎，镜头视频 MiniMax H3）的
 - 分镜可选顶层键 `locationReferences`，判定与对应关系在 `public/location-references.js` 一份（地点名恰好对上一个、不重名、图片格式与 8MB 上限；镜头按场次编号对地点）。`ensureStoryboardPlan` 与浏览器提交口都校验。
 - 页面：「场景与道具」每个地点多一行参考图（用即梦生成、上传、移除，说明会自动用在哪几镜）。都走分镜提交（新 revision、新媒体命名空间），已有镜头视频时先确认。
 - 即梦空景：Durable Task `locationReferenceImages`，按 `public/location-reference-prompt.js` 的提示词（预览可编辑；布局里写到已登记角色名的分句不写进来；光线只取第一句的第一个分句，即开场那个时段——第一张空景把整段光线变化都画了进去，晴天、乌云和积水同框）出 16:9 2560x1440 / 9:16 1440x2560 的 JPEG，结果存 `locationImages:<variantId>:<地点序号>`，用户挑一张设为场景参考图。尺寸与格式没对照官方文档。
+- 参照另一个地点的场景图（2026-10-26）：run-7494cdb4 先给「李爷爷家院子」设了空景（深色瓦顶木板房、土黄围墙），再生成「李爷爷家屋檐下」时只发文字，即梦画成了橘红瓦、黄泥墙的另一栋房子。弹窗加「参照已设的场景图」下拉，只列已设了场景参考图、名字唯一、不是目标本身的地点（`locationReferenceSources`，页面与服务端共用），默认选与目标 `sourceSceneIds` 有交集的第一个（`defaultReferenceLocation`，纯集合运算，不按名字猜），没有就不带。请求只带 `referenceLocationIndex`，服务端从冻结的分镜里取那张图，走即梦单图 `image` 字段发出（与角色参考图同一条路）；参照地点不存在或没设图 409 `TASK_LOCATION_REFERENCE_MISSING`，指向自己或同名 409 `TASK_LOCATION_REFERENCE_INVALID`，不悄悄改成不带。提示词在「地点：」后加一行，说明参考图管房屋、屋顶、墙、门窗和地面的样式、材质、颜色与画风，取景按本地点布局、不照抄构图；不带时提示词与请求体逐字不变。结果多一个 `referenceLocationName`，设为场景参考图时备注写明参照了哪个地点。只带一张；即梦照不照参考图画没有确定性兜底，还没在即梦上真跑过。
 - 第一版还能在放大播放镜头视频时截一帧，同日去掉：用户截的 A02 第 1.8 秒里有爷爷和咕嘎，不是干净的场景图。
 - 镜头视频：弹窗「加入本镜头的场景参考图」默认勾上；服务端只认本镜地点在分镜里的那张（409 `SHOT_VIDEO_LOCATION_REFERENCE_UNTRUSTED` / `..._NOT_IN_SHOT`）；素材清单新增场景图那句，带了场景图时抽帧那句改成只承接道具状态与光线。没带场景图时清单逐字不变。
 - 测试：`test/location-references.test.js`（判定、契约、权威解析、清单原文、生成器、真实 HTTP、页面）。

@@ -120,13 +120,14 @@ import { normalizeAnimationPlanAspectRatio } from "./animation-plan-settings.js"
 import {
   LOCATION_REFERENCE_MAX_BYTES,
   locationReferenceErrors,
+  locationReferenceSources,
   locationShotIds,
   planLocationReferences,
   shotLocationReferences,
   withLocationReference,
   withoutLocationReference
 } from "./location-references.js";
-import { LOCATION_IMAGE_MAX_COUNT, buildLocationReferenceImagePrompt } from "./location-reference-prompt.js";
+import { LOCATION_IMAGE_MAX_COUNT, buildLocationReferenceImagePrompt, defaultReferenceLocation } from "./location-reference-prompt.js";
 import {
   dropStaleMediaResults,
   previousShotReferenceFrameCount,
@@ -197,6 +198,8 @@ const state = {
     open: false,
     running: false,
     locationIndex: 0,
+    // 参照地点的序号（字符串，"" 表示不带）。换地点时按同场重算默认值。
+    referenceIndex: "",
     resultsTarget: "",
     count: 2,
     results: []
@@ -303,6 +306,7 @@ const elements = {
   characterImageResults: $("#characterImageResults"),
   locationImageModal: $("#locationImageModal"), closeLocationImageModal: $("#closeLocationImageModal"),
   locationImageLocation: $("#locationImageLocation"), locationImageCount: $("#locationImageCount"),
+  locationImageReference: $("#locationImageReference"), locationImageReferenceThumb: $("#locationImageReferenceThumb"),
   locationImagePromptPreview: $("#locationImagePromptPreview"), locationImageStatus: $("#locationImageStatus"),
   generateLocationImages: $("#generateLocationImages"), locationImageResults: $("#locationImageResults"),
   shotVideoModal: $("#shotVideoModal"), closeShotVideoModal: $("#closeShotVideoModal"),
@@ -682,11 +686,8 @@ function bindEvents() {
     const useButton = event.target.closest?.("[data-use-location-image]");
     if (useButton) useGeneratedLocationImage(useButton.dataset.useLocationImage);
   });
-  elements.locationImageLocation.addEventListener("change", () => {
-    state.locationImageGeneration.locationIndex = Number(elements.locationImageLocation.value) || 0;
-    renderLocationImagePromptPreview();
-    renderLocationImageResults();
-  });
+  elements.locationImageLocation.addEventListener("change", handleLocationImageLocationChange);
+  elements.locationImageReference.addEventListener("change", handleLocationImageReferenceChange);
   elements.locationImageCount.addEventListener("change", () => {
     state.locationImageGeneration.count = Number(elements.locationImageCount.value) || 1;
     renderLocationImagePromptPreview();
@@ -5665,6 +5666,7 @@ function openLocationImageGenerator(name) {
     .map(({ location, index }) => `<option value="${escape(index)}">${escape(location.name)}</option>`).join("");
   elements.locationImageLocation.value = String(picked.index);
   elements.locationImageCount.value = String(state.locationImageGeneration.count);
+  resetLocationImageReference();
   renderLocationImagePromptPreview();
   renderLocationImageResults();
   if (!state.locationImageGeneration.running) {
@@ -5676,11 +5678,66 @@ function openLocationImageGenerator(name) {
   elements.locationImageModal.setAttribute("aria-hidden", "false");
 }
 
+function handleLocationImageLocationChange() {
+  state.locationImageGeneration.locationIndex = Number(elements.locationImageLocation.value) || 0;
+  resetLocationImageReference();
+  renderLocationImagePromptPreview();
+  renderLocationImageResults();
+}
+
+function handleLocationImageReferenceChange() {
+  state.locationImageGeneration.referenceIndex = elements.locationImageReference.value;
+  renderLocationImageReference();
+  renderLocationImagePromptPreview();
+}
+
 function closeLocationImageGenerator() {
   if (state.locationImageGeneration.running) return setLocationImageStatus("场景参考图仍在生成中，完成后再关闭。", "active");
   state.locationImageGeneration.open = false;
   elements.locationImageModal.classList.add("hidden");
   elements.locationImageModal.setAttribute("aria-hidden", "true");
+}
+
+// 「参照已设的场景图」（2026-10-26）：能选的地点与服务端共用 locationReferenceSources；默认选同场出现过的那个。
+// 请求只带序号，图由服务端从分镜里取。
+function locationImageReferenceSources() {
+  const { plan } = locationImageContext();
+  const choice = currentLocationImageChoice();
+  return choice ? locationReferenceSources(plan, choice.index) : [];
+}
+
+function currentLocationImageReference() {
+  const value = state.locationImageGeneration.referenceIndex;
+  if (value === "") return null;
+  return locationImageReferenceSources().find((source) => source.index === Number(value)) || null;
+}
+
+function resetLocationImageReference() {
+  const choice = currentLocationImageChoice();
+  const sources = locationImageReferenceSources();
+  const picked = choice ? defaultReferenceLocation(choice.location, sources.map((source) => source.location)) : null;
+  const source = picked ? sources.find((row) => row.location === picked) : null;
+  state.locationImageGeneration.referenceIndex = source ? String(source.index) : "";
+  renderLocationImageReference();
+}
+
+function renderLocationImageReference() {
+  const sources = locationImageReferenceSources();
+  elements.locationImageReference.innerHTML = [`<option value="">不带</option>`, ...sources
+    .map(({ index, location }) => `<option value="${escape(index)}">${escape(location.name)}</option>`)].join("");
+  const current = currentLocationImageReference();
+  if (!current) state.locationImageGeneration.referenceIndex = "";
+  elements.locationImageReference.value = state.locationImageGeneration.referenceIndex;
+  const thumb = elements.locationImageReferenceThumb;
+  if (current) {
+    thumb.src = current.reference.referenceImageDataUrl;
+    thumb.alt = `${current.location.name} 的场景参考图`;
+    thumb.classList.remove("hidden");
+  } else {
+    thumb.removeAttribute("src");
+    thumb.alt = "";
+    thumb.classList.add("hidden");
+  }
 }
 
 function renderLocationImagePromptPreview() {
@@ -5690,7 +5747,8 @@ function renderLocationImagePromptPreview() {
     location: choice.location,
     characterNames: plan?.productionStrategy?.characterNames,
     artStyle: plan?.productionStrategy?.artStyle,
-    count: Number(elements.locationImageCount.value) || state.locationImageGeneration.count || 1
+    count: Number(elements.locationImageCount.value) || state.locationImageGeneration.count || 1,
+    referenceLocationName: currentLocationImageReference()?.location.name || ""
   }) : "";
 }
 
@@ -5701,7 +5759,7 @@ function setLocationImageStatus(message, tone = "") {
 
 function setLocationImageRunning(running) {
   state.locationImageGeneration.running = running;
-  for (const element of [elements.locationImageLocation, elements.locationImageCount, elements.locationImagePromptPreview, elements.generateLocationImages]) {
+  for (const element of [elements.locationImageLocation, elements.locationImageReference, elements.locationImageCount, elements.locationImagePromptPreview, elements.generateLocationImages]) {
     element.disabled = running;
   }
   elements.generateLocationImages.querySelector("span").textContent = running ? "生成中…" : "生成空景";
@@ -5748,6 +5806,7 @@ async function generateLocationReferenceImages() {
   const variant = selectedVariant();
   if (!variant) return setLocationImageStatus("当前没有选中的主题变体。", "error");
   const count = Math.max(1, Math.min(LOCATION_IMAGE_MAX_COUNT, Number(elements.locationImageCount.value) || 1));
+  const reference = currentLocationImageReference();
   let productionContext;
   try {
     productionContext = currentPlanProductionContext(variant.id);
@@ -5759,12 +5818,13 @@ async function generateLocationReferenceImages() {
   state.locationImageGeneration.results = Array.from({ length: count }, (_, index) => ({ status: "loading", imageIndex: index }));
   renderLocationImageResults();
   setLocationImageRunning(true);
-  setLocationImageStatus(`正在用 ${state.imageProvider} ${modelName(state.imageModel)} 生成 ${count} 张空景…`, "active");
+  setLocationImageStatus(`正在用 ${state.imageProvider} ${modelName(state.imageModel)} 生成 ${count} 张空景${reference ? `（参照「${reference.location.name}」）` : ""}…`, "active");
   try {
     assertWorkspaceCurrent(workspaceEpoch);
     const created = await createDurableTask("locationReferenceImages", withModelOverrides({
       variantId: variant.id,
       locationIndex: choice.index,
+      ...(reference ? { referenceLocationIndex: reference.index } : {}),
       count,
       prompt,
       productionContext
@@ -5804,7 +5864,7 @@ async function useGeneratedLocationImage(resultIndexValue) {
   const outcome = await setLocationReferenceImage(choice.location.name, {
     dataUrl,
     imageName: result.filename || `scene-${Number(resultIndexValue) + 1}.jpg`,
-    notes: `由${state.imageProvider} ${modelName(result.model || state.imageModel)} 生成的空景`
+    notes: `由${state.imageProvider} ${modelName(result.model || state.imageModel)} ${result.referenceLocationName ? `参照「${result.referenceLocationName}」` : ""}生成的空景`
   });
   if (outcome === "done") setLocationImageStatus(`已设为「${choice.location.name}」的场景参考图。`, "ready");
   else if (outcome === "cancelled") setLocationImageStatus("已取消，没有改动。");
