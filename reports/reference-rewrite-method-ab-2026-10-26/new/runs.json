@@ -1,0 +1,23 @@
+{
+  "oldRev": "8f5377c",
+  "runs": [
+    "runtime/demo-runs/script-method-check/project-c45155cc-7a95-4105-951f-924f5b5a6c0c/run-67413345-6fec-4fec-a79e-d474d43f3ab8",
+    "runtime/demo-runs/script-method-check/project-649c956b-1a69-4e47-a7ee-17d9019fca38/run-a88b4eaf-e6c9-4baf-82d9-7de8635aea82"
+  ],
+  "summary": [
+    {
+      "label": "v1-new-1",
+      "ok": true,
+      "seconds": 336.3,
+      "providerCalls": 1,
+      "rejected": 0
+    },
+    {
+      "label": "v2-new-1",
+      "ok": true,
+      "seconds": 503.7,
+      "providerCalls": 1,
+      "rejected": 0
+    }
+  ]
+}
