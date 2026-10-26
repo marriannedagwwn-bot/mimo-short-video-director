@@ -324,6 +324,11 @@
             <select id="locationImageLocation"></select>
           </label>
           <label class="field">
+            <span>参照已设的场景图 <small>只列已设了场景参考图的别的地点</small></span>
+            <select id="locationImageReference"></select>
+          </label>
+          <img class="location-reference-thumb location-image-reference-thumb hidden" id="locationImageReferenceThumb" alt="">
+          <label class="field">
             <span>一次生成数量</span>
             <select id="locationImageCount">
               <option value="1">1 张</option>
@@ -332,7 +337,7 @@
               <option value="4">4 张</option>
             </select>
           </label>
-          <p class="muted-note">按分镜里这个地点的布局、光线和画风出图，画面里不放人；布局里写到角色的句子不写进提示词。挑中的图存进分镜后，生成这个地点的镜头视频时自动附上。</p>
+          <p class="muted-note">按分镜里这个地点的布局、光线和画风出图，画面里不放人；布局里写到角色的句子不写进提示词。选了参照图时，这张图随请求一起发给即梦，房屋、墙、门窗和地面照它画（默认选同一场戏里出现过的地点）。挑中的图存进分镜后，生成这个地点的镜头视频时自动附上。</p>
         </div>
         <div class="modal-panel">
           <span class="block-label">生成提示词预览 · 可编辑</span>

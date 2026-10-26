@@ -113,7 +113,7 @@ import {
   productionRequestHeaders
 } from "./public/production-lineage-client.js";
 import { shotVideoArtifactIdFor } from "./public/shot-video-continuity.js";
-import { locationReferenceErrors } from "./public/location-references.js";
+import { locationReferenceErrors, locationReferenceSources } from "./public/location-references.js";
 import { LOCATION_IMAGE_MAX_COUNT, LOCATION_IMAGE_OUTPUT_FORMAT, buildLocationReferenceImagePrompt, locationImageSize } from "./public/location-reference-prompt.js";
 
 loadEnv();
@@ -1495,10 +1495,15 @@ function characterReferenceImagesTaskDefinition({ projectId, runId, input }) {
 }
 
 // 场景参考图（空景）任务：照 characterReferenceImages 的规格。地点按序号从冻结的分镜里取，同名地点拒绝；
-// 提示词由页面传来（预览框可编辑），没传就用 public/location-reference-prompt.js 那一份；不带参考图、不带角色。
+// 提示词由页面传来（预览框可编辑），没传就用 public/location-reference-prompt.js 那一份；不带角色。
+// 可选的 referenceLocationIndex（2026-10-26）指定另一个已设场景参考图的地点，那张图由这里从冻结的分镜里取、
+// 随请求发给即梦；页面只传序号、不传图。不传时与原来一样不带参考图。
 function locationReferenceImagesTaskDefinition({ projectId, runId, input }) {
   const variantId = safeIdentifier(input.variantId || input.selectedVariantId, "variantId");
   const locationIndex = requireNonNegativeInteger(input.locationIndex, "locationIndex");
+  const referenceLocationIndex = input.referenceLocationIndex === undefined || input.referenceLocationIndex === null
+    ? null
+    : requireNonNegativeInteger(input.referenceLocationIndex, "referenceLocationIndex");
   const artifactId = `locationImages:${variantId}:${locationIndex}`;
   const planArtifactId = `animationPlan:${variantId}`;
   const imageModel = modelOverrideFor(input, "imageGeneration") || config.jimeng.model;
@@ -1529,14 +1534,17 @@ function locationReferenceImagesTaskDefinition({ projectId, runId, input }) {
       if (!size) {
         throw new ProductionStateError("分镜画幅不是 16:9 或 9:16，定不了场景图尺寸。", { code: "TASK_LOCATION_ASPECT_RATIO_INVALID", httpStatus: 409 });
       }
+      const referenceSource = referenceLocationIndex === null ? null : requireLocationReferenceSource(plan, locationIndex, referenceLocationIndex);
       assertCompatibleProductionContext(input.productionContext, { projectId, runId, entry: planEntry });
       const count = Math.max(1, Math.min(LOCATION_IMAGE_MAX_COUNT, config.jimeng.maxImages, Math.round(Number(input.count) || 1)));
       const prompt = String(input.prompt || "").trim() || buildLocationReferenceImagePrompt({
         location,
         characterNames: plan.productionStrategy?.characterNames,
         artStyle: plan.productionStrategy?.artStyle,
-        count
+        count,
+        referenceLocationName: referenceSource?.location.name || ""
       });
+      const referenceImageDataUrl = referenceSource?.reference.referenceImageDataUrl || "";
       return {
         input: {
           count,
@@ -1544,12 +1552,19 @@ function locationReferenceImagesTaskDefinition({ projectId, runId, input }) {
           promptDigest: contentDigest(prompt),
           locationIndex,
           locationName: location.name,
+          ...(referenceSource ? { referenceLocationName: referenceSource.location.name, referenceImageDataUrl } : {}),
           size,
           productionContext: productionContextForLineage(projectId, runId, planEntry.lineage),
           imageModel,
           artifactId
         },
-        idempotencyInput: { count, promptDigest: contentDigest(prompt), size, model: imageModel },
+        idempotencyInput: {
+          count,
+          promptDigest: contentDigest(prompt),
+          size,
+          model: imageModel,
+          ...(referenceSource ? { referenceImageDigest: contentDigest(referenceImageDataUrl) } : {})
+        },
         targetArtifactIds: [artifactId],
         dependencyIds: [planArtifactId],
         modelSnapshot: { imageGeneration: { provider: "Jimeng", model: imageModel } },
@@ -1558,6 +1573,27 @@ function locationReferenceImagesTaskDefinition({ projectId, runId, input }) {
     },
     execute: (trustedInput, context) => executeLocationReferenceImagesTask(trustedInput, context)
   };
+}
+
+// 参照地点必须在冻结的分镜里、名字唯一、不是目标地点本身、且已设场景参考图（判定在 public/location-references.js）。
+// 对不上就拒绝，不悄悄改成不带参考图。
+function requireLocationReferenceSource(plan, locationIndex, referenceLocationIndex) {
+  const locations = Array.isArray(plan?.visualDesign?.locations) ? plan.visualDesign.locations : [];
+  const location = locations[referenceLocationIndex];
+  if (!location) {
+    throw new ProductionStateError("分镜里没有这个参照地点。", { code: "TASK_LOCATION_REFERENCE_MISSING", httpStatus: 409 });
+  }
+  if (referenceLocationIndex === locationIndex) {
+    throw new ProductionStateError("参照地点不能是正在生成的这个地点。", { code: "TASK_LOCATION_REFERENCE_INVALID", httpStatus: 409 });
+  }
+  if (locations.filter((row) => row?.name === location.name).length > 1) {
+    throw new ProductionStateError(`分镜里有同名地点「${location.name}」，对不上是哪一个。`, { code: "TASK_LOCATION_REFERENCE_INVALID", httpStatus: 409 });
+  }
+  const source = locationReferenceSources(plan, locationIndex).find((row) => row.index === referenceLocationIndex);
+  if (!source) {
+    throw new ProductionStateError(`「${location.name}」还没有设场景参考图，没有图可以参照。`, { code: "TASK_LOCATION_REFERENCE_MISSING", httpStatus: 409 });
+  }
+  return source;
 }
 
 async function executeCharacterReferenceImagesTask(input, context) {
@@ -1630,11 +1666,15 @@ async function executeLocationReferenceImagesTask(input, context) {
       prompt: input.prompt,
       model: input.imageModel,
       size: input.size,
-      outputFormat: LOCATION_IMAGE_OUTPUT_FORMAT
+      outputFormat: LOCATION_IMAGE_OUTPUT_FORMAT,
+      ...(input.referenceImageDataUrl ? { referenceImageDataUrl: input.referenceImageDataUrl } : {})
     },
     fileLabel: `scene-${input.locationIndex + 1}`,
     outputFormat: LOCATION_IMAGE_OUTPUT_FORMAT,
-    resultFields: { locationName: input.locationName },
+    resultFields: {
+      locationName: input.locationName,
+      ...(input.referenceLocationName ? { referenceLocationName: input.referenceLocationName } : {})
+    },
     codes: { streamFailed: "LOCATION_IMAGE_STREAM_FAILED", empty: "LOCATION_IMAGES_EMPTY" }
   });
   await context.assertFrozenContextCurrent();

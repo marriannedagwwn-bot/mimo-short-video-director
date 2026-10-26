@@ -78,6 +78,22 @@ export function shotLocationReferences(plan, shot) {
     .filter((entry) => entry?.referenceImageDataUrl);
 }
 
+// 生成某个地点的空景时，能拿来当参照的别的地点（2026-10-26）：名字唯一、不是目标地点本身、
+// 已在分镜里设了场景参考图。返回 [{ index, location, reference }]，按 visualDesign.locations 的顺序。
+// 页面的「参照已设的场景图」下拉与服务端任务共用这一份。
+export function locationReferenceSources(plan, targetIndex) {
+  const locations = planLocations(plan);
+  const references = planLocationReferences(plan);
+  return locations.map((location, index) => ({
+    index,
+    location,
+    reference: references.find((entry) => entry?.locationName === location?.name && entry?.referenceImageDataUrl) || null
+  })).filter(({ index, location, reference }) => index !== Number(targetIndex)
+    && reference
+    && location?.name
+    && locations.filter((row) => row?.name === location.name).length === 1);
+}
+
 // 会自动用到这个地点的图的镜头，页面上说明用。
 export function locationShotIds(plan, locationName) {
   const shots = Array.isArray(plan?.shotPlan) ? plan.shotPlan : [];

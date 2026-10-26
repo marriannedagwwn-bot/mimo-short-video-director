@@ -485,6 +485,8 @@ h1 em { color: var(--accent); font-style: normal; }
 .location-reference-thumb { flex: 0 0 auto; width: 144px; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 10px; border: 1px solid var(--line-soft); background: #fff; }
 .location-reference-empty { display: grid; place-items: center; border-style: dashed; color: var(--muted); font-size: var(--fs-xs); }
 .location-reference-side { display: grid; gap: 6px; min-width: 0; }
+.location-image-reference-thumb { display: block; margin-top: 10px; width: 100%; max-width: 240px; }
+.location-image-reference-thumb.hidden { display: none; }
 .location-reference-note { color: var(--muted); font-size: var(--fs-sm); line-height: 1.6; }
 .location-reference-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .location-reference-status { font-size: var(--fs-sm); }

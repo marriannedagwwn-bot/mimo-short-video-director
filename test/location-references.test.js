@@ -8,13 +8,14 @@ import {
   LOCATION_REFERENCE_MAX_BYTES,
   locationReferenceErrors,
   locationReferenceImageBytes,
+  locationReferenceSources,
   locationShotIds,
   shotLocationNames,
   shotLocationReferences,
   withLocationReference,
   withoutLocationReference
 } from "../public/location-references.js";
-import { buildLocationReferenceImagePrompt, layoutWithoutCharacters, locationImageSize, openingLighting } from "../public/location-reference-prompt.js";
+import { buildLocationReferenceImagePrompt, defaultReferenceLocation, layoutWithoutCharacters, locationImageSize, openingLighting } from "../public/location-reference-prompt.js";
 import { buildJimengImageRequestBody } from "../src/jimeng-client.js";
 import { ensureStoryboardPlan } from "../src/storyboard-contract.js";
 import { OutputContractError } from "../src/validation.js";
@@ -346,6 +347,34 @@ test("空景光线只取开场那个时段：第一句的第一个分句，不�
   assert.doesNotMatch(prompt, /乌云|大雨|湿润/u);
 });
 
+test("空景参照另一个地点的场景图：多一行说明参考图管什么，不带时逐字不变", () => {
+  // run-7494cdb4：院子已设空景，屋檐下只发文字，即梦画成了瓦色、墙色都不一样的另一栋房子。
+  const eaves = { name: "爷爷家屋檐下", sourceSceneIds: ["S2"], layout: "屋檐下放着小桌和藤椅。", lighting: "柔和的暖影" };
+  const withReference = buildLocationReferenceImagePrompt({ location: eaves, referenceLocationName: "爷爷家小院院子" });
+  assert.equal(withReference.split("\n")[2],
+    "参考图：本片另一个地点「爷爷家小院院子」的场景参考图，和这里连在一起。画面里看得到的房屋、屋顶、墙、门窗和地面，样式、材质和颜色都照参考图画，画风和色调与参考图一致；取景按下面的布局来，不要照抄参考图的构图。");
+  assert.equal(withReference.split("\n")[1], "地点：爷爷家屋檐下");
+  assert.equal(buildLocationReferenceImagePrompt({ location: eaves, referenceLocationName: "  " }), buildLocationReferenceImagePrompt({ location: eaves }));
+  assert.doesNotMatch(buildLocationReferenceImagePrompt({ location: eaves }), /^参考图：/mu);
+});
+
+test("能当参照的地点：已设图、名字唯一、不是目标本身；默认选同一场戏里出现过的那个", () => {
+  const plan = yardPlan({ locationReferences: [ref("爷爷家小院院子", YARD), ref("爷爷家小院院门口", GATE)] });
+  assert.deepEqual(locationReferenceSources(plan, 2).map((row) => [row.index, row.location.name, row.reference.referenceImageDataUrl]),
+    [[0, "爷爷家小院院子", YARD], [1, "爷爷家小院院门口", GATE]]);
+  assert.deepEqual(locationReferenceSources(plan, 0).map((row) => row.index), [1], "不列目标地点自己");
+  assert.deepEqual(locationReferenceSources(yardPlan(), 2), [], "没设图的地点不列");
+  const duplicate = yardPlan({ locationReferences: [ref("爷爷家小院院门口", GATE)] });
+  duplicate.visualDesign.locations.push({ name: "爷爷家小院院门口", sourceSceneIds: ["S9"] });
+  assert.deepEqual(locationReferenceSources(duplicate, 2), [], "同名地点对不上是哪一个，不列");
+  // 屋檐下 S2/S4 与院子 S1/S2 同场；与院门口 S3 不同场。
+  const locations = plan.visualDesign.locations;
+  const candidates = locationReferenceSources(plan, 2).map((row) => row.location);
+  assert.equal(defaultReferenceLocation(locations[2], candidates)?.name, "爷爷家小院院子");
+  assert.equal(defaultReferenceLocation(locations[1], [locations[0]]), null, "不同场就不默认带");
+  assert.equal(defaultReferenceLocation(locations[2], []), null);
+});
+
 test("即梦请求体：场景图按次指定尺寸与 JPEG；角色图不传时与原来逐字相同", () => {
   const config = { model: "seedream", size: "1728x2304", outputFormat: "png", maxImages: 6, imageField: "image" };
   const scene = buildJimengImageRequestBody(config, { prompt: "空景", count: 2, size: "2560x1440", outputFormat: "jpeg" });
@@ -421,6 +450,58 @@ test("真实 HTTP：即梦空景任务发出的请求、落盘的产物，以及
   }
 });
 
+test("真实 HTTP：空景参照另一个地点时，那张图从分镜里取、随请求发给即梦；参照不对就拒绝", async () => {
+  const jimeng = await fakeJimeng();
+  const runtime = await createStoryboardRuntime({ env: { JIMENG_BASE_URL: jimeng.base, JIMENG_API_KEY: "fake-jimeng-key", JIMENG_IMAGE_MODEL: "doubao-seedream-test" } });
+  try {
+    const { api, wait, run, variant, input } = runtime;
+    const planTask = await wait((await api("/api/tasks/create", { ...run, kind: "animationPlan", input: {
+      variantId: variant.id, creatorProfile: input.creatorProfile, animationPlanVersion: "4.0", targetAspectRatio: "16:9", backgroundMusicEnabled: false
+    } })).task);
+    assert.equal(planTask.status, "completed", JSON.stringify(planTask.error));
+    const planId = `animationPlan:${variant.id}`;
+    const planEntry = (await api("/api/production/run/load", { ...run, includeContent: true })).latestArtifacts[planId];
+    const locations = planEntry.content.visualDesign.locations;
+    const unique = locations.map((row, index) => index).filter((index) => locations.filter((other) => other.name === locations[index].name).length === 1);
+    assert.ok(unique.length >= 3, "至少有三个名字唯一的地点");
+    const [source, target, unset] = unique;
+    const committed = await api("/api/production/artifact/commit", {
+      ...run, artifactId: planId, artifactType: "animationPlan", requestId: "request-yard-reference",
+      content: withLocationReference(planEntry.content, ref(locations[source].name, YARD, "用户上传")),
+      expectedCurrentRevision: planEntry.lineage.revision, dependencies: planEntry.lineage.dependencies, createMediaNamespace: true
+    });
+    const productionContext = { projectId: run.projectId, runId: run.runId, planArtifactId: planId,
+      planRevision: committed.lineage.revision, planDigest: committed.lineage.contentDigest, mediaNamespace: committed.lineage.mediaNamespace };
+    const create = (extra) => api("/api/tasks/create", { ...run, kind: "locationReferenceImages", input: {
+      variantId: variant.id, locationIndex: target, count: 1, productionContext, ...extra } });
+
+    const done = await wait((await create({ referenceLocationIndex: source })).task);
+    assert.equal(done.status, "completed", JSON.stringify(done.error));
+    const request = jimeng.requests.at(-1).body;
+    assert.equal(request.image, YARD, "参照图是分镜里那张");
+    assert.equal(request.prompt, buildLocationReferenceImagePrompt({ location: locations[target],
+      characterNames: planEntry.content.productionStrategy.characterNames, artStyle: planEntry.content.productionStrategy.artStyle,
+      count: 1, referenceLocationName: locations[source].name }), "回退提示词带上参照那一行");
+    const artifact = (await api("/api/production/run/load", { ...run, includeContent: true })).latestArtifacts[`locationImages:${variant.id}:${target}`];
+    assert.equal(artifact.content.results[0].referenceLocationName, locations[source].name);
+    const tasks = await fs.readFile(path.join(runtime.root, "state", run.projectId, run.runId, "tasks", "index.json"), "utf8");
+    assert.equal(tasks.includes(YARD.slice(22)), false, "Task Store 不存参照图");
+
+    // 不带参照时请求体与原来一样，没有 image。
+    await wait((await create({})).task);
+    assert.equal(Object.hasOwn(jimeng.requests.at(-1).body, "image"), false);
+
+    await assert.rejects(create({ referenceLocationIndex: target }), (error) => error.response.code === "TASK_LOCATION_REFERENCE_INVALID");
+    await assert.rejects(create({ referenceLocationIndex: unset }), (error) => error.response.code === "TASK_LOCATION_REFERENCE_MISSING"
+      && /还没有设场景参考图/u.test(error.response.error));
+    await assert.rejects(create({ referenceLocationIndex: locations.length + 3 }), (error) => error.response.code === "TASK_LOCATION_REFERENCE_MISSING");
+    await assert.rejects(create({ referenceLocationIndex: "院子" }), (error) => error.response.code === "TASK_INPUT_INVALID");
+  } finally {
+    await runtime.close();
+    await jimeng.close();
+  }
+});
+
 test("页面：生成场景参考图弹窗预填提示词，生成时发出地点序号与可编辑的提示词", async () => {
   const { app, requests } = await locationPage();
   app.openLocationImageGenerator("临时受阻点");
@@ -452,4 +533,45 @@ test("页面：挑一张空景设为场景参考图，提交的分镜里写明�
   assert.equal(entry.referenceImageName, "scene-1.jpg");
   assert.match(entry.referenceImageNotes, /生成的空景$/u);
   assert.match(entry.referenceImageDataUrl, /^data:image\/png;base64,/u);
+});
+
+test("页面：参照已设的场景图——只列已设图的别的地点，默认选同场那个，请求只带序号不带图", async () => {
+  const { app, requests } = await locationPage();
+  const plan = structuredClone(app.fixture.animationPlan);
+  // 临时受阻点（S3）与途中第一段空间同场；出发点不同场。两处都设了图，临时避让处没设。
+  plan.visualDesign.locations[1].sourceSceneIds = ["S2", "S3"];
+  const withRefs = withLocationReference(withLocationReference(plan, ref("出发点", GATE)), ref("途中第一段空间", YARD));
+  app.state.animationPlans.V2 = withRefs;
+  app.openLocationImageGenerator("临时受阻点");
+  const options = [...app.elements.locationImageReference.innerHTML.matchAll(/<option value="([^"]*)">([^<]*)</gu)].map((match) => [match[1], match[2]]);
+  assert.deepEqual(options, [["", "不带"], ["0", "出发点"], ["1", "途中第一段空间"]]);
+  assert.equal(app.elements.locationImageReference.value, "1", "默认选同场的那个");
+  assert.equal(app.elements.locationImageReferenceThumb.src, YARD);
+  assert.match(app.elements.locationImagePromptPreview.value, /^参考图：本片另一个地点「途中第一段空间」的场景参考图/mu);
+  await app.generateLocationReferenceImages();
+  const created = requests.find((request) => request.url === "/api/tasks/create");
+  assert.equal(created.body.input.referenceLocationIndex, 1);
+  assert.equal(JSON.stringify(created.body).includes("data:image"), false, "请求里没有图");
+
+  app.elements.locationImageReference.value = "";
+  app.handleLocationImageReferenceChange();
+  assert.doesNotMatch(app.elements.locationImagePromptPreview.value, /^参考图：/mu);
+  requests.length = 0;
+  await app.generateLocationReferenceImages();
+  assert.equal(Object.hasOwn(requests.find((request) => request.url === "/api/tasks/create").body.input, "referenceLocationIndex"), false);
+
+  // 换到不同场的地点：默认不带。
+  app.elements.locationImageLocation.value = "4";
+  app.handleLocationImageLocationChange();
+  assert.equal(app.elements.locationImageReference.value, "");
+});
+
+test("页面：参照别的地点生成的空景，设为场景参考图时备注写明参照了哪里", async () => {
+  const { app, requests } = await locationPage();
+  app.openLocationImageGenerator("出发点");
+  app.state.locationImageGeneration.resultsTarget = "V2:0";
+  app.state.locationImageGeneration.results = [{ status: "ready", url: YARD, filename: "scene-1.jpg", model: "doubao-seedream-5-0-260128", referenceLocationName: "途中第一段空间" }];
+  await app.useGeneratedLocationImage("0");
+  const [entry] = requests.find((request) => request.url === "/api/production/artifact/commit").body.content.locationReferences;
+  assert.match(entry.referenceImageNotes, /参照「途中第一段空间」生成的空景$/u);
 });
