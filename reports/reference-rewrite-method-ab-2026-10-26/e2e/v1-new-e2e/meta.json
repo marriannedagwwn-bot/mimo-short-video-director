@@ -1,0 +1,23 @@
+{
+  "label": "v1-new-e2e",
+  "video": "咕咕嘎嘎__咕咕嘎嘎 _可爱到爆炸__ _可爱小企鹅 _治愈动画 _治愈系.mp4",
+  "arm": "new",
+  "path": "生产路径（页面 AI 导演）",
+  "model": {
+    "provider": "Claude",
+    "model": "claude-opus-5-5",
+    "effort": "xhigh",
+    "providerCalls": 1,
+    "rejectedAttempts": 0
+  },
+  "materials": {
+    "fps": 2,
+    "frameCount": 39,
+    "sheetCount": 2,
+    "durationSeconds": 19.620862,
+    "targetDurationSeconds": 20
+  },
+  "taskStatus": [
+    "completed"
+  ]
+}
