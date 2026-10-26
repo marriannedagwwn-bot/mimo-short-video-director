@@ -169,8 +169,26 @@ const promptInput = Object.freeze({
 const sha = (text) => createHash("sha256").update(text).digest("hex");
 
 test("提示词 golden：整段文字与 system 提示词逐字锁定", () => {
-  assert.equal(sha(referenceRewritePrompt(promptInput)), "1a9b9e6887854ab9ee9276a3a2673a49ed2f02116bedfc82db63903ff375c032");
+  assert.equal(sha(referenceRewritePrompt(promptInput)), "dda315d9f2c9e067fbdf59ee5f09ee86a75bf8ed2fc3e75f9b2ced4a8e0c1495");
   assert.equal(sha(REFERENCE_REWRITE_SYSTEM_PROMPT), "c387fd54e1028e816b9d7bf26af60ddcf352642ef2004b0b8f93ac70aa5b5a11");
+});
+
+// 2026-10-26：「开场 3 秒内就带着声音和大动作出场」让主角一出场无缘无故大喊，参考片里的咕嘎从没这样叫过；
+// 改成每一声要有由头，并加写完自查。只写抽象的判法，不举具体事件，免得被照抄。
+test("提示词：出声要有由头，不再要求开场 3 秒大喊；第 9 条写完自查，不举具体例子", () => {
+  const text = referenceRewritePrompt(promptInput);
+  assert.equal(text.includes("开场 3 秒内就带着声音"), false);
+  assert.match(text, /主角要一直有动静，但每一声都要有由头/u);
+  assert.match(text, /写每一声之前先问：主角为什么在这一刻出声、冲着谁；答不出就改成哼、笑，或者不出声。/u);
+  assert.match(text, /不要为了显得活泼让主角一出场就大喊/u);
+  assert.match(text, /9\. 每篇写完自己检查：① 开头一两场，观众知不知道这一篇在等什么、担心什么/u);
+  assert.match(text, /② 中间的难处是不是一层比一层难，每一层都靠主角自己的样子过去/u);
+  assert.match(text, /③ 结尾兑现之后，有没有一个让人笑一下或心软一下的落点，最好回扣前面出现过的动作或东西。/u);
+  assert.match(text, /不写眯眼、鼓腮、皱眉、抿紧嘴这类用力的表情/u);
+  const rules = text.slice(text.indexOf("## 写稿要求"), text.indexOf("## 输出格式"));
+  for (const word of ["豆腐", "台阶", "勺子", "咕嘎"]) {
+    assert.equal(rules.replace(/名字写「咕嘎」/u, "").includes(word), false, `写稿要求里不举具体例子：${word}`);
+  }
 });
 
 test("提示词：接触表说明按张数生成，最后一张不满时写明；角色事实、篇数、时长窗口取输入，不写死咕嘎", () => {
