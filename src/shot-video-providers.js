@@ -4,6 +4,7 @@ import {
   shotVideoCodeDefaultResolution,
   shotVideoResolutionOptions
 } from "../public/shot-video-resolutions.js";
+import { LOCAL_H3_MODEL_PRESETS, LOCAL_H3_VIDEO_MODELS, localH3ModelPreset } from "../public/local-h3-models.js";
 
 export const SEEDANCE_VIDEO_MODELS = Object.freeze([
   "doubao-seedance-2-0-260128",
@@ -15,11 +16,9 @@ export const MINIMAX_VIDEO_MODELS = Object.freeze([
   "MiniMax-H3"
 ]);
 
-// 本地 H3（2026-10-25）：自己租的显卡上跑 ComfyUI，模型 ID 就是 ComfyUI 里主模型权重的文件名
-// （去掉 .safetensors），worker 原样写进 UNETLoader——换权重就是换模型 ID，记录里分得清。
-export const LOCAL_H3_VIDEO_MODELS = Object.freeze([
-  "minimax_h3_ref2va_pruned_int8_convrot"
-]);
+// 本地 H3（2026-10-25）：型号 ID 与出片档位（主模型文件、加速 LoRA、步数）的对应只有一份，
+// 在 public/local-h3-models.js，页面、服务端、worker 共用。
+export { LOCAL_H3_MODEL_PRESETS, LOCAL_H3_VIDEO_MODELS, localH3ModelPreset };
 
 // 只是 MINIMAX_VIDEO_ENDPOINT 缺省时的默认值，取国内区域。MiniMax 的国内
 // （api.minimaxi.com）与国际（api.minimax.io）两个区域路径与请求体完全一致，
@@ -32,7 +31,8 @@ export const SHOT_VIDEO_PROVIDERS = Object.freeze(["Seedance", "MiniMax", "Local
 export const SHOT_VIDEO_PROVIDER_NAMES_TEXT = "Seedance、MiniMax 或 LocalH3（本地 H3）";
 
 // 本地 H3 出片前先调 MiniMax 托管的 Context-IR 改写提示词（与云端 H3 同一个预处理），
-// 默认等它 10 分钟；ComfyUI 出片默认等 30 分钟（A100 40G 上的速度还没实测）。
+// 默认等它 10 分钟；ComfyUI 出片默认等 30 分钟（A100 40G 上 20 步实测 5 秒约 7 分钟、9 秒约 20 分钟，
+// 每步耗时随时长近似平方增长，更长的镜头可能等不完，需要时用 LOCAL_H3_POLL_TIMEOUT_MS 调大）。
 // Context-IR 这一步出错时，worker 的报错以它开头；生成器据此把错误记到 MiniMax 名下，
 // 才能查 MiniMax 官方错误码表。ComfyUI 那一步的错误没有码表，原文照显示。
 export const LOCAL_H3_CONTEXT_IR_ERROR_PREFIX = "Context-IR（MiniMax）";

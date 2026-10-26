@@ -7,6 +7,8 @@
 // 4 步加速 LoRA 的开关分支（本地没有那个 LoRA 文件，ComfyUI 校验会直接拒收）、按百万像素推算尺寸的节点
 // （实测 1.0 百万像素出 1376×768，不是标准 16:9）、两个示例图片节点、示例提示词。其余节点与参数原样保留
 // （res_multistep + simple 调度 20 步，时长按「17 的倍数 + 5」帧换算的公式节点）。
+// 加速档（2026-10-26，src/shot-video-providers.js 的 LOCAL_H3_MODEL_PRESETS）不靠模板里的开关：拼工作流时
+// 照官方模板那条分支的接法现加一个 LoraLoaderModelOnly，只接到 BasicGuider，再改 BasicScheduler 的步数。
 // 这里不读任何自由格式的请求体模板：只认这一份文件，按节点类型逐一核对，对不上就报错。
 import fs from "node:fs/promises";
 import { createHash } from "node:crypto";
@@ -18,6 +20,8 @@ export const LOCAL_H3_WORKFLOW_PATH = fileURLToPath(new URL("./comfyui/minimax-h
 const REQUIRED_SINGLE_NODE_TYPES = Object.freeze([
   "MiniMaxH3ReferenceToVideo",
   "UNETLoader",
+  "BasicGuider",
+  "BasicScheduler",
   "RandomNoise",
   "PrimitiveFloat",
   "SaveVideo"
@@ -38,10 +42,11 @@ export async function loadLocalH3Workflow(filePath = LOCAL_H3_WORKFLOW_PATH) {
 
 /**
  * 按一镜的参数从模板拼出要提交的工作流（API 格式）。不改模板对象本身。
+ * preset 是这一档的 {unet, lora, steps}（LOCAL_H3_MODEL_PRESETS 里的一项）；lora 为空串就不加 LoRA。
  * images / audios 是已经上传到 ComfyUI input 目录里的文件名（含子目录），顺序即「参考图N」「参考音频N」的编号。
  */
 export function buildLocalH3Workflow(template, {
-  model,
+  preset,
   prompt,
   width,
   height,
@@ -80,8 +85,24 @@ export function buildLocalH3Workflow(template, {
     throw new Error("本地 H3 时长必须是 4–15 秒整数，不能静默改写时长。");
   }
   if (!Number.isSafeInteger(seed) || seed < 0) throw new Error(`本地 H3 的随机种子无效：${seed}。`);
+  const unet = String(preset?.unet || "").trim();
+  const lora = typeof preset?.lora === "string" ? preset.lora.trim() : null;
+  if (!unet || lora === null || !Number.isInteger(preset?.steps) || preset.steps <= 0) {
+    throw new Error(`本地 H3 的出片档位无效：${JSON.stringify(preset ?? null)}。`);
+  }
+  // 加 LoRA 要知道它接在哪：BasicGuider 与 BasicScheduler 的 model 都必须直接接主模型，否则不猜接法。
+  const [unetId, unetNode] = byType("UNETLoader")[0];
+  const [, guider] = byType("BasicGuider")[0];
+  const [, scheduler] = byType("BasicScheduler")[0];
+  for (const [type, node] of [["BasicGuider", guider], ["BasicScheduler", scheduler]]) {
+    const link = node.inputs?.model;
+    if (!Array.isArray(link) || String(link[0]) !== unetId || link[1] !== 0) {
+      throw new Error(`本地 H3 工作流模板里 ${type} 的 model 没有直接接 UNETLoader（节点 ${unetId}）；请核对 workers/comfyui/minimax-h3-r2v.api.json。`);
+    }
+  }
 
-  byType("UNETLoader")[0][1].inputs.unet_name = `${String(model || "").trim()}.safetensors`;
+  unetNode.inputs.unet_name = `${unet}.safetensors`;
+  scheduler.inputs.steps = preset.steps;
   byType("RandomNoise")[0][1].inputs.noise_seed = seed;
   byType("PrimitiveFloat")[0][1].inputs.value = durationSeconds;
   byType("SaveVideo")[0][1].inputs.filename_prefix = String(filenamePrefix || "mimo-local-h3/shot");
@@ -90,6 +111,12 @@ export function buildLocalH3Workflow(template, {
   reference.inputs.height = height;
 
   let nextId = Math.max(0, ...entries.map(([id]) => Number(id)).filter(Number.isFinite)) + 1;
+  if (lora) {
+    // 照官方模板「Enable Lightning LoRA」那条分支：LoRA 强度 1，只换掉采样用的模型，调度器仍按主模型算噪声表。
+    const id = String(nextId++);
+    workflow[id] = { class_type: "LoraLoaderModelOnly", inputs: { lora_name: `${lora}.safetensors`, strength_model: 1, model: [unetId, 0] } };
+    guider.inputs.model = [id, 0];
+  }
   images.forEach((name, index) => {
     const id = String(nextId++);
     workflow[id] = { class_type: "LoadImage", inputs: { image: name } };
@@ -169,6 +196,31 @@ async function readJsonResponse(response, label) {
   }
   if (body === null) throw new Error(`本地 H3 ${label}返回的不是 JSON：${text.slice(0, 200)}`);
   return body;
+}
+
+// ComfyUI /object_info/<节点> 里某个下拉参数的可选值。旧版写成 [[...选项]]，新版写成 ["COMBO", {options}]，
+// 两种都认；看不懂就报错，不当成「文件不在」。
+function comboOptions(objectInfo, nodeType, inputName) {
+  const spec = objectInfo?.[nodeType]?.input?.required?.[inputName];
+  if (Array.isArray(spec?.[0])) return spec[0].map(String);
+  if (spec?.[0] === "COMBO" && Array.isArray(spec[1]?.options)) return spec[1].options.map(String);
+  throw new Error(`本地 H3 看不懂 ComfyUI 返回的 ${nodeType}.${inputName} 清单：${JSON.stringify(spec ?? null).slice(0, 300)}`);
+}
+
+/**
+ * 出片前确认 ComfyUI 连得上、这一档要的主模型与 LoRA 文件都在显卡机上。worker 在调 Context-IR 之前做这一步：
+ * 隧道断了或文件不在时直接报错，不先花掉 Context-IR 的钱。
+ */
+export async function checkLocalH3ModelFiles({ baseUrl, preset }) {
+  const required = [{ nodeType: "UNETLoader", inputName: "unet_name", file: `${preset.unet}.safetensors`, label: "主模型文件", folder: "models/diffusion_models/" }];
+  if (preset.lora) required.push({ nodeType: "LoraLoaderModelOnly", inputName: "lora_name", file: `${preset.lora}.safetensors`, label: "加速 LoRA 文件", folder: "models/loras/" });
+  for (const item of required) {
+    const response = await comfyFetch(baseUrl, `/object_info/${item.nodeType}`, {}, `查询${item.label}`);
+    const body = await readJsonResponse(response, `查询${item.label}`);
+    if (!comboOptions(body, item.nodeType, item.inputName).includes(item.file)) {
+      throw new Error(`本地 H3 的显卡机上没有${item.label} ${item.file}，请先放进 ComfyUI 的 ${item.folder}；这一镜没有调 Context-IR，没有花钱。`);
+    }
+  }
 }
 
 /** 把一份本地文件上传进 ComfyUI 的 input/<subfolder>/，返回工作流里引用它用的名字（子目录/文件名）。 */

@@ -430,7 +430,7 @@ MINIMAX_VIDEO_POLL_TIMEOUT_MS=900000
 
 在自己租的显卡上跑开源的 MiniMax H3（量化版），Mac 经 SSH 隧道访问。一次出片分两步：先把与云端 H3 相同的中文提示词和参考素材发给 MiniMax 托管的 Context-IR（`/v2/h3_context_ir`，约 2 分钟、约 0.5 元一次，用 `MINIMAX_API_KEY`），拿回整理好的英文结构化提示词；再交给显卡上的 ComfyUI 出片（只有 768P，第一版不接参考视频）。工作流固定在 `workers/comfyui/minimax-h3-r2v.api.json`。
 
-显卡机上要有的 ComfyUI 模型文件（来自 Hugging Face 的 `Comfy-Org/MiniMax-H3`）：`diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors`、`text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors`、`vae/minimax_h3_video_vae_int8_convrot.safetensors`、`vae/minimax_h3_audio_vae_fp32.safetensors`。ComfyUI 只监听本机，Mac 上开隧道：
+显卡机上要有的 ComfyUI 模型文件（来自 Hugging Face 的 `Comfy-Org/MiniMax-H3`）：`diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors`、`text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors`、`vae/minimax_h3_video_vae_int8_convrot.safetensors`、`vae/minimax_h3_audio_vae_fp32.safetensors`；要用加速档再加 `loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors`（1.96GB，同一个仓库，ModelScope 上也有）。ComfyUI 只监听本机，Mac 上开隧道：
 
 ```bash
 ssh -N -L 8188:127.0.0.1:8188 a100
@@ -438,14 +438,14 @@ ssh -N -L 8188:127.0.0.1:8188 a100
 
 ```dotenv
 LOCAL_H3_COMFYUI_URL=http://127.0.0.1:8188
-# 可选：
+# 可选（默认档；也可以写 minimax_h3_ref2va_pruned_int8_convrot_turbo8，即加速 LoRA 8 步）：
 LOCAL_H3_VIDEO_MODEL=minimax_h3_ref2va_pruned_int8_convrot
 LOCAL_H3_CONTEXT_IR_TIMEOUT_MS=600000
 LOCAL_H3_POLL_TIMEOUT_MS=1800000
 LOCAL_H3_POLL_INTERVAL_MS=5000
 ```
 
-在页面“模型设置”的“镜头视频”里选「本地 H3（ComfyUI）」即可；切回 Seedance 或 MiniMax 就回到云端接口。本地与云端 H3 共用同一份单镜提示词，来回切换不用重写。每条候选的回执里记着 Context-IR 扩写稿、种子和工作流摘要，结果区可以展开看扩写稿。详见 `docs/local-h3-2026-10-25.md`。
+在页面“模型设置”的“镜头视频”里选「本地 H3（ComfyUI）」即可；切回 Seedance 或 MiniMax 就回到云端接口。本地 H3 有两个型号：`minimax_h3_ref2va_pruned_int8_convrot` 是原模型 20 步（默认），`minimax_h3_ref2va_pruned_int8_convrot_turbo8` 是接加速 LoRA 跑 8 步（A100 上约快 2.5 倍，只实测过一镜）；两档之间切换也不用重写提示词。出片前会先确认 ComfyUI 连得上、这一档要的模型文件都在，缺了就直接报错，不会先花 Context-IR 的钱。本地与云端 H3 共用同一份单镜提示词，来回切换不用重写。每条候选的回执里记着 Context-IR 扩写稿、种子和工作流摘要，结果区可以展开看扩写稿。详见 `docs/local-h3-2026-10-25.md`。
 
 ### 供应商错误提示
 

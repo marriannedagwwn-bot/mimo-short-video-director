@@ -262,18 +262,26 @@ per-Run Coordinator 是不可重入 FIFO 锁。持锁路径只能调用 `commitA
   格式：MiniMax 只接受 **WAV 与 MP3**，单段 2–15 秒、每镜 ≤3 段、合计 ≤15 秒。MP3 的 IANA MIME 是 `audio/mpeg`，而 MiniMax 从 MIME 子类型反推扩展名会读成 `.mpeg` 并以 2013 拒绝，因此**只在 MiniMax 传输边界**把标签改写成 `audio/mp3`（`MINIMAX_AUDIO_MIME_ALIASES`，必须声明在 worker 顶层 `await main()` 之前，否则子进程路径会落进暂时性死区）；Artifact 里仍保留 IANA 正确的 `audio/mpeg`，字节一个不改。`.m4a` MiniMax 不收，会在提交前明确失败。
 - **生成期间的过期复验是硬约束**：服务端把复验回调交给 `generateShotVideo`，生成器必须在①任何供应商调用与文件写入之前、②每条候选提交供应商之前、③每条候选落盘并通过 ffprobe 之后、④组装返回值之前各执行一次，**覆盖全部供应商**，禁止按 provider 或模型设门。任一次失败即 fail closed：删除本次已写入的全部候选 mp4，`ProductionStateError`（409）原样上抛，禁止包装、禁止保留产物、禁止降级为成功。清理只删本次调用自己算出的含 nonce 路径，禁止扫描目录。只有过期触发清理——供应商错误与 ffprobe 失败维持既有语义。浏览器的事后关卡与它是叠加关系，不能用来解释复验缺失。
 
-**本地 H3（2026-10-25，分支 `feat/local-h3`）**：第三个镜头视频供应商 `LocalH3`，在用户自己租的显卡（一张 A100 40G）上用 ComfyUI 跑 MiniMax H3 的「参考生视频」，Mac 经 SSH 隧道访问（`LOCAL_H3_COMFYUI_URL`，通常 `http://127.0.0.1:8188`；隧道在项目外维持，项目不执行 ssh）。一次出片分两步，都在 worker 里：
+**本地 H3（2026-10-25，分支 `feat/local-h3`）**：第三个镜头视频供应商 `LocalH3`，在用户自己租的显卡（一张 A100 40G）上用 ComfyUI 跑 MiniMax H3 的「参考生视频」，Mac 经 SSH 隧道访问（`LOCAL_H3_COMFYUI_URL`，通常 `http://127.0.0.1:8188`；隧道在项目外维持，项目不执行 ssh）。一次出片分两步，都在 worker 里（之前先做一次出片前检查，见下面「出片前检查」）：
 1. **Context-IR 预处理**：把与云端 H3 相同的请求体（中文提示词 + 按顺序的参考素材，`buildAllReferenceContent` 加 `withMiniMaxAudioMime`）发给 MiniMax 的 `/v2/h3_context_ir`，用 `MINIMAX_API_KEY` 与 MiniMax 配置的区域，拿回英文结构化提示词（`task.content.prompt`）。同一次请求的多条候选共用一份：生成器把第一条回执里的扩写稿带给后面几条，worker 核对 SHA-256 后复用。
-2. **ComfyUI 出片**：参考图与参考音频按顺序上传到 `input/mimo-local-h3/<taskId>-<nonce>/`，按仓库里固定的一份工作流（`workers/comfyui/minimax-h3-r2v.api.json`，来自官方模板 `video_minimax_h3_r2v`，去掉了加速 LoRA 分支、按百万像素推算尺寸的节点、示例图片与示例提示词）拼出这一镜：主模型文件名就是模型 ID（`minimax_h3_ref2va_pruned_int8_convrot`），宽高按画幅写死 1344×768 / 768×1344，时长交给模板里「17 的倍数 + 5」帧的公式，种子随机并记录；`POST /prompt`，轮询 `/history/<id>`，在 SaveVideo 节点的输出里找唯一的 mp4（不假定字段名），`/view` 下载。
+2. **ComfyUI 出片**：参考图与参考音频按顺序上传到 `input/mimo-local-h3/<taskId>-<nonce>/`，按仓库里固定的一份工作流（`workers/comfyui/minimax-h3-r2v.api.json`，来自官方模板 `video_minimax_h3_r2v`，去掉了加速 LoRA 分支、按百万像素推算尺寸的节点、示例图片与示例提示词）拼出这一镜：型号 ID 对应一档出片方式（下面「出片档位」），UNETLoader 写这一档的主模型文件，宽高按画幅写死 1344×768 / 768×1344，时长交给模板里「17 的倍数 + 5」帧的公式，种子随机并记录；`POST /prompt`，轮询 `/history/<id>`，在 SaveVideo 节点的输出里找唯一的 mp4（不假定字段名），`/view` 下载。
+
+**出片档位（2026-10-26）**：型号 ID → {主模型文件, 加速 LoRA, 步数} 的对应只有一份，在 `public/local-h3-models.js` 的 `LOCAL_H3_MODEL_PRESETS`（页面、服务端、worker 共用；`src/shot-video-providers.js` 原样转出），第一项是默认档。现在两档，在「模型设置」里当成本地 H3 的两个型号选：
+- `minimax_h3_ref2va_pruned_int8_convrot`：原模型 20 步（默认）。拼出的工作流与加档位之前逐字节相同（测试锁住 SHA-256）。
+- `minimax_h3_ref2va_pruned_int8_convrot_turbo8`：同一份主模型接官方 4 步加速 LoRA `minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16`，跑 8 步。接法照官方模板「Enable Lightning LoRA」那条分支：LoraLoaderModelOnly 强度 1、只接到 BasicGuider，BasicScheduler 仍接主模型、只改步数。模板里那条开关分支没有带进来，LoRA 节点在拼工作流时现加。
+- 依据：《借伞》A01 同一镜同一种子在 A100 上实测 20 步 434 秒；LoRA 4 步 98 秒但场景跑偏（多出的绳子、栏杆、光斑条纹，蹲下那帧帽子变形）、音量 −18 LUFS 峰值 −0.7 dB；LoRA 8 步 177 秒，画面干净、−24 LUFS 峰值 −8.9 dB，接近 20 步。**8 步不是官方档位，只测过这一镜**，没有确定性兜底。
+- 两档之间切换不重写单镜提示词（`shotPromptTarget` 把本地 H3 的任何型号都记成云端 H3）。页面结果标签写「本地 H3 INT8 · 加速 8 步」，视频弹窗的提示多一句说明加速档只实测过一镜；「模型设置」的型号下拉在 ID 前写档位（「20 步 · …」「加速 LoRA 8 步 · …」），因为两档 ID 只差结尾，下拉窄了会截成一样。
+
+**出片前检查（2026-10-26）**：worker 在调 Context-IR **之前**用 `GET /object_info/UNETLoader`（加速档再查 `/object_info/LoraLoaderModelOnly`）确认 ComfyUI 连得上、这一档要的文件都在显卡机上（`checkLocalH3ModelFiles`，`workers/local-h3-comfyui.mjs`）；连不上或缺文件就明确报错、写明缺哪个文件该放哪个目录，不先花 Context-IR 的钱。清单格式看不懂也报错，不当成「文件不在」。型号不在档位表里，worker 直接拒绝，不回落成默认档。
 
 约束：
 - **两步都不得静默退回。** Context-IR 失败不改用原提示词出片；ComfyUI 拒收（`node_errors`）、执行出错、找不到 mp4、连不上（报「连不上本地 H3……检查 SSH 隧道」）都明确报错。Context-IR 那一步的报错以「Context-IR（MiniMax）」开头，生成器据此把错误记到 MiniMax 名下，查得到 MiniMax 官方码表；ComfyUI 那一步没有官方码表，原文照显示。
-- **不是已删除的 VideoHTTP 的翻版。** 不读自由格式的请求体模板，配置只有地址、超时与模型 ID；工作流只认仓库里那一份，按节点类型逐一核对（MiniMaxH3ReferenceToVideo、UNETLoader、RandomNoise、PrimitiveFloat、SaveVideo 各恰好一个，模板里不许预先放素材加载节点或预接参考输入），对不上就报错。
+- **不是已删除的 VideoHTTP 的翻版。** 不读自由格式的请求体模板，配置只有地址、超时与模型 ID；工作流只认仓库里那一份，按节点类型逐一核对（MiniMaxH3ReferenceToVideo、UNETLoader、BasicGuider、BasicScheduler、RandomNoise、PrimitiveFloat、SaveVideo 各恰好一个，BasicGuider 与 BasicScheduler 的 model 都必须直接接 UNETLoader，模板里不许预先放素材加载节点或预接参考输入），对不上就报错。
 - **只有 768P**（`public/shot-video-resolutions.js`），时长 4–15 秒整数，参考图最多 9 张、音频最多 3 段、合计最多 12 项（与云端 H3 同）。**第一版不接参考视频**：服务端建任务前 400（`SHOT_VIDEO_LOCAL_H3_VIDEO_REFERENCE_UNSUPPORTED`），生成器与 worker 各再拦一次。
 - **单镜提示词与云端 H3 共用一份**：写提示词时 `LocalH3` 的目标记成 `{provider:"MiniMax", model:"MiniMax-H3"}`（`shotPromptTarget`，`public/storyboard-plan.js`，页面与服务端共用），在本地与云端 H3 之间切换不触发重写；切到 Seedance 仍重写。
-- **记录**：回执多 `contextIr`（任务号、是否复用、耗时、用量、扩写稿全文与 SHA-256）和 `comfyui`（prompt_id、种子、工作流 SHA-256、宽高、时长、素材数）。`effectiveVideoPrompt` 仍是发给 Context-IR 的中文原文，扩写稿只在 `contextIr.expandedPrompt`；页面在镜头视频结果下折叠显示扩写稿。Context-IR 的 token 用量只记在回执里，不进任务用量统计。
-- **超时**：看门狗时长 = Context-IR（默认 10 分钟，`LOCAL_H3_CONTEXT_IR_TIMEOUT_MS`）+ 出片（默认 30 分钟，`LOCAL_H3_POLL_TIMEOUT_MS`）。等出片期间工作区被关掉就不再等，但 ComfyUI 那边不会因此停下；隧道断了这一镜直接失败，不接管。
-- **已知缺口**：Context-IR 会把上一镜最后一帧标成「首帧锚点」，ComfyUI 的参考生视频节点没有首帧输入，只能当普通参考图传；任务被放弃时不会去中断 ComfyUI；三种出法（云端、量化版原提示词、量化版加 Context-IR）的雨声都弱。2026-10-25 在 Comfy Cloud 上的对照与 Context-IR 实测见 `docs/local-h3-2026-10-25.md`；A100 上的实测还没有。
+- **记录**：回执多 `contextIr`（任务号、是否复用、耗时、用量、扩写稿全文与 SHA-256）和 `comfyui`（prompt_id、种子、工作流 SHA-256、步数、LoRA 文件名（没用为空串）、宽高、时长、素材数）。`effectiveVideoPrompt` 仍是发给 Context-IR 的中文原文，扩写稿只在 `contextIr.expandedPrompt`；页面在镜头视频结果下折叠显示扩写稿。Context-IR 的 token 用量只记在回执里，不进任务用量统计。
+- **超时**：看门狗时长 = Context-IR（默认 10 分钟，`LOCAL_H3_CONTEXT_IR_TIMEOUT_MS`）+ 出片（默认 30 分钟，`LOCAL_H3_POLL_TIMEOUT_MS`）。A100 上 20 步实测 5 秒约 7 分钟、7 秒约 12 分钟、9 秒约 20 分钟，每步耗时随时长近似平方增长，更长的镜头可能等不完 30 分钟，要用这个变量调大。等出片期间工作区被关掉就不再等，但 ComfyUI 那边不会因此停下；隧道断了这一镜直接失败，不接管。
+- **已知缺口**：Context-IR 会把上一镜最后一帧标成「首帧锚点」，ComfyUI 的参考生视频节点没有首帧输入，只能当普通参考图传；任务被放弃时不会去中断 ComfyUI；三种出法（云端、量化版原提示词、量化版加 Context-IR）的雨声都弱。2026-10-25 在 Comfy Cloud 上的对照、Context-IR 实测、10-26 A100 实测与加速档对比见 `docs/local-h3-2026-10-25.md`。
 
 **creative_brief/2.0：简报只做原片解读（2026-09-23）**。简报现在只产出两项：`storyEngine`（原片的驱动结构，含观众对人物关系理解的 before/after）与 `recastTest`（换一个性格完全不同的角色，逐场问还成立吗）。它们是原片分析与脚本还原都没有直接给出的东西；其余十二个旧字段全部停产，服务端在校验通过后盖 `schemaVersion: "creative_brief/2.0"`（模型不输出）。
 

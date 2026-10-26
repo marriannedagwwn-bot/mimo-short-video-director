@@ -10,6 +10,7 @@ import {
   inferShotVideoProvider,
   LOCAL_H3_CONTEXT_IR_ERROR_PREFIX,
   LOCAL_H3_VIDEO_REFERENCE_UNSUPPORTED_MESSAGE,
+  localH3ModelPreset,
   normalizeShotVideoProvider,
   SHOT_VIDEO_PROVIDER_NAMES_TEXT,
   shotVideoRuntimeConfig
@@ -23,6 +24,7 @@ import {
 } from "../public/shot-video-resolutions.js";
 import {
   buildLocalH3Workflow,
+  checkLocalH3ModelFiles,
   downloadLocalH3Output,
   findLocalH3VideoOutput,
   loadLocalH3Workflow,
@@ -194,6 +196,8 @@ async function executeLocalH3Request(request, options, config) {
   const startedAt = Date.now();
   const baseUrl = normalizeComfyBaseUrl(config.endpoint);
   const model = String(request.model || config.videoModel || config.model || "").trim();
+  const preset = localH3ModelPreset(model);
+  if (!preset) throw new Error(`本地 H3 不认识型号「${model}」，只能是 src/shot-video-providers.js 的 LOCAL_H3_MODEL_PRESETS 里登记的档位。`);
   const parameters = request.parameters || {};
   const durationSeconds = Number(Object.hasOwn(parameters, "durationSeconds") ? parameters.durationSeconds : config.duration);
   if (!Number.isInteger(durationSeconds) || durationSeconds < 4 || durationSeconds > 15) {
@@ -209,6 +213,8 @@ async function executeLocalH3Request(request, options, config) {
   const missing = artifacts.filter((item) => item.missing || !item.path);
   if (missing.length) throw new Error(`本地 H3 有 ${missing.length} 项参考素材读不到文件，不能提交。`);
 
+  // 先确认显卡机连得上、这一档的模型文件都在，再花 Context-IR 的钱。
+  await checkLocalH3ModelFiles({ baseUrl, preset });
   const contextIr = await resolveLocalH3ContextIr({ request, artifacts, durationSeconds, aspectRatio, config, lifetimeFile: options.lifetimeFile });
 
   await assertWorkspaceMediaLifetime(options.lifetimeFile);
@@ -227,7 +233,7 @@ async function executeLocalH3Request(request, options, config) {
   }
   const seed = randomInt(0, 2 ** 47);
   const workflow = buildLocalH3Workflow(template, {
-    model,
+    preset,
     prompt: contextIr.expandedPrompt,
     width: frame.width,
     height: frame.height,
@@ -280,6 +286,8 @@ async function executeLocalH3Request(request, options, config) {
       promptId,
       seed,
       workflowSha256,
+      steps: preset.steps,
+      lora: preset.lora ? `${preset.lora}.safetensors` : "",
       width: frame.width,
       height: frame.height,
       durationSeconds,
