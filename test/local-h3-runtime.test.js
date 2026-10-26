@@ -8,6 +8,7 @@ import test from "node:test";
 
 import { executeGenericHttpWorker } from "../workers/generic-http-worker.mjs";
 import { buildLocalH3Workflow, findLocalH3VideoOutput, loadLocalH3Workflow } from "../workers/local-h3-comfyui.mjs";
+import { LOCAL_H3_MODEL_PRESETS, LOCAL_H3_VIDEO_MODELS } from "../public/local-h3-models.js";
 import { describeProviderError } from "../src/provider-error-codes.js";
 import { generateShotVideo, ShotVideoProviderError } from "../src/shot-video-generator.js";
 import {
@@ -24,6 +25,9 @@ import { shotPromptTarget } from "../public/storyboard-plan.js";
 // 这里用两个本地假服务（假 Context-IR、假 ComfyUI）把 worker 从头走到尾，并锁住几条失败路径都明确报错。
 
 const MODEL = "minimax_h3_ref2va_pruned_int8_convrot";
+const TURBO = "minimax_h3_ref2va_pruned_int8_convrot_turbo8";
+const UNET_FILE = "minimax_h3_ref2va_pruned_int8_convrot.safetensors";
+const LORA_FILE = "minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors";
 const EXPANDED_PROMPT = "subject_definitions:\n<Subject 1> is the girl in <Picture 1>.\n\nsummary:\nA rainy courtyard.";
 const sha256 = (value) => crypto.createHash("sha256").update(value).digest("hex");
 const closeServer = (server) => new Promise((resolve) => server.close(() => resolve()));
@@ -71,10 +75,18 @@ async function fakeContextIr(t, { outcome = "success" } = {}) {
 }
 
 // 假 ComfyUI：上传、提交、查历史、下载。outcome 控制提交被拒或执行失败。
-async function fakeComfyUi(t, { outcome = "success", outputs } = {}) {
-  const calls = { uploads: [], workflows: [], historyPolls: 0, views: [] };
+async function fakeComfyUi(t, { outcome = "success", outputs, unets = [UNET_FILE], loras = [LORA_FILE] } = {}) {
+  const calls = { uploads: [], workflows: [], historyPolls: 0, views: [], objectInfo: [] };
   const base = await listen(t, async (request, response) => {
     const url = new URL(request.url, "http://fake");
+    if (request.method === "GET" && url.pathname === "/object_info/UNETLoader") {
+      calls.objectInfo.push("UNETLoader");
+      return sendJson(response, { UNETLoader: { input: { required: { unet_name: [unets], weight_dtype: [["default"]] } } } });
+    }
+    if (request.method === "GET" && url.pathname === "/object_info/LoraLoaderModelOnly") {
+      calls.objectInfo.push("LoraLoaderModelOnly");
+      return sendJson(response, { LoraLoaderModelOnly: { input: { required: { model: ["MODEL"], lora_name: ["COMBO", { options: loras }] } } } });
+    }
     if (request.method === "POST" && url.pathname === "/upload/image") {
       const body = await readBody(request);
       const form = await new Response(body, { headers: { "content-type": request.headers["content-type"] } }).formData();
@@ -162,6 +174,12 @@ test("供应商清单里有本地 H3：只有显式选择才用它，模型与�
   assert.equal(isShotVideoModelAllowed("LocalH3", MODEL), true);
   assert.equal(isShotVideoModelAllowed("LocalH3", "MiniMax-H3"), false);
   assert.equal(isShotVideoModelAllowed("MiniMax", MODEL), false);
+  // 两档（2026-10-26）：第一项是默认档 20 步；表外的型号不收。
+  assert.deepEqual(LOCAL_H3_VIDEO_MODELS, [MODEL, TURBO]);
+  assert.equal(isShotVideoModelAllowed("LocalH3", TURBO), true);
+  assert.equal(isShotVideoModelAllowed("LocalH3", "minimax_h3_ref2va_pruned_int8_convrot_turbo4"), false);
+  assert.deepEqual(shotVideoResolutionOptions("LocalH3", TURBO), ["768P"]);
+  assert.deepEqual(shotVideoDefaultSetting({ SHOT_VIDEO_PROVIDER: "LocalH3", LOCAL_H3_VIDEO_MODEL: TURBO }), { provider: "LocalH3", model: TURBO });
   // 配了本地 H3 的地址也不会悄悄变成默认供应商：它要靠 SSH 隧道。
   assert.equal(shotVideoDefaultSetting({ LOCAL_H3_COMFYUI_URL: "http://127.0.0.1:8188" }).provider, "Seedance");
   assert.deepEqual(shotVideoDefaultSetting({ SHOT_VIDEO_PROVIDER: "LocalH3" }), { provider: "LocalH3", model: MODEL });
@@ -180,11 +198,15 @@ test("供应商清单里有本地 H3：只有显式选择才用它，模型与�
   const catalog = shotVideoProviderCatalog({ LOCAL_H3_COMFYUI_URL: "http://127.0.0.1:8188", MINIMAX_API_KEY: "k" });
   assert.equal(catalog.LocalH3.configured, true, "地址与 MiniMax Key 都有才算配置齐全");
   assert.deepEqual(catalog.LocalH3.resolutionDefaults[MODEL], { value: "768P", source: "code_default", error: "" });
+  assert.deepEqual(catalog.LocalH3.modelIds, [MODEL, TURBO]);
+  assert.equal(catalog.LocalH3.defaultModel, MODEL);
+  assert.deepEqual(catalog.LocalH3.resolutionDefaults[TURBO], { value: "768P", source: "code_default", error: "" });
   assert.equal(shotVideoProviderCatalog({ LOCAL_H3_COMFYUI_URL: "http://127.0.0.1:8188" }).LocalH3.configured, false);
 });
 
 test("本地 H3 与云端 H3 共用单镜提示词：写提示词的目标统一记成云端 H3", () => {
   assert.deepEqual(shotPromptTarget({ provider: "LocalH3", model: MODEL }), { provider: "MiniMax", model: "MiniMax-H3" });
+  assert.deepEqual(shotPromptTarget({ provider: "LocalH3", model: TURBO }), { provider: "MiniMax", model: "MiniMax-H3" }, "两档之间切换不重写提示词");
   assert.deepEqual(shotPromptTarget({ provider: "MiniMax", model: "MiniMax-H3" }), { provider: "MiniMax", model: "MiniMax-H3" });
   assert.deepEqual(shotPromptTarget({ provider: "Seedance", model: "doubao-seedance-2-0-260128" }), { provider: "Seedance", model: "doubao-seedance-2-0-260128" });
 });
@@ -198,7 +220,7 @@ test("工作流从仓库里那一份模板拼出：参考图与音频按顺序�
     assert.equal(types.includes(removed), false, removed);
   }
   const workflow = buildLocalH3Workflow(template, {
-    model: MODEL, prompt: EXPANDED_PROMPT, width: 768, height: 1344, durationSeconds: 7, seed: 123,
+    preset: LOCAL_H3_MODEL_PRESETS[MODEL], prompt: EXPANDED_PROMPT, width: 768, height: 1344, durationSeconds: 7, seed: 123,
     images: ["sub/ref-01.png", "sub/ref-02.jpg"], audios: ["sub/ref-03.mp3"], filenamePrefix: "mimo-local-h3/A04-x/shot"
   });
   const find = (type) => Object.entries(workflow).filter(([, node]) => node.class_type === type);
@@ -219,15 +241,52 @@ test("工作流从仓库里那一份模板拼出：参考图与音频按顺序�
   // 模板对不上就报错，不猜。
   const broken = structuredClone(template);
   delete broken["127"];
-  assert.throws(() => buildLocalH3Workflow(broken, { model: MODEL, prompt: "p", width: 1344, height: 768, durationSeconds: 5, seed: 1, images: ["a.png"] }), /UNETLoader 节点应当恰好 1 个/u);
-  assert.throws(() => buildLocalH3Workflow(template, { model: MODEL, prompt: "p", width: 1344, height: 768, durationSeconds: 3, seed: 1, images: ["a.png"] }), /4–15 秒整数/u);
-  assert.throws(() => buildLocalH3Workflow(template, { model: MODEL, prompt: "p", width: 1344, height: 768, durationSeconds: 5, seed: 1, images: [] }), /至少需要一张参考图/u);
+  assert.throws(() => buildLocalH3Workflow(broken, { preset: LOCAL_H3_MODEL_PRESETS[MODEL], prompt: "p", width: 1344, height: 768, durationSeconds: 5, seed: 1, images: ["a.png"] }), /UNETLoader 节点应当恰好 1 个/u);
+  assert.throws(() => buildLocalH3Workflow(template, { preset: LOCAL_H3_MODEL_PRESETS[MODEL], prompt: "p", width: 1344, height: 768, durationSeconds: 3, seed: 1, images: ["a.png"] }), /4–15 秒整数/u);
+  assert.throws(() => buildLocalH3Workflow(template, { preset: LOCAL_H3_MODEL_PRESETS[MODEL], prompt: "p", width: 1344, height: 768, durationSeconds: 5, seed: 1, images: [] }), /至少需要一张参考图/u);
 });
 
 test("在 SaveVideo 节点的输出里找唯一的 mp4，不假定字段名", () => {
   assert.deepEqual(findLocalH3VideoOutput({ outputs: { 92: { videos: [{ filename: "a.mp4", subfolder: "s", type: "output" }] } } }, "92"), { filename: "a.mp4", subfolder: "s", type: "output" });
   assert.throws(() => findLocalH3VideoOutput({ outputs: { 92: { images: [{ filename: "a.png" }] } } }, "92"), /没有 mp4/u);
   assert.throws(() => findLocalH3VideoOutput({ outputs: { 92: { images: [{ filename: "a.mp4" }, { filename: "b.mp4" }] } } }, "92"), /有 2 个 mp4/u);
+});
+
+test("档位：20 步档拼出的工作流与加档位之前逐字节相同；8 步档照官方接法加 LoRA，只改 BasicGuider 与步数", async () => {
+  const { workflow: template } = await loadLocalH3Workflow();
+  const args = {
+    prompt: "扩写稿", width: 768, height: 1344, durationSeconds: 7, seed: 123,
+    images: ["sub/ref-01.png", "sub/ref-02.jpg"], audios: ["sub/ref-03.mp3"], filenamePrefix: "mimo-local-h3/A04-x/shot"
+  };
+  const standard = buildLocalH3Workflow(template, { ...args, preset: LOCAL_H3_MODEL_PRESETS[MODEL] });
+  // 加档位之前（feat/local-h3 a2a6e16）用同样输入拼出的 JSON 的 SHA-256。
+  assert.equal(sha256(JSON.stringify(standard)), "6f3098971ecf462de505c6572d0c1c0e3a73c74bf27489276933e23d4495030b");
+
+  const turbo = buildLocalH3Workflow(template, { ...args, preset: LOCAL_H3_MODEL_PRESETS[TURBO] });
+  const find = (workflow, type) => Object.entries(workflow).filter(([, node]) => node.class_type === type);
+  const [[unetId, unet]] = find(turbo, "UNETLoader");
+  const loras = find(turbo, "LoraLoaderModelOnly");
+  assert.equal(loras.length, 1);
+  const [[loraId, lora]] = loras;
+  assert.equal(unet.inputs.unet_name, UNET_FILE, "主模型还是同一份");
+  assert.deepEqual(lora.inputs, { lora_name: LORA_FILE, strength_model: 1, model: [unetId, 0] });
+  assert.deepEqual(find(turbo, "BasicGuider")[0][1].inputs.model, [loraId, 0]);
+  assert.deepEqual(find(turbo, "BasicScheduler")[0][1].inputs.model, [unetId, 0], "调度器仍按主模型算噪声表");
+  assert.equal(find(turbo, "BasicScheduler")[0][1].inputs.steps, 8);
+  const [[, reference]] = find(turbo, "MiniMaxH3ReferenceToVideo");
+  assert.equal(turbo[reference.inputs["ref_images.ref_image_0"][0]].inputs.image, "sub/ref-01.png");
+  assert.equal(turbo[reference.inputs["ref_audios.ref_audio_0"][0]].inputs.audio, "sub/ref-03.mp3");
+  assert.equal(find(template, "BasicScheduler")[0][1].inputs.steps, 20, "不改模板对象本身");
+
+  // 接法对不上、档位不对就报错，不猜。
+  const rewired = structuredClone(template);
+  find(rewired, "BasicGuider")[0][1].inputs.model = ["999", 0];
+  assert.throws(() => buildLocalH3Workflow(rewired, { ...args, preset: LOCAL_H3_MODEL_PRESETS[TURBO] }), /BasicGuider 的 model 没有直接接 UNETLoader/u);
+  const doubled = structuredClone(template);
+  doubled["900"] = structuredClone(find(template, "BasicScheduler")[0][1]);
+  assert.throws(() => buildLocalH3Workflow(doubled, { ...args, preset: LOCAL_H3_MODEL_PRESETS[MODEL] }), /BasicScheduler 节点应当恰好 1 个/u);
+  assert.throws(() => buildLocalH3Workflow(template, { ...args, preset: undefined }), /出片档位无效/u);
+  assert.throws(() => buildLocalH3Workflow(template, { ...args, preset: { unet: MODEL, lora: "", steps: 0 } }), /出片档位无效/u);
 });
 
 test("worker 走完本地 H3：先 Context-IR，再上传、提交、等结果、下载，回执里有扩写稿与工作流摘要", async (t) => {
@@ -279,7 +338,44 @@ test("worker 走完本地 H3：先 Context-IR，再上传、提交、等结果�
   assert.deepEqual([receipt.comfyui.referenceImages, receipt.comfyui.referenceAudios], [2, 1]);
   assert.match(receipt.comfyui.workflowSha256, /^[0-9a-f]{64}$/u);
   assert.ok(Number.isSafeInteger(receipt.comfyui.seed));
+  assert.deepEqual([receipt.comfyui.steps, receipt.comfyui.lora], [20, ""]);
+  assert.deepEqual(comfy.calls.objectInfo, ["UNETLoader"], "20 步档只查主模型文件");
   assert.equal(JSON.stringify(receipt.requestPreview).includes("minimax-test-key"), false, "回执里不留 Key");
+});
+
+test("worker 跑 8 步档：先查显卡机上有主模型与 LoRA，工作流带 LoRA、8 步，回执记下步数与 LoRA", async (t) => {
+  const files = await workspace(t, "turbo");
+  const contextIr = await fakeContextIr(t);
+  const comfy = await fakeComfyUi(t);
+  const config = await writeConfig(files.root, { comfyBase: comfy.base, contextIrBase: contextIr.base });
+  const receipt = await executeGenericHttpWorker({ config, request: localH3Request(files, { model: TURBO }), output: path.join(files.root, "turbo.mp4"), root: files.root });
+  assert.deepEqual(comfy.calls.objectInfo, ["UNETLoader", "LoraLoaderModelOnly"]);
+  const [workflow] = comfy.calls.workflows;
+  const nodes = Object.values(workflow);
+  assert.equal(nodes.find((node) => node.class_type === "UNETLoader").inputs.unet_name, UNET_FILE);
+  assert.equal(nodes.find((node) => node.class_type === "LoraLoaderModelOnly").inputs.lora_name, LORA_FILE);
+  assert.equal(nodes.find((node) => node.class_type === "BasicScheduler").inputs.steps, 8);
+  assert.equal(receipt.model, TURBO);
+  assert.deepEqual([receipt.comfyui.steps, receipt.comfyui.lora], [8, LORA_FILE]);
+  assert.equal(contextIr.calls.posted.length, 1);
+});
+
+test("显卡机上缺 LoRA 或主模型、型号不在表里：在调 Context-IR 之前就失败，写明缺哪个文件", async (t) => {
+  const files = await workspace(t, "missing");
+  const contextIr = await fakeContextIr(t);
+  const run = async (comfyBase, model, label) => {
+    const config = await writeConfig(files.root, { comfyBase, contextIrBase: contextIr.base });
+    return executeGenericHttpWorker({ config, request: localH3Request(files, { model }), output: path.join(files.root, `${label}.mp4`), root: files.root });
+  };
+  const noLora = await fakeComfyUi(t, { loras: [] });
+  await assert.rejects(() => run(noLora.base, TURBO, "no-lora"),
+    /显卡机上没有加速 LoRA 文件 minimax_h3_ref2v_turbo_4step_v0\.1_comfyui_bf16\.safetensors，请先放进 ComfyUI 的 models\/loras\/；这一镜没有调 Context-IR/u);
+  const noUnet = await fakeComfyUi(t, { unets: ["other.safetensors"] });
+  await assert.rejects(() => run(noUnet.base, MODEL, "no-unet"),
+    /显卡机上没有主模型文件 minimax_h3_ref2va_pruned_int8_convrot\.safetensors，请先放进 ComfyUI 的 models\/diffusion_models\//u);
+  await assert.rejects(() => run(noUnet.base, "minimax_h3_unknown", "unknown"), /本地 H3 不认识型号「minimax_h3_unknown」/u);
+  assert.equal(contextIr.calls.posted.length, 0, "没花 Context-IR 的钱");
+  assert.equal(noLora.calls.uploads.length + noUnet.calls.uploads.length + noLora.calls.workflows.length + noUnet.calls.workflows.length, 0);
 });
 
 test("后面几条候选复用同一份扩写稿：摘要对上就不再调 Context-IR，对不上就拒绝", async (t) => {
@@ -329,7 +425,9 @@ test("ComfyUI 拒收工作流、执行出错、找不到 mp4、连不上：各�
   await assert.rejects(() => run(crashed.base, "crashed"), /本地 H3 出片失败：MiniMaxH3ReferenceToVideo CUDA out of memory/u);
   const noVideo = await fakeComfyUi(t, { outputs: { 92: { images: [{ filename: "a.png", subfolder: "", type: "output" }] } } });
   await assert.rejects(() => run(noVideo.base, "no-video"), /SaveVideo 节点的输出里没有 mp4/u);
-  await assert.rejects(() => run("http://127.0.0.1:1", "offline"), /连不上本地 H3（127\.0\.0\.1:1）.*SSH 隧道/u);
+  const postedBeforeOffline = contextIr.calls.posted.length;
+  await assert.rejects(() => run("http://127.0.0.1:1", "offline"), /连不上本地 H3（127\.0\.0\.1:1）：查询主模型文件失败.*SSH 隧道/u);
+  assert.equal(contextIr.calls.posted.length, postedBeforeOffline, "隧道断了就不调 Context-IR、不花钱");
   await fs.access(path.join(files.root, "rejected.mp4")).then(() => assert.fail("失败时不留文件"), () => {});
 });
 
@@ -368,7 +466,7 @@ test("本地 H3 的 worker 以子进程运行时不死在模块初始化上", as
     stderr = String(error.stderr || error.message || "");
   }
   assert.doesNotMatch(stderr, /before initialization/u);
-  assert.match(stderr, /Context-IR（MiniMax）提交失败/u, "走到了 Context-IR 的网络层才失败");
+  assert.match(stderr, /连不上本地 H3（127\.0\.0\.1:1）：查询主模型文件失败/u, "走到了第一次联网（出片前检查）才失败");
 });
 
 test("生成器：多条候选共用一份扩写稿；Context-IR 的报错记到 MiniMax 名下才查得到码表", async (t) => {
@@ -446,4 +544,18 @@ test("页面：本地 H3 只列 768P、提示会先调 Context-IR；结果区能
   assert.equal((html.match(/class="shot-video-context-ir"/gu) || []).length, 1, "多条候选共用一份扩写稿，只显示一次");
   assert.match(html, /MiniMax Context-IR 扩写，用量 42,902 tokens/u);
   assert.match(html, /&lt;Subject 1&gt; is the girl\./u, "扩写稿原文经过转义");
+
+  // 加速档：提示多一句，候选标签写明「加速 8 步」。
+  app.state.providers = { LocalH3: { resolutionDefaults: { [TURBO]: { value: "768P", source: "code_default", error: "" } } } };
+  app.state.modelOverrides = { shotVideo: { provider: "LocalH3", model: TURBO } };
+  app.renderShotVideoResolutionControl();
+  assert.match(app.elements.shotVideoResolutionHint.textContent, /现在选的是加速档（LoRA 8 步）：约快 2\.5 倍，只实测过一镜/u);
+  app.setShotVideoStateItem("A02", { status: "ready", selectedIndex: 0, result: { provider: "LocalH3", model: TURBO, videos: [
+    { outputUrl: "/generated-videos/c.mp4", provider: "LocalH3", model: TURBO, measuredDurationSeconds: 5.166667, receipt: {} }
+  ] } }, "V2");
+  assert.match(app.renderShotVideoResult("A02"), /shot-video-tile-meta">本地 H3 INT8 · 加速 8 步 · 5\.2 秒</u);
+  // 两档 ID 只差结尾，下拉窄了会截成一样：档位写在前面；别家型号原样显示。
+  assert.equal(app.modelPickerText(MODEL), `20 步 · ${MODEL}`);
+  assert.equal(app.modelPickerText(TURBO), `加速 LoRA 8 步 · ${TURBO}`);
+  assert.equal(app.modelPickerText("doubao-seedance-2-0-260128"), "doubao-seedance-2-0-260128");
 });

@@ -82,6 +82,7 @@ import {
   isShotVideoResolutionOption,
   shotVideoResolutionOptions
 } from "./shot-video-resolutions.js";
+import { LOCAL_H3_VIDEO_MODELS, localH3ModelPreset } from "./local-h3-models.js";
 import { shotRelatedCharacterReferences } from "./shot-reference-images.js";
 import { fullStoryShapeWarnings } from "./full-story-shape-metrics.js";
 import {
@@ -416,9 +417,9 @@ const MODEL_OPTION_CATALOG = {
   MiniMax: {
     shotVideo: ["MiniMax-H3"]
   },
-  // 本地 H3（2026-10-25）：模型 ID 是 ComfyUI 里主模型权重的文件名，与 src/shot-video-providers.js 的清单一致。
+  // 本地 H3（2026-10-25）：每个型号是一档出片方式（20 步、加速 LoRA 8 步），清单取自 public/local-h3-models.js。
   LocalH3: {
-    shotVideo: ["minimax_h3_ref2va_pruned_int8_convrot"]
+    shotVideo: [...LOCAL_H3_VIDEO_MODELS]
   }
 };
 
@@ -6423,7 +6424,10 @@ function renderShotVideoResolutionControl(resolution = shotVideoResolutionState(
     hint.textContent = `服务端配置的默认分辨率不能用于这个模型：${defaultInfo.error}。请先选一个分辨率。`;
     hint.className = "shot-video-resolution-hint warn";
   } else if (resolution.setting.provider === "LocalH3") {
-    hint.textContent = "本地 H3 只有 768P。出片前会先调一次 MiniMax Context-IR 整理提示词（约 5 毛、约 2 分钟），提示词和参考图会发给 MiniMax；之后在你自己的显卡上出片，要先开着 SSH 隧道。";
+    const turbo = localH3ModelPreset(resolution.setting.model)?.lora
+      ? `现在选的是加速档（LoRA ${localH3ModelPreset(resolution.setting.model).steps} 步）：约快 2.5 倍，只实测过一镜，画面可能和 20 步有出入。`
+      : "";
+    hint.textContent = `本地 H3 只有 768P。出片前会先调一次 MiniMax Context-IR 整理提示词（约 5 毛、约 2 分钟），提示词和参考图会发给 MiniMax；之后在你自己的显卡上出片，要先开着 SSH 隧道。${turbo}`;
     hint.className = "shot-video-resolution-hint";
   } else {
     hint.textContent = "分辨率越高，供应商收费越高、生成越慢。";
@@ -6460,7 +6464,11 @@ function shotVideoResultLabel(video = {}, result = {}) {
   // 型号 ID 太长又与供应商名重复（「Seedance 2.0 doubao-seedance-2-0-260128」）：已登记的三档 Seedance 与 H3 写成短名。
   if (provider === "Seedance" && /seedance-2-0/u.test(model)) return `Seedance 2.0 ${/fast/u.test(model) ? "fast" : /mini/u.test(model) ? "mini" : "标准版"}`;
   if (provider === "MiniMax" && model === "MiniMax-H3") return "MiniMax H3";
-  if (provider === "LocalH3") return /int8/u.test(model) ? "本地 H3 INT8" : "本地 H3";
+  if (provider === "LocalH3") {
+    const preset = localH3ModelPreset(model);
+    const base = /int8/u.test(preset?.unet || model) ? "本地 H3 INT8" : "本地 H3";
+    return preset?.lora ? `${base} · 加速 ${preset.steps} 步` : base;
+  }
   return model ? `${shotVideoProviderLabel(provider)} ${model}` : shotVideoProviderLabel(provider);
 }
 
@@ -6510,7 +6518,7 @@ function renderModelSettings() {
           ${renderModelOptions(stage, selectedProvider, selectedModel, defaultSetting)}
         </select>
         <button class="model-picker-trigger" type="button" data-model-picker-trigger aria-haspopup="menu" aria-expanded="false" aria-label="${escape(stage.label)}模型">
-          <span class="model-picker-value" data-model-picker-label>${escape(selectedModel)}</span><span class="model-picker-caret" aria-hidden="true"></span>
+          <span class="model-picker-value" data-model-picker-label>${escape(modelPickerText(selectedModel))}</span><span class="model-picker-caret" aria-hidden="true"></span>
         </button>
       </div>
     </div>`;
@@ -6579,13 +6587,19 @@ function modelSeriesGroups(provider, stageKey, models = []) {
 function modelSeriesNeedsCascade(groups = []) {
   return groups.length > 1 && groups.some((group) => group.models.length > 1);
 }
+// 型号下拉显示原始型号 ID；本地 H3 的两档 ID 只差结尾，下拉太窄会截成一样，所以把档位写在前面（2026-10-26）。
+function modelPickerText(model) {
+  const preset = localH3ModelPreset(model);
+  if (!preset) return model;
+  return `${preset.lora ? `加速 LoRA ${preset.steps} 步` : `${preset.steps} 步`} · ${model}`;
+}
 function renderModelPickerItems(models, current) {
-  return models.map((model) => `<button class="model-picker-item" type="button" role="menuitemradio" aria-checked="${model === current}" data-model-value="${escape(model)}"><span class="model-picker-check" aria-hidden="true">${model === current ? "✓" : ""}</span><span>${escape(model)}</span><span></span></button>`).join("");
+  return models.map((model) => `<button class="model-picker-item" type="button" role="menuitemradio" aria-checked="${model === current}" data-model-value="${escape(model)}" title="${escape(model)}"><span class="model-picker-check" aria-hidden="true">${model === current ? "✓" : ""}</span><span>${escape(modelPickerText(model))}</span><span></span></button>`).join("");
 }
 function syncModelPickerLabel(row) {
   const select = row?.querySelector("[data-model-name]");
   const label = row?.querySelector("[data-model-picker-label]");
-  if (select && label) label.textContent = select.value;
+  if (select && label) label.textContent = modelPickerText(select.value);
 }
 function handleModelPickerTriggerClick(event) {
   const trigger = event.target.closest("[data-model-picker-trigger]");

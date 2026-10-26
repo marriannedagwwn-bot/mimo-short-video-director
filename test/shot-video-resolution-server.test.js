@@ -53,6 +53,14 @@ test("镜头视频：分辨率不合法时在建任务之前就 400；合法值�
     assert.equal(localVideoRef.status, 400);
     assert.equal(localVideoRef.json.code, "SHOT_VIDEO_LOCAL_H3_VIDEO_REFERENCE_UNSUPPORTED");
     assert.match(localVideoRef.json.error, /本地 H3 第一版不支持参考视频/u);
+    // 加速档（2026-10-26）是登记过的型号：过了型号检查，照样只收 768P；表外的型号建任务之前就拒绝。
+    const turbo2K = await post(runtime, shotInput({ modelOverrides: { shotVideo: { provider: "LocalH3", model: "minimax_h3_ref2va_pruned_int8_convrot_turbo8" } }, resolution: "2K" }));
+    assert.equal(turbo2K.status, 400);
+    assert.equal(turbo2K.json.code, "SHOT_VIDEO_RESOLUTION_INVALID");
+    const unknownLocal = await post(runtime, shotInput({ modelOverrides: { shotVideo: { provider: "LocalH3", model: "minimax_h3_ref2va_pruned_int8_convrot_turbo4" } } }));
+    assert.equal(unknownLocal.status, 400);
+    assert.equal(unknownLocal.json.code, "SHOT_VIDEO_CONFIG_INVALID");
+    assert.match(unknownLocal.json.error, /LocalH3 不支持镜头视频模型“minimax_h3_ref2va_pruned_int8_convrot_turbo4”/u);
     // 批量任务已删除：建任务时就是未知任务类型。
     const batch = await post(runtime, { ...run, kind: "shotVideoBatch", input: { variantId: variant.id, modelOverrides: { shotVideo: SEEDANCE }, resolution: "4k" } });
     assert.equal(batch.status, 400);
@@ -84,6 +92,7 @@ test("镜头视频：分辨率不合法时在建任务之前就 400；合法值�
     const providers = health.providers || health.result?.providers;
     assert.deepEqual(providers.Seedance.resolutionDefaults["doubao-seedance-2-0-260128"], { value: "720p", source: "code_default", error: "" });
     assert.deepEqual(providers.LocalH3.resolutionDefaults["minimax_h3_ref2va_pruned_int8_convrot"], { value: "768P", source: "code_default", error: "" });
+    assert.deepEqual(providers.LocalH3.modelIds, ["minimax_h3_ref2va_pruned_int8_convrot", "minimax_h3_ref2va_pruned_int8_convrot_turbo8"]);
     assert.equal(providers.LocalH3.configured, false, "测试服务器清空了 MiniMax Key 与本地 H3 地址");
     assert.equal(providers.Kling, undefined, "可灵已删除");
     assert.equal(providers.VideoHTTP, undefined, "自定义 VideoHTTP 已删除");
