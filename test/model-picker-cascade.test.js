@@ -92,6 +92,50 @@ test("every stage renders a picker trigger showing the selected model next to th
   const row = app.elements.modelStageList.innerHTML.match(/<div class="model-stage-row" data-model-stage="fullStory">([\s\S]*?)<\/button>/)[1];
   assert.match(row, /<select data-model-name="fullStory">/);
   assert.match(row, /<option value="mimo-v2\.6-pro" selected>/);
-  assert.match(row, /data-model-picker-trigger aria-haspopup="menu" aria-expanded="false"/);
+  assert.match(row, /data-model-picker-trigger aria-haspopup="dialog" aria-expanded="false"/);
   assert.match(row, /<span class="model-picker-value" data-model-picker-label>mimo-v2\.6-pro<\/span>/);
+});
+
+test("search keeps provider identity and limits bulk targets to the stages that offer each model", async () => {
+  const app = await loadAppUi();
+  app.state.providers = { Qwen: { modelIds: ["shared-id"] }, MiMo: { modelIds: ["shared-id"] } };
+  app.state.modelStages = {
+    fullStory: { provider: "MiMo", model: "mimo-v2.6-flash" },
+    imageGeneration: { provider: "Jimeng", model: "doubao-seedream-5-0-260128" }
+  };
+  const routes = app.modelRoutesForStages(app.MODEL_STAGE_DEFS);
+  const find = (provider, model) => routes.find((route) => route.provider === provider && route.model === model);
+  const stage = (key) => app.MODEL_STAGE_DEFS.find((entry) => entry.key === key);
+  assert.deepEqual([...find("LocalH3", "minimax_h3_ref2va_pruned_int8_convrot_turbo8").stages], ["shotVideo"]);
+  assert.deepEqual([...find("Jimeng", "doubao-seedream-5-0-260128").stages], ["imageGeneration"]);
+  assert.ok(find("Claude", "claude-opus-5-5").stages.has("referenceRewrite"));
+  assert.ok(!find("DeepSeek", "deepseek-v4-pro").stages.has("referenceRewrite"));
+  assert.ok(!find("Qwen", "qwen3.7-max").stages.has("analysis"));
+  assert.ok(find("MiMo", "shared-id").stages.has("analysis"));
+  assert.ok(!find("Qwen", "shared-id").stages.has("analysis"));
+  const flash = find("MiMo", "mimo-v2.6-flash");
+  assert.ok(app.matchesModelSearch(flash, " fLaSH  mimo "));
+  assert.ok(!app.matchesModelSearch(flash, "qwen flash"));
+  assert.equal(app.bulkStageDisposition(stage("analysis"), flash), "");
+  assert.equal(app.bulkStageDisposition(stage("fullStory"), flash), "已使用");
+  assert.equal(app.bulkStageDisposition(stage("shotVideo"), flash), "不支持此模型");
+});
+
+test("partial apply preserves other stage overrides and removes a selected override when switching back to its default", async () => {
+  const writes = new Map();
+  const app = await loadAppUi({ sessionStorage: { setItem: (key, value) => writes.set(key, JSON.parse(value)) } });
+  const pro = { provider: "MiMo", model: "mimo-v2.6-pro" };
+  const flash = { provider: "MiMo", model: "mimo-v2.6-flash" };
+  const story = { provider: "Claude", model: "claude-sonnet-5-5" };
+  app.state.modelStages = { fullStory: pro, brief: pro, analysis: pro };
+  app.state.modelOverrides = { fullStory: story, analysis: flash };
+  const selected = { brief: flash, analysis: pro };
+  app.elements.modelStageList.querySelector = (selector) => {
+    const row = selected[selector.match(/"([^"]+)"/)[1]];
+    assert.ok(row, "only checked rows may be read");
+    return { querySelector: (field) => ({ value: field === "[data-model-provider]" ? row.provider : row.model }) };
+  };
+  await app.saveModelRows(app.MODEL_STAGE_DEFS.filter((stage) => stage.key in selected), "已应用");
+  assert.deepEqual(writes.get("directorModelOverrides"), { fullStory: story, brief: flash });
+  assert.deepEqual(plain(app.withModelOverrides({}).modelOverrides), { fullStory: story, brief: flash });
 });

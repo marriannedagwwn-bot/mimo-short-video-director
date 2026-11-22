@@ -532,6 +532,18 @@ function bindEvents() {
   });
   elements.resetModelSettings.addEventListener("click", resetModelSettings);
   elements.saveModelSettings.addEventListener("click", saveModelSettings);
+  $("#bulkModelToggle").addEventListener("click", () => {
+    setBulkModelMode($("#bulkModelPanel").classList.contains("hidden"));
+    setModelSettingsStatus("");
+    if (!$("#bulkModelPanel").classList.contains("hidden")) openModelPicker($("#bulkModelTarget"));
+  });
+  $("#bulkModelTarget").addEventListener("click", handleModelPickerTriggerClick);
+  $("#bulkModelSource").addEventListener("change", selectBulkModelSource);
+  $("#bulkModelStages").addEventListener("change", () => {
+    $("#bulkModelSource").value = "";
+    updateBulkModelCount();
+  });
+  $("#bulkModelApply").addEventListener("click", applyBulkModel);
   elements.modelStageList.addEventListener("change", handleModelStageListChange);
   elements.modelStageList.addEventListener("click", handleModelPickerTriggerClick);
   elements.modelStageList.addEventListener("keydown", handleModelPickerTriggerKeydown);
@@ -542,10 +554,14 @@ function bindEvents() {
     closeModelPicker();
   }, true);
   window.addEventListener("resize", () => closeModelPicker());
-  // 弹窗本身会滚动，菜单是 fixed 定位，滚动后会和按钮错位，所以直接收起；菜单自己的滚动不算。
+  // 打开批量面板、聚焦搜索框都可能触发弹窗滚动。按钮仍可见时让菜单跟随它。
   window.addEventListener("scroll", (event) => {
     if (!modelPicker.root || modelPicker.root.contains(event.target) || modelPicker.submenu?.contains(event.target)) return;
-    closeModelPicker();
+    const anchor = modelPicker.trigger.getBoundingClientRect();
+    const modal = elements.modelSettingsModal.querySelector(".modal-card").getBoundingClientRect();
+    if (anchor.bottom <= modal.top || anchor.top >= modal.bottom) return closeModelPicker();
+    closeModelPickerSeries();
+    positionModelPickerMenu(modelPicker.root, anchor);
   }, true);
   elements.variants.addEventListener("click", (event) => {
     const button = event.target.closest("[data-story-variant]");
@@ -568,7 +584,6 @@ function bindEvents() {
   renderStoryDurationOptions();
   elements.exportStoryPackage.addEventListener("click", exportCurrentStoryPackage);
   elements.importStoryPackage.addEventListener("click", () => elements.storyPackageFile.click());
-  $("#importStoryPackageHome").addEventListener("click", () => elements.storyPackageFile.click());
   elements.exportStoryTestPackage.addEventListener("click", exportStoryTestPackage);
   elements.storyPackageFile.addEventListener("change", (event) => {
     const file = event.target.files[0];
@@ -6492,15 +6507,11 @@ function closeModelSettings() {
 }
 function renderModelSettings() {
   if (!elements.modelStageList) return;
-  closeModelPicker();
-  const providers = availableModelProviders();
+  setBulkModelMode(false);
   elements.modelStageList.innerHTML = MODEL_STAGE_DEFS.map((stage) => {
     const current = effectiveStageSetting(stage.key);
     const defaultSetting = state.modelStages[stage.key] || {};
-    const eligibleProviders = providers.filter((provider) => providerAllowedForStage(provider, stage.key));
-    const providerOptions = stage.providers
-      ? stage.providers
-      : (stage.providerLocked ? [current.provider || defaultSetting.provider].filter(Boolean) : eligibleProviders);
+    const providerOptions = stageProviderOptions(stage);
     const selectedProvider = providerOptions.includes(current.provider) ? current.provider : providerOptions[0] || current.provider;
     const selectedModel = modelAllowedForStage(current.model, selectedProvider, stage.key)
       ? current.model
@@ -6510,19 +6521,51 @@ function renderModelSettings() {
         <div class="model-stage-title"><strong>${escape(stage.label)}</strong><span class="model-capability-tag ${escape(stage.capabilityKind)}">${escape(stage.capability)}</span></div>
         <small>默认：${escape(modelDisplayLabel(defaultSetting.provider, defaultSetting.model))}<br>${escape(stage.hint)}</small>
       </div>
-      <select data-model-provider="${escape(stage.key)}"${stage.providerLocked ? " disabled" : ""}>
+      <select data-model-provider="${escape(stage.key)}" aria-label="${escape(stage.label)}供应商"${stage.providerLocked ? " disabled" : ""}>
         ${providerOptions.map((provider) => `<option value="${escape(provider)}"${provider === selectedProvider ? " selected" : ""}>${escape(provider === "LocalH3" ? "本地 H3" : provider)}</option>`).join("")}
       </select>
       <div class="model-picker">
         <select data-model-name="${escape(stage.key)}">
           ${renderModelOptions(stage, selectedProvider, selectedModel, defaultSetting)}
         </select>
-        <button class="model-picker-trigger" type="button" data-model-picker-trigger aria-haspopup="menu" aria-expanded="false" aria-label="${escape(stage.label)}模型">
+        <button class="model-picker-trigger" type="button" data-model-picker-trigger aria-haspopup="dialog" aria-expanded="false" aria-label="${escape(stage.label)}模型">
           <span class="model-picker-value" data-model-picker-label>${escape(modelPickerText(selectedModel))}</span><span class="model-picker-caret" aria-hidden="true"></span>
         </button>
       </div>
     </div>`;
   }).join("");
+}
+function stageProviderOptions(stage) {
+  if (stage.providers) return stage.providers;
+  if (stage.providerLocked) return [effectiveStageSetting(stage.key).provider].filter(Boolean);
+  return availableModelProviders().filter((provider) => providerAllowedForStage(provider, stage.key));
+}
+function modelRoutesForStages(stages) {
+  const routes = new Map();
+  for (const stage of stages) {
+    const current = effectiveStageSetting(stage.key);
+    const defaults = state.modelStages[stage.key];
+    for (const provider of stageProviderOptions(stage)) {
+      const models = modelOptionsForStage(stage, provider, provider === current.provider ? current.model : "", defaults);
+      for (const model of models) {
+        const key = JSON.stringify([provider, model]);
+        if (!routes.has(key)) routes.set(key, { provider, model, stages: new Set() });
+        routes.get(key).stages.add(stage.key);
+      }
+    }
+  }
+  return [...routes.values()];
+}
+function matchesModelSearch({ provider, model }, query) {
+  const text = [provider, modelPickerText(model), modelSeriesLabel(provider, model)].join(" ").toLowerCase();
+  return query.trim().toLowerCase().split(/\s+/u).every((part) => text.includes(part));
+}
+function setRowModel(row, provider, model) {
+  const key = row.dataset.modelStage;
+  row.querySelector("[data-model-provider]").value = provider;
+  const select = row.querySelector("[data-model-name]");
+  select.innerHTML = renderModelOptions(key, provider, model, state.modelStages[key]);
+  syncModelPickerLabel(row);
 }
 function handleModelStageListChange(event) {
   const providerSelect = event.target.closest("[data-model-provider]");
@@ -6602,44 +6645,64 @@ function syncModelPickerLabel(row) {
   if (select && label) label.textContent = modelPickerText(select.value);
 }
 function handleModelPickerTriggerClick(event) {
-  const trigger = event.target.closest("[data-model-picker-trigger]");
+  const trigger = event.target.closest("[data-model-picker-trigger], #bulkModelTarget");
   if (!trigger) return;
   if (modelPicker.trigger === trigger) {
     closeModelPicker();
     return;
   }
-  // event.detail 为 0 表示由回车/空格触发：键盘打开时把焦点送进菜单。
-  openModelPicker(trigger, { focus: event.detail === 0 });
+  openModelPicker(trigger);
 }
 function handleModelPickerTriggerKeydown(event) {
   const trigger = event.target.closest("[data-model-picker-trigger]");
   if (!trigger || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
   event.preventDefault();
-  if (modelPicker.trigger !== trigger) openModelPicker(trigger, { focus: true });
+  if (modelPicker.trigger !== trigger) openModelPicker(trigger);
   else focusModelPickerItem(modelPicker.root, 0);
 }
-function openModelPicker(trigger, { focus = false } = {}) {
+function openModelPicker(trigger) {
   closeModelPicker();
   const row = trigger.closest("[data-model-stage]");
   const select = row?.querySelector("[data-model-name]");
-  if (!row || !select) return;
-  const provider = row.querySelector("[data-model-provider]")?.value || "";
-  const models = [...select.options].map((option) => option.value);
-  if (!models.length) return;
-  const groups = modelSeriesGroups(provider, row.dataset.modelStage, models);
+  const stage = MODEL_STAGE_DEFS.find((item) => item.key === row?.dataset.modelStage);
+  const routes = modelRoutesForStages(stage ? [stage] : MODEL_STAGE_DEFS);
+  const provider = row?.querySelector("[data-model-provider]")?.value;
+  const groups = select ? modelSeriesGroups(provider, stage.key, [...select.options].map((option) => option.value)) : [];
   const cascade = modelSeriesNeedsCascade(groups);
   const root = createModelPickerMenu();
-  root.innerHTML = cascade
+  root.setAttribute("role", "dialog");
+  root.setAttribute("aria-label", stage ? stage.label + "模型" : "批量替换的目标模型");
+  root.innerHTML = '<input type="search" class="model-search-input" aria-label="搜索模型" placeholder="搜索供应商或型号…" autocomplete="off"><div role="menu" aria-label="模型选项" class="model-search-results"></div>';
+  const search = root.querySelector("input");
+  const results = root.querySelector("[role=menu]");
+  const browse = cascade
     ? groups.map((group, index) => `<button class="model-picker-item model-picker-series${group.models.includes(select.value) ? " current" : ""}" type="button" role="menuitem" aria-haspopup="menu" aria-expanded="false" data-model-series-index="${index}"><span class="model-picker-check" aria-hidden="true">${group.models.includes(select.value) ? "•" : ""}</span><span>${escape(group.label)}</span><span class="model-picker-chevron" aria-hidden="true">›</span></button>`).join("")
-    : renderModelPickerItems(groups.flatMap((group) => group.models), select.value);
+    : renderModelPickerItems(groups.flatMap((group) => group.models), select?.value);
+  function renderSearch() {
+    closeModelPickerSeries();
+    if (stage && !search.value.trim()) results.innerHTML = browse;
+    else results.innerHTML = routes.map((route, index) => {
+      if (!matchesModelSearch(route, search.value)) return "";
+      const label = route.provider + " · " + modelPickerText(route.model);
+      return `<button type="button" role="menuitem" class="model-search-option model-picker-item" data-route-index="${index}" title="${escape(label)}">${escape(label)}</button>`;
+    }).join("") || '<p class="model-search-empty" role="status">没有匹配的模型</p>';
+    results.scrollTop = 0;
+    positionModelPickerMenu(root, trigger.getBoundingClientRect());
+  }
+  search.addEventListener("input", renderSearch);
+  results.addEventListener("click", (event) => {
+    const option = event.target.closest("[data-route-index]");
+    if (!option) return;
+    const route = routes[Number(option.dataset.routeIndex)];
+    if (row) setRowModel(row, route.provider, route.model);
+    else selectBulkModelTarget(route);
+    closeModelPicker();
+    trigger.focus({ preventScroll: true });
+  });
   Object.assign(modelPicker, { root, trigger, select, groups: cascade ? groups : [], activeSeries: -1 });
   trigger.setAttribute("aria-expanded", "true");
-  positionModelPickerMenu(root, trigger.getBoundingClientRect());
-  if (focus) {
-    const items = modelPickerItems(root);
-    const current = items.findIndex((item) => item.classList.contains("current") || item.getAttribute("aria-checked") === "true");
-    focusModelPickerItem(root, Math.max(0, current));
-  }
+  renderSearch();
+  search.focus({ preventScroll: true });
 }
 function createModelPickerMenu(extraClass = "") {
   const menu = document.createElement("div");
@@ -6724,11 +6787,20 @@ function handleModelPickerMenuHover(event) {
   modelPicker.hoverTimer = setTimeout(() => openModelPickerSeries(index), modelPicker.submenu ? 140 : 0);
 }
 function handleModelPickerMenuKeydown(event) {
+  if (event.isComposing) return;
   const menu = event.currentTarget;
   const inSubmenu = menu === modelPicker.submenu;
   const items = modelPickerItems(menu);
   const index = items.indexOf(document.activeElement);
   const series = event.target.closest("[data-model-series-index]");
+  if (event.target.matches("input")) {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      items[0]?.click();
+      return;
+    }
+    if (!["ArrowDown", "ArrowUp", "Escape", "Tab"].includes(event.key)) return;
+  }
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
     event.preventDefault();
     const step = event.key === "ArrowDown" ? 1 : -1;
@@ -6758,6 +6830,7 @@ function handleModelPickerMenuKeydown(event) {
       trigger?.focus();
     }
   } else if (event.key === "Tab") {
+    modelPicker.trigger?.focus({ preventScroll: true });
     closeModelPicker();
   }
 }
@@ -6793,9 +6866,77 @@ function positionModelPickerSubmenu(menu, anchorRect, parentRect) {
   menu.style.left = `${Math.round(left)}px`;
   menu.style.top = `${Math.round(Math.max(margin, top))}px`;
 }
-async function saveModelSettings() {
-  const next = {};
-  for (const stage of MODEL_STAGE_DEFS) {
+let bulkModelTarget = null;
+function setBulkModelMode(open) {
+  closeModelPicker();
+  bulkModelTarget = null;
+  $("#bulkModelPanel").classList.toggle("hidden", !open);
+  elements.modelStageList.classList.toggle("hidden", open);
+  $("#modelSettingsActions").classList.toggle("hidden", open);
+  $("#bulkModelToggle").setAttribute("aria-expanded", String(open));
+  $("#bulkModelToggle").textContent = open ? "返回逐阶段设置" : "批量替换模型";
+  $("#bulkModelScope").classList.add("hidden");
+  $("#bulkModelTargetName").textContent = "搜索供应商或型号…";
+  $("#bulkModelStages").innerHTML = "";
+  updateBulkModelCount();
+}
+function bulkStageDisposition(stage, target) {
+  if (!target.stages.has(stage.key)) return "不支持此模型";
+  const current = effectiveStageSetting(stage.key);
+  return current.provider === target.provider && current.model === target.model ? "已使用" : "";
+}
+function selectBulkModelTarget(target) {
+  bulkModelTarget = target;
+  $("#bulkModelTargetName").textContent = target.provider + " · " + modelPickerText(target.model);
+  const sources = new Map();
+  $("#bulkModelStages").innerHTML = MODEL_STAGE_DEFS.map((stage) => {
+    const current = effectiveStageSetting(stage.key);
+    const reason = bulkStageDisposition(stage, target);
+    const source = JSON.stringify([current.provider, current.model]);
+    const label = [current.provider, modelPickerText(current.model)].filter(Boolean).join(" · ");
+    if (!reason) sources.set(source, label);
+    return `<label class="bulk-model-stage"><input type="checkbox" value="${escape(stage.key)}" data-source="${escape(source)}"${reason ? " disabled" : ""}><span><strong>${escape(stage.label)}</strong><small>${escape(label)}</small></span>${reason ? `<small>${reason}</small>` : ""}</label>`;
+  }).join("");
+  $("#bulkModelSource").innerHTML = '<option value="">逐项勾选</option><option value="all">全部可替换阶段</option>'
+    + [...sources].map(([key, label]) => `<option value="${escape(key)}">${escape(label)}</option>`).join("");
+  $("#bulkModelScope").classList.remove("hidden");
+  updateBulkModelCount();
+}
+function selectBulkModelSource() {
+  const source = $("#bulkModelSource").value;
+  for (const input of $("#bulkModelStages").querySelectorAll("input")) {
+    input.checked = !input.disabled && (source === "all" || input.dataset.source === source);
+  }
+  updateBulkModelCount();
+}
+function selectedBulkStages() {
+  const selected = new Set([...$("#bulkModelStages").querySelectorAll("input:checked:enabled")].map((input) => input.value));
+  return MODEL_STAGE_DEFS.filter((stage) => selected.has(stage.key) && bulkModelTarget && !bulkStageDisposition(stage, bulkModelTarget));
+}
+function updateBulkModelCount() {
+  const count = selectedBulkStages().length;
+  $("#bulkModelApply").textContent = `应用到 ${count} 个阶段`;
+  $("#bulkModelApply").disabled = count === 0;
+}
+async function applyBulkModel() {
+  const stages = selectedBulkStages();
+  if (!stages.length) return;
+  const { provider, model } = bulkModelTarget;
+  for (const stage of stages) {
+    const row = elements.modelStageList.querySelector(`[data-model-stage="${stage.key}"]`);
+    setRowModel(row, provider, model);
+  }
+  // 只提交勾选的行。其余行在逐阶段面板里的未保存修改也保留。
+  setBulkModelMode(false);
+  $("#bulkModelToggle").focus();
+  await saveModelRows(stages, `已将 ${stages.length} 个阶段切换为 ${provider} · ${modelPickerText(model)}。`);
+}
+function saveModelSettings() {
+  return saveModelRows(MODEL_STAGE_DEFS, "已应用。之后所有生成请求都会使用当前模型路由。");
+}
+async function saveModelRows(stages, message) {
+  const next = { ...state.modelOverrides };
+  for (const stage of stages) {
     const row = elements.modelStageList.querySelector(`[data-model-stage="${stage.key}"]`);
     if (!row) continue;
     const defaults = state.modelStages[stage.key] || {};
@@ -6803,16 +6944,15 @@ async function saveModelSettings() {
     const model = row.querySelector("[data-model-name]")?.value.trim() || defaults.model || "";
     if (provider && model && (provider !== defaults.provider || model !== defaults.model)) {
       next[stage.key] = { provider, model };
-    }
+    } else delete next[stage.key];
   }
   state.modelOverrides = next;
   sessionStorage.setItem("directorModelOverrides", JSON.stringify(next));
   applyEffectiveModelState();
-  renderModelSettings();
   updateModelStateLabel();
   updateModelActionLabels();
   elements.storyModelName.textContent = modelDisplayLabel(state.storyProvider, state.storyModel);
-  setModelSettingsStatus("已应用。之后所有生成请求都会使用当前模型路由。", "ready");
+  setModelSettingsStatus(message, "ready");
   await refreshOpenShotVideoPromptAfterModelChange();
 }
 async function resetModelSettings() {

@@ -31,13 +31,25 @@
         </div>
         <button class="icon-button" id="closeModelSettings" type="button" aria-label="关闭">×</button>
       </div>
-      <p class="modal-copy">每个阶段都可以单独选择 provider 和模型名。留空或恢复默认时使用后端当前配置。</p>
+      <div class="model-settings-toolbar">
+        <button class="outline-button" id="bulkModelToggle" type="button" aria-expanded="false" aria-controls="bulkModelPanel">批量替换模型</button>
+      </div>
+      <div class="bulk-model-panel hidden" id="bulkModelPanel">
+        <label for="bulkModelTarget">替换为</label>
+        <button class="model-picker-trigger" id="bulkModelTarget" type="button" aria-haspopup="dialog" aria-expanded="false"><span class="model-picker-value" id="bulkModelTargetName">搜索供应商或型号…</span><span class="model-picker-caret" aria-hidden="true"></span></button>
+        <div class="hidden" id="bulkModelScope">
+          <label for="bulkModelSource">按当前模型勾选阶段</label>
+          <select id="bulkModelSource"></select>
+          <div class="bulk-model-stages" id="bulkModelStages"></div>
+        </div>
+        <button class="primary-button" id="bulkModelApply" type="button" disabled>应用到 0 个阶段</button>
+      </div>
       <div class="model-stage-list" id="modelStageList"></div>
-      <div class="model-settings-actions">
+      <div class="model-settings-actions" id="modelSettingsActions">
         <button class="outline-button" id="resetModelSettings" type="button">恢复默认</button>
         <button class="primary-button" id="saveModelSettings" type="button"><span>应用模型设置</span></button>
       </div>
-      <p class="story-status" id="modelSettingsStatus"></p>
+      <p class="story-status" id="modelSettingsStatus" role="status"></p>
     </div>
   </div>
 
@@ -51,7 +63,6 @@
       <div class="principles video-only" aria-label="改编原则">
         <span>同定位</span><i></i><span>同受众</span><i></i><span>同情绪</span><i></i><span>同类驱动力</span><i></i><span>新表达</span>
       </div>
-      <button class="outline-button" id="importStoryPackageHome" type="button">导入已有完整剧情 JSON</button>
     </section>
 
     <section class="workspace-grid">
