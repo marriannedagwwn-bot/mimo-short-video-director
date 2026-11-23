@@ -10,6 +10,8 @@ import {
   collapseRepeats,
   demoContactSheets,
   formatReferenceTranscript,
+  prepareVerifiedNativeVideo,
+  readVerifiedInlineVideo,
   sourceTranscriptToolStatus
 } from "../src/reference-rewrite-materials.js";
 import { estimatedContactSheetFrameCount } from "../public/reference-rewrite.js";
@@ -291,4 +293,154 @@ test("连续重复 8 次以上的同一个字或短语压成一次加「（重�
     whisperModel: "large-v3-turbo"
   });
   assert.match(text, /00:00\.0–00:21\.9  词曲（重复 201 次）\n/u);
+});
+
+test("原视频直传读取：验签通过且在上限内返回 data URL；超限或不可识别类型平滑退回接触表；摘要不符或工作区关闭时拒绝", async (t) => {
+  const f = await fixture(t);
+  const sourcePath = path.join(f.root, "source.bin");
+  const ok = await readVerifiedInlineVideo({
+    sourcePath,
+    expectedDigest: digest,
+    mimeType: "video/mp4",
+    maxBytes: 1024,
+    lifetimeFile: f.lifetimeFile
+  });
+  assert.equal(ok.included, true);
+  assert.equal(ok.mimeType, "video/mp4");
+  assert.equal(ok.size, sourceBytes.length);
+  assert.equal(ok.dataUrl, `data:video/mp4;base64,${sourceBytes.toString("base64")}`);
+
+  const byExt = await readVerifiedInlineVideo({
+    sourcePath,
+    expectedDigest: digest,
+    mimeType: "",
+    fileName: "clip.mov",
+    maxBytes: 1024,
+    lifetimeFile: f.lifetimeFile
+  });
+  assert.equal(byExt.included, true);
+  assert.equal(byExt.mimeType, "video/quicktime");
+
+  const tooBig = await readVerifiedInlineVideo({
+    sourcePath,
+    expectedDigest: digest,
+    mimeType: "video/mp4",
+    maxBytes: sourceBytes.length - 1,
+    lifetimeFile: f.lifetimeFile
+  });
+  assert.equal(tooBig.included, false);
+  assert.equal(tooBig.size, sourceBytes.length);
+
+  const unknownMime = await readVerifiedInlineVideo({
+    sourcePath,
+    expectedDigest: digest,
+    mimeType: "application/octet-stream",
+    fileName: "clip.bin",
+    maxBytes: 1024,
+    lifetimeFile: f.lifetimeFile
+  });
+  assert.equal(unknownMime.included, false);
+
+  await assert.rejects(
+    readVerifiedInlineVideo({
+      sourcePath,
+      expectedDigest: "0".repeat(64),
+      mimeType: "video/mp4",
+      maxBytes: 1024,
+      lifetimeFile: f.lifetimeFile
+    }),
+    { code: "TASK_SOURCE_VIDEO_DIGEST_MISMATCH", httpStatus: 409 }
+  );
+
+  await fs.rm(f.lifetimeFile);
+  await assert.rejects(
+    readVerifiedInlineVideo({
+      sourcePath,
+      expectedDigest: digest,
+      mimeType: "video/mp4",
+      maxBytes: 1024,
+      lifetimeFile: f.lifetimeFile
+    }),
+    /已关闭|不存在|清理/u
+  );
+});
+
+test("原生视频素材准备：≤内联上限走 data URL；超过内联上限且小于 2GB 走验签副本 fileUpload 并可清理；达到上传上限退回接触表；摘要不符拒绝且不留临时目录", async (t) => {
+  const f = await fixture(t);
+  const sourcePath = path.join(f.root, "source.bin");
+  const workRoot = path.join(f.runDir, "media-work");
+
+  const inline = await prepareVerifiedNativeVideo({
+    sourcePath,
+    expectedDigest: digest,
+    mimeType: "video/mp4",
+    fileName: "small.mp4",
+    inlineMaxBytes: sourceBytes.length,
+    fileUploadMaxBytes: sourceBytes.length * 10,
+    workRoot,
+    lifetimeFile: f.lifetimeFile
+  });
+  assert.equal(inline.included, true);
+  assert.equal(inline.mode, "inline");
+  assert.equal(inline.dataUrl, `data:video/mp4;base64,${sourceBytes.toString("base64")}`);
+
+  const fileUpload = await prepareVerifiedNativeVideo({
+    sourcePath,
+    expectedDigest: digest,
+    mimeType: "video/mp4",
+    fileName: "over-12mb.mp4",
+    inlineMaxBytes: sourceBytes.length - 1,
+    fileUploadMaxBytes: sourceBytes.length + 1,
+    workRoot,
+    lifetimeFile: f.lifetimeFile
+  });
+  assert.equal(fileUpload.included, true);
+  assert.equal(fileUpload.mode, "fileUpload");
+  assert.equal(fileUpload.mimeType, "video/mp4");
+  assert.equal(fileUpload.size, sourceBytes.length);
+  assert.equal(fileUpload.displayName, "over-12mb.mp4");
+  assert.notEqual(fileUpload.filePath, sourcePath, "提供 workRoot 时生成独立验签副本");
+  assert.deepEqual(await fs.readFile(fileUpload.filePath), sourceBytes);
+  await fileUpload.cleanup();
+  assert.deepEqual(await fs.readdir(workRoot), [], "cleanup 后临时目录已删");
+
+  const directUpload = await prepareVerifiedNativeVideo({
+    sourcePath,
+    expectedDigest: digest,
+    mimeType: "",
+    fileName: "clip.mov",
+    inlineMaxBytes: sourceBytes.length - 1,
+    fileUploadMaxBytes: sourceBytes.length + 1,
+    lifetimeFile: f.lifetimeFile
+  });
+  assert.equal(directUpload.included, true);
+  assert.equal(directUpload.mode, "fileUpload");
+  assert.equal(directUpload.mimeType, "video/quicktime");
+  assert.equal(directUpload.filePath, sourcePath);
+
+  const atLimit = await prepareVerifiedNativeVideo({
+    sourcePath,
+    expectedDigest: digest,
+    mimeType: "video/mp4",
+    inlineMaxBytes: sourceBytes.length - 2,
+    fileUploadMaxBytes: sourceBytes.length,
+    workRoot,
+    lifetimeFile: f.lifetimeFile
+  });
+  assert.equal(atLimit.included, false);
+  assert.equal(atLimit.mode, "contactSheets");
+
+  await assert.rejects(
+    prepareVerifiedNativeVideo({
+      sourcePath,
+      expectedDigest: "0".repeat(64),
+      mimeType: "video/mp4",
+      inlineMaxBytes: sourceBytes.length - 1,
+      fileUploadMaxBytes: sourceBytes.length + 100,
+      workRoot,
+      lifetimeFile: f.lifetimeFile
+    }),
+    { code: "TASK_SOURCE_VIDEO_DIGEST_MISMATCH", httpStatus: 409 }
+  );
+  assert.deepEqual(await fs.readdir(workRoot), [], "验签失败时不残留临时目录");
 });

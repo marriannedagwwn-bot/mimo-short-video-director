@@ -170,6 +170,198 @@ export async function buildContactSheets(options) {
   });
 }
 
+const INLINE_VIDEO_MIME_BY_EXT = Object.freeze({
+  ".mp4": "video/mp4",
+  ".m4v": "video/mp4",
+  ".mov": "video/quicktime",
+  ".webm": "video/webm",
+  ".mkv": "video/x-matroska",
+  ".avi": "video/x-msvideo"
+});
+
+function resolveInlineVideoMimeType(mimeType, fileName = "") {
+  const normalized = String(mimeType || "").trim().toLowerCase().split(";")[0].trim();
+  if (/^video\/[\w.+-]+$/u.test(normalized)) return normalized;
+  const ext = path.extname(String(fileName || "")).toLowerCase();
+  return INLINE_VIDEO_MIME_BY_EXT[ext] || "";
+}
+
+/**
+ * 给支持原生视频的供应商（如 Gemini）准备已核对 SHA-256 的参考视频素材：
+ * - ≤ inlineMaxBytes：内联读取为 base64 data URL（mode: "inline"）；
+ * - > inlineMaxBytes 且 < fileUploadMaxBytes：流式核对 SHA-256 并返回可上传路径（mode: "fileUpload"），
+ *   提供 workRoot 时在 Run 的 media-work 下生成隔离副本并在调用方 cleanup() 时删除；
+ * - ≥ fileUploadMaxBytes 或非可识别视频 MIME：返回 { included: false, mode: "contactSheets" }，平滑退回接触表；
+ * - 文件摘要与 Run 记录不符时抛 409 TASK_SOURCE_VIDEO_DIGEST_MISMATCH。
+ */
+export async function prepareVerifiedNativeVideo({
+  sourcePath,
+  expectedDigest,
+  mimeType = "",
+  fileName = "",
+  inlineMaxBytes,
+  fileUploadMaxBytes = 0,
+  workRoot = "",
+  lifetimeFile = ""
+} = {}) {
+  if (lifetimeFile) await assertWorkspaceMediaLifetime(lifetimeFile);
+  const resolvedMime = resolveInlineVideoMimeType(mimeType, fileName);
+  if (!resolvedMime) {
+    return { included: false, mode: "contactSheets", reason: "参考视频缺少可识别的视频 MIME 类型，改用接触表。", size: 0 };
+  }
+  const hasInlineLimit = Number.isFinite(inlineMaxBytes) && inlineMaxBytes > 0;
+  const hasUploadLimit = Number.isFinite(fileUploadMaxBytes) && fileUploadMaxBytes > 0;
+  const displayName = path.basename(String(fileName || "reference-video")).trim() || "reference-video";
+  let handle;
+  let needsSnapshotUpload = false;
+  let knownSize = 0;
+  try {
+    handle = await fs.open(String(sourcePath || ""), fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    const before = await handle.stat();
+    if (!before.isFile() || before.size < 8) throw new Error("不是有效的文件");
+    knownSize = before.size;
+    const withinInline = !hasInlineLimit || before.size <= inlineMaxBytes;
+    if (withinInline) {
+      const hash = createHash("sha256");
+      const chunks = [];
+      const buffer = Buffer.alloc(Math.min(before.size, 4 * 1024 * 1024));
+      let position = 0;
+      for (;;) {
+        const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
+        if (!bytesRead) break;
+        const chunk = Buffer.from(buffer.subarray(0, bytesRead));
+        hash.update(chunk);
+        chunks.push(chunk);
+        position += bytesRead;
+      }
+      const after = await handle.stat();
+      if (position !== after.size || before.size !== after.size || before.mtimeMs !== after.mtimeMs) {
+        throw new Error("读取期间文件发生变化");
+      }
+      const digest = hash.digest("hex");
+      if (digest !== String(expectedDigest || "").toLowerCase()) {
+        throw new ReferenceRewriteMaterialsError("参考视频副本和这个 Run 记录的不是同一个文件，请重新上传同一支视频。", {
+          code: "TASK_SOURCE_VIDEO_DIGEST_MISMATCH", httpStatus: 409
+        });
+      }
+      if (lifetimeFile) await assertWorkspaceMediaLifetime(lifetimeFile);
+      return {
+        included: true,
+        mode: "inline",
+        mimeType: resolvedMime,
+        size: after.size,
+        dataUrl: `data:${resolvedMime};base64,${Buffer.concat(chunks).toString("base64")}`,
+        cleanup: async () => {}
+      };
+    }
+    if (!hasUploadLimit || before.size >= fileUploadMaxBytes) {
+      return {
+        included: false,
+        mode: "contactSheets",
+        reason: hasUploadLimit
+          ? `参考视频大小 ${before.size} 字节达到或超过云端文件上传上限 ${fileUploadMaxBytes} 字节，改用接触表。`
+          : `参考视频大小 ${before.size} 字节超过直传上限 ${inlineMaxBytes} 字节，改用接触表。`,
+        size: before.size
+      };
+    }
+    if (workRoot && lifetimeFile) {
+      needsSnapshotUpload = true;
+    } else {
+      const hash = createHash("sha256");
+      const buffer = Buffer.alloc(Math.min(before.size, 8 * 1024 * 1024));
+      let position = 0;
+      for (;;) {
+        const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
+        if (!bytesRead) break;
+        hash.update(buffer.subarray(0, bytesRead));
+        position += bytesRead;
+      }
+      const after = await handle.stat();
+      if (position !== after.size || before.size !== after.size || before.mtimeMs !== after.mtimeMs) {
+        throw new Error("读取期间文件发生变化");
+      }
+      const digest = hash.digest("hex");
+      if (digest !== String(expectedDigest || "").toLowerCase()) {
+        throw new ReferenceRewriteMaterialsError("参考视频副本和这个 Run 记录的不是同一个文件，请重新上传同一支视频。", {
+          code: "TASK_SOURCE_VIDEO_DIGEST_MISMATCH", httpStatus: 409
+        });
+      }
+      if (lifetimeFile) await assertWorkspaceMediaLifetime(lifetimeFile);
+      return {
+        included: true,
+        mode: "fileUpload",
+        mimeType: resolvedMime,
+        size: after.size,
+        filePath: String(sourcePath),
+        displayName,
+        cleanup: async () => {}
+      };
+    }
+  } catch (error) {
+    if (error instanceof ReferenceRewriteMaterialsError || error?.code === "BROWSER_WORKSPACE_MEDIA_CLOSED") throw error;
+    throw new ReferenceRewriteMaterialsError(`参考视频副本读不出来：${error.message || "文件不可用"}。请重新上传同一支视频。`, {
+      code: "TASK_SOURCE_MEDIA_REQUIRED", httpStatus: 409, cause: error
+    });
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+
+  if (needsSnapshotUpload) {
+    const workDir = await createWorkDirectory(workRoot, lifetimeFile);
+    try {
+      const verifiedPath = path.join(workDir, "source.bin");
+      const digest = await copyWithDigest(sourcePath, verifiedPath);
+      if (digest !== String(expectedDigest || "").toLowerCase()) {
+        throw new ReferenceRewriteMaterialsError("参考视频副本和这个 Run 记录的不是同一个文件，请重新上传同一支视频。", {
+          code: "TASK_SOURCE_VIDEO_DIGEST_MISMATCH", httpStatus: 409
+        });
+      }
+      await assertWorkspaceMediaLifetime(lifetimeFile);
+      return {
+        included: true,
+        mode: "fileUpload",
+        mimeType: resolvedMime,
+        size: knownSize,
+        filePath: verifiedPath,
+        displayName,
+        cleanup: async () => {
+          await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
+        }
+      };
+    } catch (error) {
+      await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
+      throw error;
+    }
+  }
+  return { included: false, mode: "contactSheets", reason: "参考视频不可用，改用接触表。", size: 0 };
+}
+
+/**
+ * 给支持原生视频的供应商（如 Gemini）直接读取已核对 SHA-256 的参考视频 data URL。
+ * 超出上限或非可识别视频 MIME 时返回 { included: false }，由调用方平滑退回接触表；
+ * 文件摘要与 Run 记录不符时抛 409 TASK_SOURCE_VIDEO_DIGEST_MISMATCH。
+ */
+export async function readVerifiedInlineVideo({
+  sourcePath,
+  expectedDigest,
+  mimeType = "",
+  fileName = "",
+  maxBytes,
+  lifetimeFile = ""
+} = {}) {
+  const prepared = await prepareVerifiedNativeVideo({
+    sourcePath,
+    expectedDigest,
+    mimeType,
+    fileName,
+    inlineMaxBytes: maxBytes,
+    fileUploadMaxBytes: 0,
+    lifetimeFile
+  });
+  if (!prepared.included) return { included: false, reason: prepared.reason, size: prepared.size };
+  return { included: true, mimeType: prepared.mimeType, size: prepared.size, dataUrl: prepared.dataUrl };
+}
+
 // 两个入口共用：建临时目录 → 复制副本并核 SHA-256 → ffprobe 与时长上限 → 做事 → 删临时目录。
 async function withVerifiedSource({ sourcePath, expectedDigest, workRoot, lifetimeFile, heartbeat = async () => {}, exec = defaultExec }, action) {
   const workDir = await createWorkDirectory(workRoot, lifetimeFile);

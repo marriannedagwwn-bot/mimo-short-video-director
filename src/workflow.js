@@ -652,59 +652,65 @@ export class WorkflowService {
     const settings = this.resolveStage(REFERENCE_REWRITE_STAGE, input);
     this.assertScriptVariantsStage(settings);
     const claude = settings.provider === "Claude";
+    const useNativeVideo = settings.provider === "Gemini" && Boolean(materials.video);
+    const usesFileApi = useNativeVideo && Boolean(materials.video?.filePath || materials.video?.fileUri);
 
     let providerCalls = 0;
     const rejections = [];
     const outputLogWriter = this.stageModelOutputLogWriters?.get(REFERENCE_REWRITE_STAGE) || null;
     const recordAttempt = outputLogWriter?.enabled ? (attempt) => outputLogWriter.recordAttempt(attempt) : null;
+    const runCoordinator = (videoInput) => this.modelCallCoordinator.runJson({
+      client: settings.client,
+      request: {
+        prompt: referenceRewritePrompt({ ...promptInput, hasNativeVideo: useNativeVideo }),
+        systemPrompt: REFERENCE_REWRITE_SYSTEM_PROMPT,
+        ...(useNativeVideo ? { video: videoInput } : { frames: materials.frames }),
+        model: settings.model,
+        maxCompletionTokens: settings.maxCompletionTokens,
+        requestTimeoutMs: settings.requestTimeoutMs,
+        // Gemini 客户端启用原生 JSON 模式，三家输出共用下方的剧本校验。
+        ...(claude && {
+          effort: settings.effort || "",
+          claudeResponseSchema: { name: REFERENCE_REWRITE_MODEL_SCHEMA_NAME, schema: referenceRewriteClaudeSchema() }
+        }),
+        ...(settings.provider === "MiMo" && {
+          responseSchema: { name: REFERENCE_REWRITE_MODEL_SCHEMA_NAME, schema: referenceRewriteMimoSchema(materials.count) }
+        })
+      },
+      provider: settings.provider || "",
+      stage: REFERENCE_REWRITE_STAGE,
+      maxProviderCalls: 2,
+      attemptObserver: async (attempt) => {
+        providerCalls += 1;
+        if (!recordAttempt) return;
+        try {
+          await recordAttempt(attempt);
+        } catch {
+          // 观测失败不改变结论。
+        }
+      },
+      retryTokenLimit: (value) => value,
+      retryPrompt: ({ originalPrompt }) => {
+        const last = rejections[rejections.length - 1];
+        return last?.details?.length ? referenceRewriteRetryPrompt({ originalPrompt, details: last.details, count: materials.count }) : originalPrompt;
+      },
+      validate: (candidate) => {
+        try {
+          return contract(candidate);
+        } catch (error) {
+          if (error instanceof OutputContractError) {
+            rejections.push({ message: error.message, details: Array.isArray(error.details) ? error.details : [] });
+          }
+          throw error;
+        }
+      }
+    });
     let result;
     try {
-      result = await this.modelCallCoordinator.runJson({
-        client: settings.client,
-        request: {
-          prompt: referenceRewritePrompt(promptInput),
-          systemPrompt: REFERENCE_REWRITE_SYSTEM_PROMPT,
-          frames: materials.frames,
-          model: settings.model,
-          maxCompletionTokens: settings.maxCompletionTokens,
-          requestTimeoutMs: settings.requestTimeoutMs,
-          // Gemini 客户端启用原生 JSON 模式，三家输出共用下方的剧本校验。
-          ...(claude && {
-            effort: settings.effort || "",
-            claudeResponseSchema: { name: REFERENCE_REWRITE_MODEL_SCHEMA_NAME, schema: referenceRewriteClaudeSchema() }
-          }),
-          ...(settings.provider === "MiMo" && {
-            responseSchema: { name: REFERENCE_REWRITE_MODEL_SCHEMA_NAME, schema: referenceRewriteMimoSchema(materials.count) }
-          })
-        },
-        provider: settings.provider || "",
-        stage: REFERENCE_REWRITE_STAGE,
-        maxProviderCalls: 2,
-        attemptObserver: async (attempt) => {
-          providerCalls += 1;
-          if (!recordAttempt) return;
-          try {
-            await recordAttempt(attempt);
-          } catch {
-            // 观测失败不改变结论。
-          }
-        },
-        retryTokenLimit: (value) => value,
-        retryPrompt: ({ originalPrompt }) => {
-          const last = rejections[rejections.length - 1];
-          return last?.details?.length ? referenceRewriteRetryPrompt({ originalPrompt, details: last.details, count: materials.count }) : originalPrompt;
-        },
-        validate: (candidate) => {
-          try {
-            return contract(candidate);
-          } catch (error) {
-            if (error instanceof OutputContractError) {
-              rejections.push({ message: error.message, details: Array.isArray(error.details) ? error.details : [] });
-            }
-            throw error;
-          }
-        }
-      });
+      result = useNativeVideo && materials.video?.filePath && typeof settings.client.withUploadedFile === "function"
+        ? await settings.client.withUploadedFile(materials.video, (file) =>
+          runCoordinator({ fileUri: file.uri, mimeType: file.mimeType }))
+        : await runCoordinator(materials.video);
     } catch (error) {
       throw candidateReviewPipelineFailure(error, rejections);
     }
@@ -718,7 +724,9 @@ export class WorkflowService {
         stageKey: REFERENCE_REWRITE_STAGE
       }),
       settings: { provider: settings.provider || "", model: settings.model || "", effort: claude ? settings.effort || "" : "" },
-      targetDurationSeconds: materials.targetDurationSeconds
+      targetDurationSeconds: materials.targetDurationSeconds,
+      mediaMode: useNativeVideo ? "video" : "contactSheets",
+      ...(useNativeVideo ? { videoTransport: usesFileApi ? "fileApi" : "inline" } : {})
     };
   }
 
@@ -2717,8 +2725,43 @@ function normalizeReferenceRewriteInput(input = {}) {
     constraints: String(profile.constraints || "").trim()
   };
   if (!String(profile.fixedCharacter || "").trim() || !creatorProfile.vertical) throw new InputError("主题变体需要固定角色与赛道");
+  let video = null;
+  if (input.video !== undefined && input.video !== null) {
+    if (typeof input.video !== "object" || Array.isArray(input.video)) {
+      throw new InputError("参考视频素材必须是对象");
+    }
+    if (input.video.dataUrl !== undefined) {
+      const videoUrl = String(input.video.dataUrl || "");
+      if (!/^data:video\/[\w.+-]+;base64,[A-Za-z0-9+/]+=*$/u.test(videoUrl)) {
+        throw new InputError("参考视频直传素材必须是 video/* 的 base64 data URL");
+      }
+      video = { dataUrl: videoUrl };
+    } else if (input.video.filePath !== undefined) {
+      const filePath = String(input.video.filePath || "").trim();
+      const mimeType = String(input.video.mimeType || "").trim().toLowerCase().split(";")[0].trim();
+      if (!filePath || !/^video\/[\w.+-]+$/u.test(mimeType)) {
+        throw new InputError("参考视频文件上传素材必须提供有效的 filePath 与 video/* mimeType");
+      }
+      video = {
+        filePath,
+        mimeType,
+        ...(input.video.displayName ? { displayName: String(input.video.displayName).trim().slice(0, 200) } : {})
+      };
+    } else if (input.video.fileUri !== undefined) {
+      const fileUri = String(input.video.fileUri || "").trim();
+      const mimeType = String(input.video.mimeType || "").trim().toLowerCase().split(";")[0].trim();
+      if (!/^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/files\/[a-zA-Z0-9][a-zA-Z0-9._-]*$/u.test(fileUri)
+        || !/^video\/[\w.+-]+$/u.test(mimeType)) {
+        throw new InputError("参考视频 File URI 素材必须提供有效的 Gemini File URI 与 video/* mimeType");
+      }
+      video = { fileUri, mimeType };
+    } else {
+      throw new InputError("参考视频直传素材必须是 video/* 的 base64 data URL、本地视频路径或 Gemini File URI");
+    }
+  }
   return {
     frames: frames.map((frame) => ({ dataUrl: frame.dataUrl })),
+    video,
     contactSheets: {
       fps,
       columns,

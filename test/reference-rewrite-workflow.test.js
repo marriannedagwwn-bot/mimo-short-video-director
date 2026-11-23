@@ -1,5 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import timers from "node:timers/promises";
 import { WorkflowService } from "../src/workflow.js";
 import { GeminiClient, GEMINI_DEFAULT_MODEL } from "../src/gemini-client.js";
 import { InputError } from "../src/validation.js";
@@ -66,21 +70,26 @@ test("演示模式：不调用模型，N 篇占位稿写出签发的角色名、
   assert.equal(targetDurationSeconds, 20);
 });
 
-test("Claude：图片、effort xhigh、结构化输出与本阶段 system 提示词一起发；提示词里是签发的角色事实", async () => {
+test("Claude：图片、effort xhigh、结构化输出与本阶段 system 提示词一起发；提示词里是签发的角色事实；即使传入 video 也不发给 Claude", async () => {
   const { workflow, requests } = liveWorkflow([validRewrite()]);
-  const { result, metadata, settings } = await workflow.createScriptVariants(baseInput());
+  const { result, metadata, settings, mediaMode } = await workflow.createScriptVariants({
+    ...baseInput(),
+    video: { dataUrl: "data:video/mp4;base64,AAAA" }
+  });
   assert.equal(result.variants.length, 4);
   assert.equal(requests.length, 1);
   const [request] = requests;
   assert.equal(request.frames.length, 2);
   assert.equal(request.frames[0].dataUrl, sheet);
+  assert.equal(request.video, undefined, "Claude 始终走接触表，不发视频");
+  assert.equal(mediaMode, "contactSheets");
   assert.equal(request.effort, "xhigh");
   assert.equal(request.claudeResponseSchema.name, "theme_variants_script");
   assert.equal(request.responseSchema, undefined);
   assert.equal(request.systemPrompt, REFERENCE_REWRITE_SYSTEM_PROMPT);
   assert.equal(request.model, "claude-opus-5-5");
   assert.match(request.prompt, /图 2 是 0:12–0:14（只有前 5 格有画面）/u);
-  assert.match(request.prompt, /- 固定角色（已签发的角色事实与用户的对白规则，只读素材）：\{"characterName":"咕嘎"/u);
+  assert.match(request.prompt, /- 固定主角：咕嘎（/u);
   assert.match(request.prompt, /名字写「咕嘎」/u);
   // 原片分析、还原、简报只用来验签，不进提示词。
   assert.equal(request.prompt.includes(JSON.stringify(upstream.creativeBrief.storyEngine)), false);
@@ -129,7 +138,7 @@ test("MiMo：发约束解码 Schema（按候选数量锁篇数），不带 effor
   assert.equal(settings.effort, "");
 });
 
-test("显式切到 Gemini 时，接触表和剧本提示词进入原生请求，结果记录选定型号", async (t) => {
+test("显式切到 Gemini 时，有原视频直传就发原生视频与原视频提示词；没有原视频时退回接触表", async (t) => {
   const input = baseInput();
   const choice = { provider: "Gemini", model: "gemini-test-vision" };
   const client = new GeminiClient({ model: GEMINI_DEFAULT_MODEL, maxCompletionTokens: 8192, apiKey: "test-key" });
@@ -141,11 +150,23 @@ test("显式切到 Gemini 时，接触表和剧本提示词进入原生请求，
     const candidate = { content: { parts: [{ text: JSON.stringify(drafts) }] }, finishReason: "STOP" };
     return new Response("data: " + JSON.stringify({ candidates: [candidate] }) + "\n\n");
   });
-  const { result, metadata, settings } = await workflow.createScriptVariants({
+  const nativeRun = await workflow.createScriptVariants({
+    ...input,
+    video: { dataUrl: "data:video/mp4;base64,AAAA" },
+    modelOverrides: { [REFERENCE_REWRITE_STAGE]: choice }
+  });
+  assert.equal(nativeRun.mediaMode, "video");
+  assert.equal(requests.length, 1);
+  assert.deepEqual(requests[0].body.contents[0].parts.slice(0, -1), [{ inlineData: { mimeType: "video/mp4", data: "AAAA" } }]);
+  assert.match(requests[0].body.contents[0].parts.at(-1).text, /前面附了完整的参考视频原片（含动态画面与原声）/u);
+  assert.equal(requests[0].body.contents[0].parts.at(-1).text.includes("前面附了 2 张图"), false);
+
+  const { result, metadata, settings, mediaMode } = await workflow.createScriptVariants({
     ...input, modelOverrides: { [REFERENCE_REWRITE_STAGE]: choice }
   });
-  assert.equal(requests.length, 1);
-  const [{ url, body }] = requests;
+  assert.equal(mediaMode, "contactSheets");
+  assert.equal(requests.length, 2);
+  const { url, body } = requests[1];
   assert.equal(url, `https://generativelanguage.googleapis.com/v1beta/models/${choice.model}:streamGenerateContent?alt=sse`);
   assert.equal(body.systemInstruction.parts[0].text, REFERENCE_REWRITE_SYSTEM_PROMPT);
   const parts = body.contents[0].parts;
@@ -197,6 +218,10 @@ test("素材形状不对一律在调模型之前 InputError", async () => {
   const bad = [
     { frames: [] },
     { frames: [{ dataUrl: "data:image/png;base64,AAAA" }, { dataUrl: sheet }] },
+    { video: { dataUrl: "data:image/jpeg;base64,AAAA" } },
+    { video: { filePath: "", mimeType: "video/mp4" } },
+    { video: { filePath: "/tmp/clip.mp4", mimeType: "image/jpeg" } },
+    { video: { fileUri: "https://evil.invalid/v1beta/files/x", mimeType: "video/mp4" } },
     { contactSheets: { ...baseInput().contactSheets, sheets: [] } },
     { durationSeconds: 400 },
     { targetDurationSeconds: 19 },
@@ -207,4 +232,97 @@ test("素材形状不对一律在调模型之前 InputError", async () => {
     await assert.rejects(workflow.createScriptVariants({ ...baseInput(), ...patch }), InputError, JSON.stringify(Object.keys(patch)));
   }
   assert.equal(requests.length, 0);
+});
+
+test("显式切到 Gemini 且视频走 Files API 路径：先上传并等待 ACTIVE，发 fileData 与原视频提示词，重试复用同一 File URI，成功与失败都删云端文件", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "rewrite-gemini-file-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const videoPath = path.join(dir, "big-clip.mp4");
+  await fs.writeFile(videoPath, Buffer.from("synthetic-large-video-bytes"));
+  t.mock.method(timers, "setTimeout", async () => {});
+
+  const input = baseInput();
+  const choice = { provider: "Gemini", model: GEMINI_DEFAULT_MODEL };
+  const client = new GeminiClient({ model: GEMINI_DEFAULT_MODEL, maxCompletionTokens: 8192, apiKey: "test-key" });
+  const workflow = new WorkflowService({ ...keys, clients: { Gemini: client } });
+
+  const uploadUrl = "https://generativelanguage.googleapis.com/upload/v1beta/files?upload_id=rw-1";
+  let fileSeq = 0;
+  let activeUri = "";
+  let uploadStarts = 0;
+  let pollGets = 0;
+  let deletes = 0;
+  const genRequests = [];
+  const invalidDraft = validRewrite();
+  invalidDraft.variants.pop();
+  const responses = [invalidDraft, validRewrite(), invalidDraft, invalidDraft];
+
+  t.mock.method(globalThis, "fetch", async (url, init = {}) => {
+    if (url === "https://generativelanguage.googleapis.com/upload/v1beta/files") {
+      uploadStarts += 1;
+      return new Response("", { status: 200, headers: { "x-goog-upload-url": uploadUrl } });
+    }
+    if (url === uploadUrl) {
+      const name = `files/rw-${++fileSeq}`;
+      activeUri = `https://generativelanguage.googleapis.com/v1beta/${name}`;
+      return Response.json({ file: { name, uri: activeUri, mimeType: "video/mp4", state: "PROCESSING" } });
+    }
+    if (url === activeUri && (!init.method || init.method === "GET")) {
+      pollGets += 1;
+      return Response.json({ name: `files/rw-${fileSeq}`, uri: activeUri, mimeType: "video/mp4", state: "ACTIVE" });
+    }
+    if (url === `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_DEFAULT_MODEL}:streamGenerateContent?alt=sse`) {
+      genRequests.push(JSON.parse(init.body));
+      const payload = responses.shift();
+      const candidate = { content: { parts: [{ text: JSON.stringify(payload) }] }, finishReason: "STOP" };
+      return new Response("data: " + JSON.stringify({ candidates: [candidate] }) + "\n\n");
+    }
+    if (url === activeUri && init.method === "DELETE") {
+      deletes += 1;
+      return Response.json({});
+    }
+    assert.fail(`unexpected fetch: ${init.method || "GET"} ${url}`);
+  });
+
+  // 第一次校验失败、第二次通过：只上传一次、重试复用同一 fileUri、结束后删一次。
+  const run = await workflow.createScriptVariants({
+    ...input,
+    video: { filePath: videoPath, mimeType: "video/mp4", displayName: "big-clip.mp4" },
+    modelOverrides: { [REFERENCE_REWRITE_STAGE]: choice }
+  });
+  assert.equal(run.mediaMode, "video");
+  assert.equal(run.videoTransport, "fileApi");
+  assert.equal(uploadStarts, 1);
+  assert.equal(pollGets, 1);
+  assert.equal(genRequests.length, 2);
+  assert.equal(deletes, 1);
+  for (const body of genRequests) {
+    assert.deepEqual(body.contents[0].parts.slice(0, -1), [{
+      fileData: { mimeType: "video/mp4", fileUri: "https://generativelanguage.googleapis.com/v1beta/files/rw-1" }
+    }]);
+    assert.match(body.contents[0].parts.at(-1).text, /前面附了完整的参考视频原片（含动态画面与原声）/u);
+  }
+  assert.equal(run.metadata.referenceRewrite.providerCalls, 2);
+
+  // 两次都校验失败：仍清理云端临时文件。
+  await assert.rejects(
+    workflow.createScriptVariants({
+      ...input,
+      video: { filePath: videoPath, mimeType: "video/mp4", displayName: "big-clip.mp4" },
+      modelOverrides: { [REFERENCE_REWRITE_STAGE]: choice }
+    }),
+    ModelPipelineError
+  );
+  assert.equal(uploadStarts, 2);
+  assert.equal(deletes, 2);
+
+  // Claude 即使传入 filePath 也不上传，仍走接触表。
+  const { workflow: claudeWorkflow, requests: claudeRequests } = liveWorkflow([validRewrite()]);
+  const claudeRun = await claudeWorkflow.createScriptVariants({
+    ...input,
+    video: { filePath: videoPath, mimeType: "video/mp4", displayName: "big-clip.mp4" }
+  });
+  assert.equal(claudeRun.mediaMode, "contactSheets");
+  assert.equal(claudeRequests[0].video, undefined);
+  assert.equal(uploadStarts, 2);
 });

@@ -169,26 +169,31 @@ const promptInput = Object.freeze({
 const sha = (text) => createHash("sha256").update(text).digest("hex");
 
 test("提示词 golden：整段文字与 system 提示词逐字锁定", () => {
-  assert.equal(sha(referenceRewritePrompt(promptInput)), "dda315d9f2c9e067fbdf59ee5f09ee86a75bf8ed2fc3e75f9b2ced4a8e0c1495");
-  assert.equal(sha(REFERENCE_REWRITE_SYSTEM_PROMPT), "c387fd54e1028e816b9d7bf26af60ddcf352642ef2004b0b8f93ac70aa5b5a11");
+  // 2026-11-23 有意修改：编剧提示词改为自然语言人设、解除过度物理束缚、强调开场钩子/中段反差/结尾反转与防视频穿帮底线，并禁止台词行夹带括号注释，按同一份输入重算。
+  assert.equal(sha(referenceRewritePrompt(promptInput)), "4eec154fd9c4de9eac7bad86f0db7583dbb3eadd29843d8e4f5bdf28aa775962");
+  assert.equal(sha(REFERENCE_REWRITE_SYSTEM_PROMPT), "8237c64bd7ace6c341f16dd4fffcb3149a34715a9523f1693b2a99b5f3646c19");
 });
 
-// 2026-10-26：「开场 3 秒内就带着声音和大动作出场」让主角一出场无缘无故大喊，参考片里的咕嘎从没这样叫过；
-// 改成每一声要有由头，并加写完自查。只写抽象的判法，不举具体事件，免得被照抄。
-test("提示词：出声要有由头，不再要求开场 3 秒大喊；第 9 条写完自查，不举具体例子", () => {
+// 2026-10-26 & 2026-11-23：出声有由头、兼顾喜剧反差与 AI 视频好拍不穿帮；第 9 条写完自查，不举具体例子。
+test("提示词：兼顾喜剧反差与防穿帮；第 9 条写完自查，不举具体例子；原视频模式如实说明输入", () => {
   const text = referenceRewritePrompt(promptInput);
   assert.equal(text.includes("开场 3 秒内就带着声音"), false);
-  assert.match(text, /主角要一直有动静，但每一声都要有由头/u);
-  assert.match(text, /写每一声之前先问：主角为什么在这一刻出声、冲着谁；答不出就改成哼、笑，或者不出声。/u);
-  assert.match(text, /不要为了显得活泼让主角一出场就大喊/u);
-  assert.match(text, /9\. 每篇写完自己检查：① 开头一两场，观众知不知道这一篇在等什么、担心什么/u);
-  assert.match(text, /② 中间的难处是不是一层比一层难，每一层都靠主角自己的样子过去/u);
-  assert.match(text, /③ 结尾兑现之后，有没有一个让人笑一下或心软一下的落点，最好回扣前面出现过的动作或东西。/u);
-  assert.match(text, /不写眯眼、鼓腮、皱眉、抿紧嘴这类用力的表情/u);
+  assert.match(text, /角色出声要有由头/u);
+  assert.match(text, /不要为了显得活泼无缘无故大喊/u);
+  assert.match(text, /兼顾「有喜感」与「AI 视频好拍不穿帮」/u);
+  assert.match(text, /9\. 每篇写完自己检查：① 开场一两场是不是立刻立住了期待、反差或突发小危机/u);
+  assert.match(text, /② 中段是不是有真正的升级、意外转折或反差萌桥段/u);
+  assert.match(text, /③ 结尾兑现后有没有一个让人记住的落点/u);
+  assert.match(text, /不要叠加眯眼、鼓腮、皱眉、抿紧嘴这类容易让视频模型画崩成哭脸或凶脸的用力写法/u);
+  assert.match(text, /不要在台词行里加括号注释/u);
+  assert.equal(text.includes("{\"characterName\":"), false, "编剧提示词用可读人设而不是原始角色边界 JSON");
   const rules = text.slice(text.indexOf("## 写稿要求"), text.indexOf("## 输出格式"));
-  for (const word of ["豆腐", "台阶", "勺子", "咕嘎"]) {
+  for (const word of ["豆腐", "台阶", "勺子", "咕嘎", "草莓", "蓝莓"]) {
     assert.equal(rules.replace(/名字写「咕嘎」/u, "").includes(word), false, `写稿要求里不举具体例子：${word}`);
   }
+  const nativeVideoText = referenceRewritePrompt({ ...promptInput, hasNativeVideo: true });
+  assert.match(nativeVideoText, /前面附了完整的参考视频原片（含动态画面与原声）/u);
+  assert.equal(nativeVideoText.includes("前面附了 5 张图"), false, "直传原视频时不谎称附了接触表");
 });
 
 test("提示词：接触表说明按张数生成，最后一张不满时写明；角色事实、篇数、时长窗口取输入，不写死咕嘎", () => {
@@ -197,10 +202,11 @@ test("提示词：接触表说明按张数生成，最后一张不满时写明�
   assert.match(text, /图 1 是 0:00–0:11\.5，图 2 是 0:12–0:23\.5/u);
   assert.match(text, /图 5 是 0:48–0:50\.5（只有前 6 格有画面）/u);
   assert.match(text, /每篇时长 43–59 秒/u);
-  assert.match(text, /参考这个故事，如果你想写一个类似的故事，你会怎么写剧本。/u);
-  assert.match(text, /- 固定角色（已签发的角色事实与用户的对白规则，只读素材）：\{"characterName":"咕嘎"/u);
+  assert.match(text, /参考这个视频的魅力和节奏/u);
+  assert.match(text, /- 固定主角：咕嘎（穿企鹅连体衣、斜挎绿色小包的小女孩）；形态：人类小女孩/u);
+  assert.match(text, /- 主角禁止特征（绝对不能写进剧本）：猫耳/u);
   assert.match(text, /名字写「咕嘎」/u);
-  assert.match(text, /写 4 篇，每篇换一个不同的角度。4 篇全部给出/u);
+  assert.match(text, /写 4 篇，每篇换一个真正不同的创意方向和推进方式。4 篇全部给出/u);
   assert.match(text, /variants 恰好 4 篇/u);
   const other = referenceRewritePrompt({
     ...promptInput,

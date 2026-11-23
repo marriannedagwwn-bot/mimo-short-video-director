@@ -9,7 +9,7 @@ import { loadEnv, getConfig, resolveDefaultLlmProvider } from "./src/config.js";
 import { initializeSystemProxy } from "./src/system-proxy.js";
 import { MimoClient } from "./src/mimo-client.js";
 import { QwenClient } from "./src/qwen-client.js";
-import { GeminiClient } from "./src/gemini-client.js";
+import { GeminiClient, GEMINI_FILE_API_MAX_BYTES, GEMINI_INLINE_VIDEO_BYTES } from "./src/gemini-client.js";
 import { DeepSeekClient } from "./src/deepseek-client.js";
 import { ClaudeClient } from "./src/claude-client.js";
 import { JimengImageClient, JimengImageConfigError, JimengImageProviderError, buildCharacterReferenceImagePrompt } from "./src/jimeng-client.js";
@@ -110,6 +110,7 @@ import {
   buildSourceTranscript,
   demoContactSheets,
   demoSourceTranscript,
+  prepareVerifiedNativeVideo,
   sourceTranscriptToolStatus
 } from "./src/reference-rewrite-materials.js";
 import { ensureScriptVariant, sealScriptThemeVariants } from "./src/reference-rewrite.js";
@@ -916,7 +917,9 @@ async function runSourceTranscript(trusted) {
   };
 }
 
-// 主题变体（剧本格式）：从服务端副本现切接触表，交给模型写 N 篇剧本，再由服务端发 id 与 format。
+// 主题变体（剧本格式）：从服务端副本现切接触表；Gemini 时同时准备已验签的原视频
+// （≤12MB 内联直传，>12MB 且 <2GB 经 Gemini Files API 上传并在解析完成后清理云端临时文件），
+// 交给模型写 N 篇剧本，再由服务端发 id 与 format。
 async function runScriptVariants(trusted) {
   const stepMax = SCRIPT_VARIANT_STEPS.length;
   const onStep = async (step) => {
@@ -924,30 +927,63 @@ async function runScriptVariants(trusted) {
     await durableTaskHeartbeat({ step, stepIndex, stepMax, streamedChars: 0, reasoningChars: 0 }, { stallMs: REFERENCE_REWRITE_STEP_STALL_MS });
   };
   await onStep("frames");
+  const sourceRecord = workflow.mode === "live"
+    ? await browserWorkspaceStore.getSource(trusted.workspaceId)
+    : null;
+  const workDirs = sourceWorkDirectory(trusted);
   const sheets = workflow.mode === "live"
     ? await buildContactSheets({
-      sourcePath: (await browserWorkspaceStore.getSource(trusted.workspaceId)).path,
+      sourcePath: sourceRecord.path,
       expectedDigest: trusted.sourceVideoDigest,
-      ...sourceWorkDirectory(trusted),
+      ...workDirs,
       heartbeat: () => durableTaskHeartbeat({}, { stallMs: REFERENCE_REWRITE_STEP_STALL_MS })
     })
     : demoContactSheets(trusted.demoDurationSeconds);
-  await onStep("write");
-  const { result, metadata, settings, targetDurationSeconds } = await workflow.createScriptVariants({
-    frames: sheets.images,
-    contactSheets: sheets.layout,
-    transcriptText: trusted.transcriptText,
-    durationSeconds: sheets.durationSeconds,
-    targetDurationSeconds: trusted.targetDurationSeconds,
-    videoTitle: trusted.videoTitle,
-    creatorProfile: trusted.creatorProfile,
-    count: trusted.count,
-    referenceAnalysis: trusted.referenceAnalysis,
-    sourceScriptReconstruction: trusted.sourceScriptReconstruction,
-    creativeBrief: trusted.creativeBrief,
-    visualGuardrails: trusted.visualGuardrails,
-    modelOverrides: trusted.modelOverrides
-  });
+  let preparedVideo = null;
+  let nativeVideo = null;
+  if (workflow.mode === "live") {
+    const plannedStage = workflow.resolveStage(REFERENCE_REWRITE_STAGE, { modelOverrides: trusted.modelOverrides });
+    if (plannedStage.provider === "Gemini") {
+      preparedVideo = await prepareVerifiedNativeVideo({
+        sourcePath: sourceRecord.path,
+        expectedDigest: trusted.sourceVideoDigest,
+        mimeType: sourceRecord.metadata?.type || "",
+        fileName: sourceRecord.metadata?.name || "",
+        inlineMaxBytes: GEMINI_INLINE_VIDEO_BYTES,
+        fileUploadMaxBytes: GEMINI_FILE_API_MAX_BYTES,
+        workRoot: workDirs.workRoot,
+        lifetimeFile: workDirs.lifetimeFile
+      });
+      if (preparedVideo.included) {
+        nativeVideo = preparedVideo.mode === "fileUpload"
+          ? { filePath: preparedVideo.filePath, mimeType: preparedVideo.mimeType, displayName: preparedVideo.displayName }
+          : { dataUrl: preparedVideo.dataUrl };
+      }
+    }
+  }
+  let rewrite;
+  try {
+    await onStep("write");
+    rewrite = await workflow.createScriptVariants({
+      frames: sheets.images,
+      video: nativeVideo,
+      contactSheets: sheets.layout,
+      transcriptText: trusted.transcriptText,
+      durationSeconds: sheets.durationSeconds,
+      targetDurationSeconds: trusted.targetDurationSeconds,
+      videoTitle: trusted.videoTitle,
+      creatorProfile: trusted.creatorProfile,
+      count: trusted.count,
+      referenceAnalysis: trusted.referenceAnalysis,
+      sourceScriptReconstruction: trusted.sourceScriptReconstruction,
+      creativeBrief: trusted.creativeBrief,
+      visualGuardrails: trusted.visualGuardrails,
+      modelOverrides: trusted.modelOverrides
+    });
+  } finally {
+    await preparedVideo?.cleanup?.();
+  }
+  const { result, metadata, settings, targetDurationSeconds, mediaMode, videoTransport } = rewrite;
   const call = metadata?.[REFERENCE_REWRITE_STAGE] || {};
   return sealScriptThemeVariants(result, {
     materials: {
@@ -956,6 +992,8 @@ async function runScriptVariants(trusted) {
       sheetCount: sheets.images.length,
       durationSeconds: sheets.durationSeconds,
       targetDurationSeconds,
+      ...(mediaMode ? { mediaMode } : {}),
+      ...(videoTransport ? { videoTransport } : {}),
       ...(sheets.demo ? { demo: true } : {})
     },
     model: {
