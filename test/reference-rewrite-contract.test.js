@@ -137,9 +137,9 @@ test("Claude 版 Schema 不用 Claude 不支持的关键字；MiMo 版在它上�
   assert.deepEqual(mimo.required, Object.keys(validRewrite()));
 });
 
-test("默认设置：Claude Opus 5.5、effort xhigh；只允许 Claude 与 MiMo", () => {
+test("主题变体默认 Claude Opus 5.5 xhigh，可选 Claude、MiMo 和 Gemini", () => {
   assert.deepEqual({ ...REFERENCE_REWRITE_DEFAULT_SETTING }, { provider: "Claude", model: "claude-opus-5-5", effort: "xhigh" });
-  assert.deepEqual([...REFERENCE_REWRITE_PROVIDERS], ["Claude", "MiMo"]);
+  assert.deepEqual([...REFERENCE_REWRITE_PROVIDERS], ["Claude", "MiMo", "Gemini"]);
 });
 
 const promptInput = Object.freeze({

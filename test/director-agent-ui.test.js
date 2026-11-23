@@ -50,6 +50,27 @@ async function storySlotApp(options = {}) {
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+test("导演助手按入口预告模型，视频用主题变体，角色设定用故事候选", async () => {
+  const app = await readyApp();
+  app.state.modelOverrides = {
+    variants: { provider: "MiMo", model: "mimo-candidates" },
+    referenceRewrite: { provider: "Claude", model: "claude-opus-5-5" }
+  };
+  const video = app.directorAgentFacts();
+  assert.equal(video.models.candidates, "claude-opus-5-5");
+  assert.ok(video.models.pipeline.includes("claude-opus-5-5"));
+  assert.ok(!video.models.pipeline.includes("mimo-candidates"));
+  app.state.modelOverrides.referenceRewrite = { provider: "Gemini", model: "gemini-3.8-flash" };
+  assert.equal(app.directorAgentFacts().models.candidates, "gemini-3.8-flash");
+  assert.ok(app.directorAgentFacts().models.pipeline.includes("gemini-3.8-flash"));
+  app.state.entryMode = "story";
+  app.state.storyMode = "characterOnly";
+  const story = app.directorAgentFacts();
+  assert.equal(story.models.candidates, "mimo-candidates");
+  assert.ok(story.models.pipeline.includes("mimo-candidates"));
+  assert.ok(!story.models.pipeline.includes("gemini-3.8-flash"));
+});
+
 test("从真实页面状态取数：参考视频入口的候选、选中的故事、4.0 分镜与旧版分镜都认得出来", async () => {
   const app = await readyApp({ story: true, plan: true });
   app.state.production.artifacts = {

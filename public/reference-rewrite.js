@@ -16,9 +16,8 @@ export const SOURCE_TRANSCRIPT_SCHEMA_VERSION = "source_transcript/1.0";
 export const SCRIPT_THEME_VARIANTS_SCHEMA_VERSION = "theme_variants_script/1.0";
 export const SCRIPT_VARIANT_FORMAT = "script";
 
-// 只有这两家能看图写稿：Claude 走 requestCompletion 的 frames（唯一允许 Claude 收图的阶段），
-// MiMo 本来就能看图。千问的多图请求会被拼成视频块，DeepSeek 不收图，都不放。
-export const REFERENCE_REWRITE_PROVIDERS = Object.freeze(["Claude", "MiMo"]);
+// 这一步需要逐张读取接触表。当前的千问客户端把多图拼成视频块，DeepSeek 客户端只接文本。
+export const REFERENCE_REWRITE_PROVIDERS = Object.freeze(["Claude", "MiMo", "Gemini"]);
 // 默认设置不跟随 DEFAULT_LLM_PROVIDER：10-23 对照实验里只有 Claude Opus 5.5（effort xhigh）复现了效果。
 export const REFERENCE_REWRITE_DEFAULT_SETTING = Object.freeze({
   provider: "Claude",

@@ -1,3 +1,6 @@
+import { existsSync } from "node:fs";
+import { META_VIDEO_ENDPOINT, META_VIDEO_KEY_FILE } from "./meta-video-client.js";
+import { META_VIDEO_MODEL } from "../public/meta-video.js";
 import {
   canonicalShotVideoResolution,
   isShotVideoResolutionOption,
@@ -25,10 +28,10 @@ export { LOCAL_H3_MODEL_PRESETS, LOCAL_H3_VIDEO_MODELS, localH3ModelPreset };
 // 但 API Key 各自只在本区域有效——用哪个区域由用户配置显式决定，不做推断。
 export const MINIMAX_H3_ENDPOINT = "https://api.minimaxi.com/v2/video_generation";
 
-// 镜头视频供应商：云端 Seedance 2.0 与 MiniMax H3，加上本地 H3（ComfyUI，2026-10-25）。
+// 镜头视频供应商包括云端 API、本地 ComfyUI 和用户选定的 Meta AI 标签页。
 // 2026-10-11 删除的可灵与自定义 VideoHTTP 不在其中；本地 H3 不读自由格式的请求体模板，不是 VideoHTTP 的翻版。
-export const SHOT_VIDEO_PROVIDERS = Object.freeze(["Seedance", "MiniMax", "LocalH3"]);
-export const SHOT_VIDEO_PROVIDER_NAMES_TEXT = "Seedance、MiniMax 或 LocalH3（本地 H3）";
+export const SHOT_VIDEO_PROVIDERS = Object.freeze(["Seedance", "MiniMax", "LocalH3", "MetaAI"]);
+export const SHOT_VIDEO_PROVIDER_NAMES_TEXT = "Seedance、MiniMax、LocalH3（本地 H3）或 Meta AI";
 
 // 本地 H3 出片前先调 MiniMax 托管的 Context-IR 改写提示词（与云端 H3 同一个预处理），
 // 默认等它 10 分钟；ComfyUI 出片默认等 30 分钟（A100 40G 上 20 步实测 5 秒约 7 分钟、9 秒约 20 分钟，
@@ -64,6 +67,7 @@ export function isShotVideoGenerationModeSupported(provider, mode) {
 
 export function normalizeShotVideoProvider(value = "") {
   const normalized = String(value || "").trim().toLowerCase();
+  if (["metaai", "meta ai"].includes(normalized)) return "MetaAI";
   if (["seedance", "volcengine", "ark", "modelark", "dreamina"].includes(normalized)) return "Seedance";
   // 「h3」仍指云端 MiniMax H3；本地 H3 只认带 local 的写法，免得两者混成一家。
   if (["minmax", "minimax", "minimaxi", "hailuo", "hailuoai", "h3"].includes(normalized)) return "MiniMax";
@@ -74,6 +78,7 @@ export function normalizeShotVideoProvider(value = "") {
 export function inferShotVideoProvider({ model = "", preset = "" } = {}) {
   const modelName = String(model || "").trim();
   const presetName = String(preset || "").trim().toLowerCase();
+  if (modelName === META_VIDEO_MODEL) return "MetaAI";
   if (/^(?:doubao|dreamina)-seedance-/iu.test(modelName) || /(?:seedance|modelark|dreamina)/u.test(presetName)) return "Seedance";
   if (LOCAL_H3_VIDEO_MODELS.includes(modelName) || presetName === "local_h3_comfyui") return "LocalH3";
   if (/^minimax-h3$/iu.test(modelName) || /(?:minimax|hailuo|h3_video)/u.test(presetName)) return "MiniMax";
@@ -131,6 +136,9 @@ export function resolveShotVideoSetting(input = {}, env = process.env) {
 
 export function shotVideoRuntimeConfig(provider, env = process.env, requestedModel = "") {
   const normalized = normalizeShotVideoProvider(provider);
+  if (normalized === "MetaAI") {
+    return { provider: normalized, model: clean(requestedModel) || META_VIDEO_MODEL, endpoint: META_VIDEO_ENDPOINT, localKeyConfigured: existsSync(META_VIDEO_KEY_FILE), pollTimeoutMs: 17 * 60000 };
+  }
   if (normalized === "MiniMax") {
     const model = clean(requestedModel || env.MINIMAX_VIDEO_MODEL) || MINIMAX_VIDEO_MODELS[0];
     return {
@@ -300,6 +308,7 @@ export function resolveShotVideoRequestResolution({
 const SHOT_VIDEO_MODELS_BY_PROVIDER = Object.freeze({
   Seedance: SEEDANCE_VIDEO_MODELS,
   MiniMax: MINIMAX_VIDEO_MODELS,
+  MetaAI: [META_VIDEO_MODEL],
   LocalH3: LOCAL_H3_VIDEO_MODELS
 });
 
@@ -308,7 +317,7 @@ export function shotVideoProviderCatalog(env = process.env) {
     const runtime = shotVideoRuntimeConfig(provider, env);
     const modelIds = SHOT_VIDEO_MODELS_BY_PROVIDER[provider];
     const directConfigured = Boolean(runtime.endpoint && runtime.apiKey && runtime.model);
-    const configured = Boolean(runtime.configPath || directConfigured);
+    const configured = Boolean(runtime.localKeyConfigured || runtime.configPath || directConfigured);
     return [provider, {
       configured,
       defaultModel: runtime.model,
@@ -374,6 +383,7 @@ export function assertShotVideoDurationSupported(provider, model, durationSecond
 export function isShotVideoModelAllowed(provider, model) {
   const normalized = normalizeShotVideoProvider(provider);
   const modelName = clean(model);
+  if (normalized === "MetaAI") return modelName === META_VIDEO_MODEL;
   if (normalized === "Seedance") return /^doubao-seedance-2-0(?:-(?:fast|mini))?-\d{6}$/iu.test(modelName);
   if (normalized === "MiniMax") return modelName === "MiniMax-H3";
   if (normalized === "LocalH3") return LOCAL_H3_VIDEO_MODELS.includes(modelName);

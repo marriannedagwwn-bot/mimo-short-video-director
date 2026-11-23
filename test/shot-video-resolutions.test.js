@@ -77,7 +77,7 @@ test("没选分辨率时的默认值与来源：环境变量、代码默认、�
   assert.equal(shotVideoRuntimeConfig("Seedance", {}).resolution, "720p");
   assert.equal(shotVideoRuntimeConfig("MiniMax", {}).resolution, "2K");
   // 已删除的供应商没有运行配置：明确报错，不回落成任何一家的默认值。
-  assert.throws(() => shotVideoRuntimeConfig("Kling", {}, "kling-v3"), /不支持镜头视频供应商「Kling」：只支持 Seedance、MiniMax 或 LocalH3（本地 H3）/u);
+  assert.throws(() => shotVideoRuntimeConfig("Kling", {}, "kling-v3"), /不支持镜头视频供应商「Kling」：只支持 Seedance、MiniMax、LocalH3（本地 H3）或 Meta AI/u);
 });
 
 test("/api/health 用的供应商目录给出每个模型的默认分辨率", () => {
@@ -85,7 +85,7 @@ test("/api/health 用的供应商目录给出每个模型的默认分辨率", ()
   assert.deepEqual(catalog.Seedance.resolutionDefaults["doubao-seedance-2-0-260128"], { value: "1080p", source: "env", error: "" });
   assert.match(catalog.Seedance.resolutionDefaults["doubao-seedance-2-0-fast-260128"].error, /不适用于/u);
   assert.deepEqual(catalog.MiniMax.resolutionDefaults["MiniMax-H3"], { value: "768P", source: "env", error: "" });
-  assert.deepEqual(Object.keys(catalog), ["Seedance", "MiniMax", "LocalH3"], "目录里是 Seedance、MiniMax 与本地 H3");
+  assert.deepEqual(Object.keys(catalog), ["Seedance", "MiniMax", "LocalH3", "MetaAI"], "目录里是 Seedance、MiniMax 与本地 H3");
 });
 
 test("校验一次请求：合法就用；不在清单、模型没有这个参数、默认值配错，各自报错（400）", () => {

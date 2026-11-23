@@ -275,11 +275,14 @@ function startPipelineAction(facts) {
   const minCalls = isStory
     ? (facts.storyMode === "fullStoryText" ? DIRECTOR_AGENT_MIN_TEXT_CALLS.storyPipelineFullText : DIRECTOR_AGENT_MIN_TEXT_CALLS.storyPipelineCharacterOnly)
     : DIRECTOR_AGENT_MIN_TEXT_CALLS.directorPipeline;
+  const themeModel = isStory ? "" : facts.models.candidates;
   return action("startPipeline", [], {
     label,
     cost: { kind: "text", minCalls, model: facts.models.pipeline, lastUsage: facts.usage.pipeline || null,
       note: continuing ? "已完成的步骤不重跑，没跑完的那一步会重新计费" : "" },
-    guard: { ...commonGuard(facts), setupReady: facts.setup.ready, continuing, pipelineDone: facts.pipeline.done }
+    details: themeModel ? [`主题变体将使用 ${themeModel}`] : [],
+    guard: { ...commonGuard(facts), setupReady: facts.setup.ready, continuing, pipelineDone: facts.pipeline.done,
+      model: facts.models.pipeline, themeModel }
   });
 }
 
@@ -288,7 +291,8 @@ function regenerateCandidatesAction(facts) {
     label: facts.scriptVariants ? "换一批剧本" : "换一批故事候选",
     cost: { kind: "text", minCalls: DIRECTOR_AGENT_MIN_TEXT_CALLS.variants, model: facts.models.candidates, lastUsage: facts.usage.variants || null,
       note: "现在这批候选会被替换" },
-    guard: { ...commonGuard(facts), candidates: facts.candidates.map((candidate) => candidate.id), candidatesRevision: facts.candidatesRevision }
+    guard: { ...commonGuard(facts), candidates: facts.candidates.map((candidate) => candidate.id), candidatesRevision: facts.candidatesRevision,
+      model: facts.models.candidates }
   });
 }
 

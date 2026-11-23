@@ -31,6 +31,7 @@ export const PROVIDER_ERROR_DOC_URLS = Object.freeze({
   Jimeng: "https://www.volcengine.com/docs/82379/1299023",
   Qwen: "https://help.aliyun.com/zh/model-studio/error-code",
   DeepSeek: "https://api-docs.deepseek.com/quick_start/error_codes",
+  Gemini: "https://aistudio.google.com/docs/api-errors",
   MiMo: "https://mimo.mi.com/docs/zh-CN/api/guidance/error-codes",
   Claude: "https://platform.claude.com/docs/en/api/errors"
 });
@@ -236,7 +237,15 @@ const PROVIDER_CODE_TABLES = Object.freeze({
 const PROVIDER_STATUS_TABLES = Object.freeze({
   DeepSeek: DEEPSEEK_STATUS,
   MiMo: MIMO_STATUS,
-  Claude: CLAUDE_STATUS
+  Claude: CLAUDE_STATUS,
+  Gemini: Object.freeze({
+    400: entry("Gemini 拒绝了请求", "检查 Google 返回的参数或项目配置说明。"),
+    401: entry("Gemini 鉴权失败", "检查 GEMINI_API_KEY 是否有效。"),
+    403: entry("没有 Gemini 调用权限", "检查 Google 项目权限和 API Key 限制。"),
+    404: entry("Gemini 型号或资源不存在", "核对 GEMINI_MODEL 和账号可用的模型。"),
+    429: entry("Gemini 请求达到限额", "检查 AI Studio 配额和速率限制。", true),
+    503: entry("Gemini 暂时不可用", "稍后重试。", true)
+  })
 });
 
 const PROVIDER_ALIASES = Object.freeze({
@@ -250,6 +259,7 @@ const PROVIDER_ALIASES = Object.freeze({
   qwen: "Qwen",
   dashscope: "Qwen",
   deepseek: "DeepSeek",
+  gemini: "Gemini",
   mimo: "MiMo",
   claude: "Claude",
   anthropic: "Claude"

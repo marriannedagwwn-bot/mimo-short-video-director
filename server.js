@@ -1,12 +1,15 @@
 import http from "node:http";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { metaVideoReferenceIssue } from "./public/meta-video.js";
+import { metaVideoStatus } from "./src/meta-video-client.js";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { loadEnv, getConfig, resolveDefaultLlmProvider } from "./src/config.js";
 import { initializeSystemProxy } from "./src/system-proxy.js";
 import { MimoClient } from "./src/mimo-client.js";
 import { QwenClient } from "./src/qwen-client.js";
+import { GeminiClient } from "./src/gemini-client.js";
 import { DeepSeekClient } from "./src/deepseek-client.js";
 import { ClaudeClient } from "./src/claude-client.js";
 import { JimengImageClient, JimengImageConfigError, JimengImageProviderError, buildCharacterReferenceImagePrompt } from "./src/jimeng-client.js";
@@ -209,7 +212,10 @@ const claudeClient = config.claude.enabled ? new ClaudeClient(config.claude) : n
 const jimengClient = config.jimeng.enabled ? new JimengImageClient(config.jimeng) : null;
 const stageDefaults = buildStageDefaults(config, { mimoClient, qwenClient });
 const modelStages = buildModelStages(stageDefaults, config);
-const clients = { MiMo: mimoClient, Qwen: qwenClient, DeepSeek: deepseekClient, Claude: claudeClient };
+const clients = {
+  MiMo: mimoClient, Qwen: qwenClient, DeepSeek: deepseekClient, Claude: claudeClient,
+  Gemini: config.gemini.enabled ? new GeminiClient(config.gemini) : null
+};
 const attemptStore = new AttemptStore();
 const productionRunCoordinator = new ProductionRunCoordinator();
 const productionStateStore = new ProductionStateStore({
@@ -1803,6 +1809,10 @@ function shotVideoTaskDefinition({ projectId, runId, input }) {
   const setting = shotVideoRequestSetting(input);
   const resolution = shotVideoRequestResolution(input, setting);
   // 本地 H3 第一版不接参考视频：建任务之前就 400，不建任务、不调 Context-IR。
+  if (setting.provider === "MetaAI") {
+    const issue = metaVideoReferenceIssue(input.referenceAssets || []);
+    if (issue) throw new ProductionStateError(issue, { code: "META_VIDEO_REFERENCE_UNSUPPORTED", httpStatus: 400 });
+  }
   if (setting.provider === "LocalH3" && (input.referenceAssets || []).some((asset) => String(asset?.mediaType || "").toLowerCase() === "video")) {
     throw new ProductionStateError(LOCAL_H3_VIDEO_REFERENCE_UNSUPPORTED_MESSAGE, {
       code: LOCAL_H3_VIDEO_REFERENCE_UNSUPPORTED_CODE,
@@ -2331,7 +2341,8 @@ const server = http.createServer(async (request, response) => {
           mimoGenerationMs: config.mimo.requestTimeoutMs,
           deepseekGenerationMs: config.deepseek.requestTimeoutMs,
           // Claude 流式、不设总时长，这里报的是空闲超时。
-          claudeStreamIdleMs: config.claude.streamIdleTimeoutMs
+          claudeStreamIdleMs: config.claude.streamIdleTimeoutMs,
+          geminiStreamIdleMs: config.gemini.streamIdleTimeoutMs
         }
       });
     }
@@ -2521,18 +2532,13 @@ function buildStageDefaults(config, { mimoClient = null, qwenClient = null } = {
     Qwen: stageDefaultsFor("Qwen", config),
     MiMo: stageDefaultsFor("MiMo", config),
     DeepSeek: stageDefaultsFor("DeepSeek", config),
-    Claude: stageDefaultsFor("Claude", config)
+    Claude: stageDefaultsFor("Claude", config),
+    Gemini: stageDefaultsFor("Gemini", config)
   }));
 }
 
 function stageDefaultsFor(provider, config) {
-  const source = provider === "Qwen"
-    ? config.qwen
-    : provider === "DeepSeek"
-      ? config.deepseek
-      : provider === "Claude"
-        ? config.claude
-        : config.mimo;
+  const source = config[provider.toLowerCase()];
   return {
     analysis: stageSetting(provider, source.analysisModel || source.videoModel || source.model, source.analysisMaxCompletionTokens || source.maxCompletionTokens),
     reconstruction: stageSetting(provider, source.reconstructionModel || source.videoModel || source.model, source.reconstructionMaxCompletionTokens || source.maxCompletionTokens),
@@ -2713,6 +2719,7 @@ async function healthByProvider(clients, config) {
     MiMo: { client: clients.MiMo, model: config.mimo.model, media: mediaSettingsForProvider("MiMo", config) },
     Qwen: { client: clients.Qwen, model: config.qwen.model, media: mediaSettingsForProvider("Qwen", config) },
     DeepSeek: { client: clients.DeepSeek, model: config.deepseek.model, media: mediaSettingsForProvider("DeepSeek", config) },
+    Gemini: { client: clients.Gemini, model: config.gemini.model, media: mediaSettingsForProvider("Gemini", config) },
     Claude: { client: clients.Claude, model: config.claude.model, media: mediaSettingsForProvider("Claude", config) }
   }).map(async ([provider, value]) => {
     const health = value.client
@@ -2728,6 +2735,15 @@ async function healthByProvider(clients, config) {
       modelIds: Array.isArray(health.modelIds) ? health.modelIds : []
     }];
   }));
+  const videoCatalog = shotVideoProviderCatalog();
+  if (videoCatalog.MetaAI.configured) {
+    try {
+      await metaVideoStatus();
+      Object.assign(videoCatalog.MetaAI, { reachable: true, status: 200 });
+    } catch (error) {
+      videoCatalog.MetaAI.reason = error.message;
+    }
+  }
   return {
     ...Object.fromEntries(entries),
     Jimeng: {
@@ -2737,8 +2753,7 @@ async function healthByProvider(clients, config) {
       modelAvailable: config.jimeng.enabled,
       status: 0
     },
-    // 镜头视频只剩 Seedance 与 MiniMax（2026-10-11 删除可灵与自定义 VideoHTTP）。
-    ...shotVideoProviderCatalog()
+    ...videoCatalog
   };
 }
 
@@ -2766,6 +2781,7 @@ function compactHealth(health = {}) {
 }
 
 function mediaSettingsForProvider(provider, config) {
+  if (provider === "Gemini") return { mediaMode: config.gemini.mediaMode, nativeVideoMaxBytes: config.gemini.nativeVideoMaxBytes };
   if (provider === "DeepSeek" || provider === "Claude") {
     return {
       mediaMode: "text-only",

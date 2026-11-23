@@ -5,6 +5,7 @@ import {
   QWEN_OUTPUT_TOKEN_CEILING
 } from "./output-token-ceilings.js";
 import { CLAUDE_DEFAULT_BASE_URL, CLAUDE_DEFAULT_MODEL } from "./claude-client.js";
+import { GEMINI_DEFAULT_MODEL, GEMINI_INLINE_VIDEO_BYTES } from "./gemini-client.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -249,6 +250,16 @@ export function getConfig() {
       maxPixels: qwenMaxPixels,
       totalPixels: qwenTotalPixels,
       enabled: Boolean(qwenBaseUrl && (process.env.QWEN_API_KEY?.trim() || process.env.DASHSCOPE_API_KEY?.trim()))
+    },
+    gemini: {
+      apiKey: process.env.GEMINI_API_KEY?.trim() || "",
+      enabled: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      model: process.env.GEMINI_MODEL?.trim() || GEMINI_DEFAULT_MODEL,
+      maxCompletionTokens: Math.round(clampNumber(process.env.GEMINI_MAX_OUTPUT_TOKENS, 65536, 1024, 65536)),
+      streamIdleTimeoutMs: Math.round(clampNumber(process.env.GEMINI_STREAM_IDLE_TIMEOUT_MS, 120000, 10000, 900000)),
+      analysisMaxCompletionTokens: ANALYSIS_OUTPUT_TOKEN_DEFAULT,
+      mediaMode: "auto",
+      nativeVideoMaxBytes: GEMINI_INLINE_VIDEO_BYTES
     },
     deepseek: {
       baseUrl: deepseekBaseUrl,

@@ -1,3 +1,4 @@
+import { metaVideoReferenceIssue } from "../public/meta-video.js";
 import fs from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
 import os from "node:os";
@@ -128,7 +129,11 @@ export async function generateShotVideo(options = {}) {
   ) {
     throw new ShotVideoConfigError("上一镜抽帧缺少当前 Plan 签发的受信视频来源。");
   }
-  if (!providerAuthConfigured(config, providerRuntime)) {
+  if (videoProvider === "MetaAI") {
+    const issue = metaVideoReferenceIssue(options.referenceAssets || []);
+    if (issue) throw new ShotVideoConfigError(issue);
+    if (!providerRuntime.localKeyConfigured) throw new ShotVideoConfigError("请先启动 Mac 上的 Meta AI 本地视频接口。");
+  } else if (!providerAuthConfigured(config, providerRuntime)) {
     throw new ShotVideoConfigError(localH3Runtime
       ? "未配置 MINIMAX_API_KEY：本地 H3 出片前要先调 MiniMax 的 Context-IR 预处理提示词。"
       : `未配置 ${videoProvider} API Key。请设置对应 provider API Key，或在 provider config 中提供认证信息。`);
@@ -236,6 +241,7 @@ export async function generateShotVideo(options = {}) {
         prompt: effectiveVideoPrompt,
         resolution: resolution.explicit ? resolution.value : ""
       });
+      if (videoProvider === "MetaAI") request.metaRequestId = randomUUID();
       if (localH3Runtime && localH3ContextIr) request.contextIr = localH3ContextIr;
       const providerTimeoutMs = Number(providerRuntime.pollTimeoutMs || config.pollTimeoutMs || 900_000);
       await beforeDurableProviderCall(`video_provider_candidate_${index + 1}`, providerTimeoutMs);

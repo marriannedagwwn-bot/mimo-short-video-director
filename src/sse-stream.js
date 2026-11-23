@@ -73,7 +73,7 @@ export function degenerationError(streamName, hit, { contentLength = 0, reasonin
  *        SseStreamDegenerateError。默认开启；关掉只给测试用。
  * @returns {Promise<{content,reasoningContent,finishReason,id,usage,raw,chunks}>}
  */
-export async function readSseCompletion(body, { maxRawChars = DEFAULT_MAX_RAW_CHARS, onProgress = null, detectDegeneration = true } = {}) {
+export async function readSseCompletion(body, { maxRawChars = DEFAULT_MAX_RAW_CHARS, onProgress = null, detectDegeneration = true, decodeEvent = null } = {}) {
   if (!body) throw new TypeError("readSseCompletion 需要可读的响应体");
 
   const decoder = new TextDecoder("utf-8");
@@ -102,15 +102,29 @@ export async function readSseCompletion(body, { maxRawChars = DEFAULT_MAX_RAW_CH
     }
   };
 
+  let nativeData = [];
   const handleLine = (line) => {
     const trimmed = line.trim();
     // SSE 注释行（心跳）与事件名行都不承载数据
+    if (decodeEvent) {
+      // 原生 SSE 的一个事件可以含多行 data，由空行结束。
+      if (trimmed.startsWith("data:")) nativeData.push(trimmed.slice(5).trimStart());
+      else if (!trimmed && nativeData.length) {
+        const payload = nativeData.join("\n");
+        nativeData = [];
+        handlePayload(payload);
+      }
+      return;
+    }
     if (!trimmed || trimmed.startsWith(":") || /^(event|id|retry):/u.test(trimmed)) return;
     if (!trimmed.startsWith("data:")) return;
 
-    const payload = trimmed.slice(5).trim();
+    handlePayload(trimmed.slice(5).trim());
+  };
+
+  const handlePayload = (payload) => {
     if (!payload) return;
-    if (payload === "[DONE]") {
+    if (payload === "[DONE]" && !decodeEvent) {
       sawDone = true;
       return;
     }
@@ -119,8 +133,9 @@ export async function readSseCompletion(body, { maxRawChars = DEFAULT_MAX_RAW_CH
 
     let event;
     try {
-      event = JSON.parse(payload);
-    } catch {
+      event = decodeEvent ? decodeEvent(payload) : JSON.parse(payload);
+    } catch (error) {
+      if (decodeEvent) throw error;
       // 单个数据块不是 JSON 不足以判定整流失败：跳过它，让结束判定去裁决。
       return;
     }
@@ -187,7 +202,7 @@ export async function readSseCompletion(body, { maxRawChars = DEFAULT_MAX_RAW_CH
     consume(decoder.decode());
   } catch (error) {
     // 死循环是我们主动叫停的：关掉底层连接，别让供应商继续往外吐、继续计费。
-    if (error instanceof SseStreamDegenerateError) {
+    if (error instanceof SseStreamDegenerateError || decodeEvent) {
       if (reader) await reader.cancel(error).catch(() => {});
       else if (typeof body.return === "function") await Promise.resolve(body.return()).catch(() => {});
     }
@@ -198,6 +213,8 @@ export async function readSseCompletion(body, { maxRawChars = DEFAULT_MAX_RAW_CH
     handleLine(buffer);
     buffer = "";
   }
+
+  if (nativeData.length) handleLine("");
 
   const keptRaw = truncateRaw(raw, maxRawChars);
 

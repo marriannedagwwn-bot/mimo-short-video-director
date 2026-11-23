@@ -243,7 +243,11 @@ export class WorkflowService {
     const defaults = this.stageDefaults[stage] || {};
     const override = stageOverride(input, stage);
     const provider = canonicalProvider(override.provider || defaults.provider);
-    let model = String(override.model || defaults.model || "").trim();
+    if (provider === "Gemini" && stage === DIRECTOR_AGENT_STAGE) {
+      throw new InputError("导演助手要求关闭思考，请给此阶段选择支持此设置的供应商。");
+    }
+    const providerModel = provider === "Gemini" ? this.clients.Gemini?.config?.model : "";
+    let model = String(override.model || providerModel || defaults.model || "").trim();
     if (requiresMediaModel(stage) && provider === "Qwen" && isKnownQwenTextOnlyModel(model)) {
       const fallbackModel = String(defaults.model || "").trim();
       if (fallbackModel && !isKnownQwenTextOnlyModel(fallbackModel)) model = fallbackModel;
@@ -617,10 +621,10 @@ export class WorkflowService {
    * 素材（接触表图片、转写稿）由后台任务在本机做好再交进来（src/reference-rewrite-materials.js），
    * 这里只负责验签角色边界、调模型与校验；id、format、schemaVersion 由调用方签发（sealScriptThemeVariants）。
    * 不给模型看 MiMo 写的分析、还原与简报正文；它们只用来验角色边界的签名。
-   * 只允许 Claude 与 MiMo；Claude 是全工作流唯一收图的阶段（经 requestCompletion 的 frames）。
+   * 各供应商经 requestCompletion 的 frames 逐张接收图片。这是 Claude 在工作流中唯一收图的阶段。
    * 走 coordinator，最多 2 次调用、禁止第三次；重试只发校验诊断，不把失败的输出发回去。审核拦截不重试。
    */
-  // 主题变体要看图：只能是 Claude 或 MiMo，而且要配置好。服务端建 AI 导演任务前也用它先查一遍。
+  // 服务端建 AI 导演任务前也用这份许可清单和配置检查。
   assertScriptVariantsStage(settings) {
     if (!REFERENCE_REWRITE_PROVIDERS.includes(settings.provider)) {
       throw new InputError(`主题变体要看接触表图片，只能用 ${REFERENCE_REWRITE_PROVIDERS.join(" 或 ")}，当前选的是 ${settings.provider || "未指定"}；请在模型设置里给「主题变体」换回来。`);
@@ -664,10 +668,14 @@ export class WorkflowService {
           model: settings.model,
           maxCompletionTokens: settings.maxCompletionTokens,
           requestTimeoutMs: settings.requestTimeoutMs,
-          // Claude 用结构化输出与本阶段的 effort；MiMo 用约束解码。两家各自忽略对方的字段。
-          ...(claude
-            ? { effort: settings.effort || "", claudeResponseSchema: { name: REFERENCE_REWRITE_MODEL_SCHEMA_NAME, schema: referenceRewriteClaudeSchema() } }
-            : { responseSchema: { name: REFERENCE_REWRITE_MODEL_SCHEMA_NAME, schema: referenceRewriteMimoSchema(materials.count) } })
+          // Gemini 客户端启用原生 JSON 模式，三家输出共用下方的剧本校验。
+          ...(claude && {
+            effort: settings.effort || "",
+            claudeResponseSchema: { name: REFERENCE_REWRITE_MODEL_SCHEMA_NAME, schema: referenceRewriteClaudeSchema() }
+          }),
+          ...(settings.provider === "MiMo" && {
+            responseSchema: { name: REFERENCE_REWRITE_MODEL_SCHEMA_NAME, schema: referenceRewriteMimoSchema(materials.count) }
+          })
         },
         provider: settings.provider || "",
         stage: REFERENCE_REWRITE_STAGE,
@@ -2183,6 +2191,7 @@ export class WorkflowService {
 
   assertStageClient(settings, label) {
     if (settings.client) return;
+    if (settings.provider === "Gemini") throw new InputError(label + "选择了 Gemini，请在服务端配置 GEMINI_API_KEY 并重启。");
     throw new InputError(`${label} 选择了 ${settings.provider || "未知 provider"}，但该 provider 未配置或不可用。`);
   }
 }
@@ -2627,6 +2636,7 @@ function canonicalProvider(provider = "") {
   if (/qwen|千问|通义/iu.test(value)) return "Qwen";
   if (/mimo|小米/iu.test(value)) return "MiMo";
   if (/deepseek|深度求索/iu.test(value)) return "DeepSeek";
+  if (/^gemini$/iu.test(value)) return "Gemini";
   if (/claude|anthropic/iu.test(value)) return "Claude";
   return value;
 }

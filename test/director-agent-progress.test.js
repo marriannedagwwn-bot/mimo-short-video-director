@@ -130,6 +130,10 @@ test("参考视频入口：已有候选时绝不提「开始 AI 导演」（那�
   assert.equal(fresh.next.cost.minCalls, DIRECTOR_AGENT_MIN_TEXT_CALLS.directorPipeline);
   const failed = deriveDirectorProgress(videoFacts({ candidates: [], pipeline: { done: false, failure: { id: "t1" } } }));
   assert.equal(failed.next.label, "继续 AI 导演");
+  const changedModel = deriveDirectorProgress(videoFacts({ candidates: [], pipeline: { done: false, failure: { id: "t1" } },
+    models: { candidates: "gemini-3.8-flash" } }));
+  assert.ok(changedModel.next.details.some((line) => line.includes("主题变体") && line.includes("gemini-3.8-flash")));
+  assert.notEqual(changedModel.next.guard, failed.next.guard);
 });
 
 test("挑故事候选只做成按钮：没有下一步建议，也不进发给模型的清单", () => {

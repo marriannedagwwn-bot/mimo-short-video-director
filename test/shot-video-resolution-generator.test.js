@@ -171,7 +171,7 @@ test("点名已删除的可灵或 VideoHTTP：在调用 worker 之前明确失�
       videoOutputProbe: async () => 5,
       shot: seedanceShot
     }), (error) => error instanceof ShotVideoConfigError
-      && error.message === `不支持镜头视频供应商“${videoProvider}”：只支持 Seedance、MiniMax 或 LocalH3（本地 H3）。`);
+      && error.message === `不支持镜头视频供应商“${videoProvider}”：只支持 Seedance、MiniMax、LocalH3（本地 H3）或 Meta AI。`);
   }
   assert.equal(workerCalls, 0);
 });

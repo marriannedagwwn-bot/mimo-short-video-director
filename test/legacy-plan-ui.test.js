@@ -159,7 +159,7 @@ test("镜头视频供应商是 Seedance / MiniMax / 本地 H3，没选过时兜�
   app.openModelSettings();
   const row = app.elements.modelStageList.innerHTML.match(/<div class="model-stage-row" data-model-stage="shotVideo">([\s\S]*?)<\/select>/u)?.[1];
   assert.ok(row, "模型设置里有镜头视频这一行");
-  assert.deepEqual([...row.matchAll(/<option value="([^"]+)"/gu)].map((match) => match[1]), ["Seedance", "MiniMax", "LocalH3"]);
+  assert.deepEqual([...row.matchAll(/<option value="([^"]+)"/gu)].map((match) => match[1]), ["Seedance", "MiniMax", "LocalH3", "MetaAI"]);
   assert.match(row, /<option value="Seedance" selected>/u);
   assert.doesNotMatch(app.elements.modelStageList.innerHTML, /Kling|VideoHTTP|可灵/u);
 });

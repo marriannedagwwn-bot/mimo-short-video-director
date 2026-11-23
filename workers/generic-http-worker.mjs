@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { executeMetaVideo } from "./meta-ai-video.mjs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -144,6 +145,7 @@ async function executeRequest(request, options, config) {
   if (config.bodyTemplates?.[request.capability] || config.bodyTemplate) {
     throw new Error("供应商配置里的 bodyTemplate / bodyTemplates 只用于已删除的自定义 VideoHTTP 供应商，Seedance / MiniMax / 本地 H3 不支持自定义请求体模板。");
   }
+  if (config.videoProvider === "MetaAI") return executeMetaVideo(request, options);
   if (config.videoProvider === "LocalH3") return executeLocalH3Request(request, options, config);
   const endpoint = endpointFor(request.capability, config);
   if (!endpoint) throw new Error(`缺少 ${request.capability || "unknown"} 的 HTTP endpoint`);

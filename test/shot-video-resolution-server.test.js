@@ -36,13 +36,19 @@ test("镜头视频：分辨率不合法时在建任务之前就 400；合法值�
     assert.equal(invalid.status, 400);
     assert.equal(invalid.json.code, "SHOT_VIDEO_RESOLUTION_INVALID");
     assert.match(invalid.json.error, /只支持 480p \/ 720p，本次请求为「1080p」/u);
+    const meta = { provider: "MetaAI", model: "meta-ai-web-video" };
+    const metaAudio = await post(runtime, shotInput({ modelOverrides: { shotVideo: meta }, referenceAssets: [{ mediaType: "audio" }] }));
+    assert.equal(metaAudio.status, 400);
+    assert.equal(metaAudio.json.code, "META_VIDEO_REFERENCE_UNSUPPORTED");
+    const metaResolution = await post(runtime, shotInput({ modelOverrides: { shotVideo: meta }, resolution: "720p" }));
+    assert.equal(metaResolution.json.code, "SHOT_VIDEO_RESOLUTION_UNSUPPORTED");
     const wrongCase = await post(runtime, shotInput({ modelOverrides: { shotVideo: SEEDANCE }, resolution: "1080P" }));
     assert.equal(wrongCase.json.code, "SHOT_VIDEO_RESOLUTION_INVALID");
     // 已删除的可灵：在分辨率校验之前就按不支持的供应商拒绝，不改用默认供应商。
     const removedProvider = await post(runtime, shotInput({ modelOverrides: { shotVideo: { provider: "Kling", model: "kling-v2-1" } }, resolution: "720p" }));
     assert.equal(removedProvider.status, 400);
     assert.equal(removedProvider.json.code, "SHOT_VIDEO_CONFIG_INVALID");
-    assert.match(removedProvider.json.error, /不支持镜头视频供应商“Kling”：只支持 Seedance、MiniMax 或 LocalH3（本地 H3）/u);
+    assert.match(removedProvider.json.error, /不支持镜头视频供应商“Kling”：只支持 Seedance、MiniMax、LocalH3（本地 H3）或 Meta AI/u);
     // 本地 H3（2026-10-25）：只有 768P；第一版不接参考视频。两者都在建任务之前 400。
     const localH3 = { provider: "LocalH3", model: "minimax_h3_ref2va_pruned_int8_convrot" };
     const local2K = await post(runtime, shotInput({ modelOverrides: { shotVideo: localH3 }, resolution: "2K" }));

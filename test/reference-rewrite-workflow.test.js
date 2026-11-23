@@ -1,13 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { WorkflowService } from "../src/workflow.js";
+import { GeminiClient, GEMINI_DEFAULT_MODEL } from "../src/gemini-client.js";
 import { InputError } from "../src/validation.js";
 import { ModelPipelineError } from "../src/model-errors.js";
 import { REFERENCE_REWRITE_SYSTEM_PROMPT } from "../src/reference-rewrite-prompts.js";
 import { REFERENCE_REWRITE_STAGE } from "../public/reference-rewrite.js";
 import { validRewrite } from "./helpers/reference-rewrite-fixture.js";
 
-// 主题变体的剧本格式（2026-10-24）的模型调用：先验签角色边界；只允许 Claude 与 MiMo；
+// 主题变体的剧本格式（2026-10-24）的模型调用：先验签角色边界，再向选定的供应商发送接触表。
 // Claude 收图并带 effort 与结构化输出；走 coordinator，最多 2 次调用，重试只发诊断。
 
 const sheet = "data:image/jpeg;base64,/9j/AAAA";
@@ -128,12 +129,44 @@ test("MiMo：发约束解码 Schema（按候选数量锁篇数），不带 effor
   assert.equal(settings.effort, "");
 });
 
-test("只能用 Claude 或 MiMo：页面改成别家时在调模型之前 InputError；Claude 没配置时如实报未配置", async () => {
+test("显式切到 Gemini 时，接触表和剧本提示词进入原生请求，结果记录选定型号", async (t) => {
+  const input = baseInput();
+  const choice = { provider: "Gemini", model: "gemini-test-vision" };
+  const client = new GeminiClient({ model: GEMINI_DEFAULT_MODEL, maxCompletionTokens: 8192, apiKey: "test-key" });
+  const workflow = new WorkflowService({ ...keys, clients: { Gemini: client } });
+  const requests = [];
+  const drafts = validRewrite();
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    requests.push({ url, body: JSON.parse(init.body) });
+    const candidate = { content: { parts: [{ text: JSON.stringify(drafts) }] }, finishReason: "STOP" };
+    return new Response("data: " + JSON.stringify({ candidates: [candidate] }) + "\n\n");
+  });
+  const { result, metadata, settings } = await workflow.createScriptVariants({
+    ...input, modelOverrides: { [REFERENCE_REWRITE_STAGE]: choice }
+  });
+  assert.equal(requests.length, 1);
+  const [{ url, body }] = requests;
+  assert.equal(url, `https://generativelanguage.googleapis.com/v1beta/models/${choice.model}:streamGenerateContent?alt=sse`);
+  assert.equal(body.systemInstruction.parts[0].text, REFERENCE_REWRITE_SYSTEM_PROMPT);
+  const parts = body.contents[0].parts;
+  assert.deepEqual(parts.slice(0, -1), input.frames.map(() => ({ inlineData: { mimeType: "image/jpeg", data: "/9j/AAAA" } })));
+  assert.ok(parts.at(-1).text.includes(input.transcriptText));
+  assert.equal(body.generationConfig.responseMimeType, "application/json");
+  assert.equal(result.variants.length, input.count);
+  assert.deepEqual(settings, { ...choice, effort: "" });
+  assert.deepEqual(metadata.referenceRewrite, { ...choice, providerCalls: 1, rejections: [] });
+});
+
+test("供应商不支持接触表或所选客户端未配置时，在生成前报错", async () => {
   const { workflow, requests } = liveWorkflow([validRewrite()]);
   await assert.rejects(
     workflow.createScriptVariants({ ...baseInput(), modelOverrides: { [REFERENCE_REWRITE_STAGE]: { provider: "DeepSeek", model: "deepseek-v4-flash" } } }),
-    (error) => error instanceof InputError && /只能用 Claude 或 MiMo/u.test(error.message)
+    (error) => error instanceof InputError && /Claude.*MiMo.*Gemini/u.test(error.message)
   );
+  assert.equal(requests.length, 0);
+  await assert.rejects(workflow.createScriptVariants({
+    ...baseInput(), modelOverrides: { [REFERENCE_REWRITE_STAGE]: { provider: "Gemini", model: GEMINI_DEFAULT_MODEL } }
+  }), /GEMINI_API_KEY/u);
   assert.equal(requests.length, 0);
   // 默认是 Claude，但只配了 MiMo：不自动换成 MiMo。
   const onlyMimo = new WorkflowService({ ...keys, clients: { MiMo: { requestCompletion: async () => assert.fail("不该调用") } } });

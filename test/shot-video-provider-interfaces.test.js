@@ -446,13 +446,13 @@ test("没有显式配置时镜头视频兜底 Seedance；目录与供应商名�
   // 原来只配了可灵的旧环境变量时兜底是可灵；这些变量已不再读取，兜底改为 Seedance。
   // （VIDEO_HTTP_CONFIG 不在此列：它还会改变 Seedance / MiniMax 的请求体，见下一条，明确失败。）
   assert.deepEqual(shotVideoDefaultSetting({ KLING_API_KEY: "kling-key", KLING_VIDEO_MODEL: "kling-v3" }), seedanceDefault);
-  assert.deepEqual(Object.keys(shotVideoProviderCatalog({})), ["Seedance", "MiniMax", "LocalH3"]);
+  assert.deepEqual(Object.keys(shotVideoProviderCatalog({})), ["Seedance", "MiniMax", "LocalH3", "MetaAI"]);
   for (const name of ["Kling", "kling", "可灵", "VideoHTTP", "videohttp"]) assert.equal(normalizeShotVideoProvider(name), "", name);
   assert.equal(isShotVideoModelAllowed("Kling", "kling-v3"), false);
   assert.equal(isShotVideoModelAllowed("VideoHTTP", "custom-video-model"), false);
 });
 
-const REMOVED_PROVIDER_HINT = "可灵（Kling）与自定义 VideoHTTP 已于 2026-10-11 删除，请把 .env 里的 SHOT_VIDEO_PROVIDER 改成 Seedance、MiniMax 或 LocalH3（本地 H3）";
+const REMOVED_PROVIDER_HINT = "可灵（Kling）与自定义 VideoHTTP 已于 2026-10-11 删除，请把 .env 里的 SHOT_VIDEO_PROVIDER 改成 Seedance、MiniMax、LocalH3（本地 H3）或 Meta AI";
 
 test("SHOT_VIDEO_PROVIDER 还写着已删除的 Kling / VideoHTTP 时明确失败，不悄悄改用 Seedance", () => {
   for (const name of ["Kling", "VideoHTTP"]) {
@@ -462,7 +462,7 @@ test("SHOT_VIDEO_PROVIDER 还写着已删除的 Kling / VideoHTTP 时明确失�
     );
     assert.throws(
       () => shotVideoRuntimeConfig(name, {}),
-      new RegExp(`不支持镜头视频供应商「${name}」：只支持 Seedance、MiniMax 或 LocalH3（本地 H3）`, "u")
+      new RegExp(`不支持镜头视频供应商「${name}」：只支持 Seedance、MiniMax、LocalH3（本地 H3）或 Meta AI`, "u")
     );
   }
   assert.deepEqual(shotVideoDefaultSetting({ SHOT_VIDEO_PROVIDER: "MiniMax" }), { provider: "MiniMax", model: "MiniMax-H3" });
@@ -498,7 +498,7 @@ async function startServerExpectingFailure(t, env) {
   return { code, output };
 }
 
-test("服务启动：SHOT_VIDEO_PROVIDER 写着已删除的可灵 / VideoHTTP 时启动失败，并说明要改成 Seedance、MiniMax 或 LocalH3（本地 H3）", async (t) => {
+test("服务启动：SHOT_VIDEO_PROVIDER 写着已删除的可灵 / VideoHTTP 时启动失败，并说明要改成 Seedance、MiniMax、LocalH3（本地 H3）或 Meta AI", async (t) => {
   for (const name of ["Kling", "VideoHTTP"]) {
     const { code, output } = await startServerExpectingFailure(t, { SHOT_VIDEO_PROVIDER: name });
     assert.notEqual(code, 0, output);
@@ -622,7 +622,7 @@ test("worker 不接受已删除的供应商、首尾帧能力与自定义请求�
   for (const name of ["Kling", "VideoHTTP"]) {
     await assert.rejects(
       () => run(seedanceConfig, allReferenceVideoRequest({ provider: name, model: "kling-v3", artifacts })),
-      new RegExp(`不支持镜头视频供应商「${name}」：worker 只支持 Seedance、MiniMax 或 LocalH3（本地 H3）`, "u")
+      new RegExp(`不支持镜头视频供应商「${name}」：worker 只支持 Seedance、MiniMax、LocalH3（本地 H3）或 Meta AI`, "u")
     );
   }
   await assert.rejects(
@@ -638,7 +638,7 @@ test("worker 不接受已删除的供应商、首尾帧能力与自定义请求�
   );
   await assert.rejects(
     () => run(customConfig, { ...allReferenceVideoRequest({ provider: "", model: "", artifacts }) }),
-    /worker 请求没有指定供应商，配置里的 videoModel \/ providerPreset 也认不出是 Seedance、MiniMax 或 LocalH3（本地 H3） 中的哪一家/u
+    /worker 请求没有指定供应商，配置里的 videoModel \/ providerPreset 也认不出是 Seedance、MiniMax、LocalH3（本地 H3）或 Meta AI 中的哪一家/u
   );
   assert.equal(providerRequests, 0, "被拒的请求一个都没有发到供应商");
 });

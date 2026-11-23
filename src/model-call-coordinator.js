@@ -145,7 +145,8 @@ export class ModelCallCoordinator {
           callIndex,
           attempts: [...attempts]
         }) !== false;
-        const canRetry = issue.retryable && retryAllowed && callIndex + 1 < providerCallBudget;
+        // 客户端已用完退避次数时，保留用户手动重试的能力。
+        const canRetry = issue.retryable && !error?.automaticRetriesExhausted && retryAllowed && callIndex + 1 < providerCallBudget;
         if (!canRetry) {
           throw new ModelPipelineError(issue.message, {
             category: issue.category,

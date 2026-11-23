@@ -23,6 +23,7 @@ import { loadEnv, getConfig, resolveDefaultLlmProvider } from "../src/config.js"
 import { initializeSystemProxy } from "../src/system-proxy.js";
 import { MimoClient } from "../src/mimo-client.js";
 import { QwenClient } from "../src/qwen-client.js";
+import { GeminiClient } from "../src/gemini-client.js";
 import { DeepSeekClient } from "../src/deepseek-client.js";
 import { ClaudeClient } from "../src/claude-client.js";
 import { WorkflowService } from "../src/workflow.js";
@@ -613,6 +614,7 @@ async function main() {
     const clients = options.demo ? {} : {
       MiMo: config.mimo.enabled ? new MimoClient(config.mimo) : null,
       Qwen: config.qwen.enabled ? new QwenClient(config.qwen) : null,
+      Gemini: config.gemini.enabled ? new GeminiClient(config.gemini) : null,
       DeepSeek: config.deepseek.enabled ? new DeepSeekClient(config.deepseek) : null,
       Claude: config.claude.enabled ? new ClaudeClient(config.claude) : null
     };

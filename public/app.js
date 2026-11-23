@@ -82,6 +82,7 @@ import {
   isShotVideoResolutionOption,
   shotVideoResolutionOptions
 } from "./shot-video-resolutions.js";
+import { META_VIDEO_MODEL, metaVideoReferenceIssue } from "./meta-video.js";
 import { LOCAL_H3_VIDEO_MODELS, localH3ModelPreset } from "./local-h3-models.js";
 import { shotRelatedCharacterReferences } from "./shot-reference-images.js";
 import { fullStoryShapeWarnings } from "./full-story-shape-metrics.js";
@@ -364,13 +365,12 @@ const MODEL_STAGE_DEFS = [
   { key: "oneSentenceEdit", label: "一句话修改", hint: "按你在导演助手里说的话写修改稿，只出修改稿", capability: "文本模型", capabilityKind: "text", optional: true },
   // 导演助手（2026-10-09）：理解对话栏里打的字，只提议下一步；每次调用都关闭思考。用户点对话栏才调用。
   { key: "directorAgent", label: "导演助手", hint: "理解对话栏里打的字，只提议下一步（思考关闭）", capability: "文本模型", capabilityKind: "text", optional: true },
-  // 主题变体（2026-10-24 起是完整剧本）：看接触表与去配乐后的转写写 N 篇剧本。默认 Claude Opus 5.5（effort xhigh，
-  // 页面不能改），只能选 Claude 或 MiMo；这是 Claude 唯一能收图的一步。AI 导演的第六步。
+  // 主题变体是 AI 导演的第六步，供应商选项与服务端共用 REFERENCE_REWRITE_PROVIDERS。
   // 标 optional 只是不让「从剧情开始」的用户因为没配 Claude 看到模型未就绪；AI 导演开跑前服务端会查。
   { key: REFERENCE_REWRITE_STAGE, label: "主题变体", hint: "看抽帧图和去配乐后的台词，写原片拆解和几篇完整剧本", capability: "看图写稿", capabilityKind: "vision", optional: true },
   { key: "characterReference", label: "人物图修正", hint: "根据上传图片修正角色描述", capability: "视觉模型", capabilityKind: "vision" },
   { key: "imageGeneration", label: "图片生成", hint: "角色参考图", capability: "图片生成", capabilityKind: "image", providerLocked: true, optional: true },
-  { key: "shotVideo", label: "镜头视频", hint: "全能参考单镜头视频候选", capability: "视频生成", capabilityKind: "video", providers: ["Seedance", "MiniMax", "LocalH3"], optional: true }
+  { key: "shotVideo", label: "镜头视频", hint: "全能参考单镜头视频候选", capability: "视频生成", capabilityKind: "video", providers: ["Seedance", "MiniMax", "LocalH3", "MetaAI"], optional: true }
 ];
 const MEDIA_INPUT_MODEL_STAGES = new Set(["analysis", "reconstruction", "visualGuardrails", "characterReference"]);
 // 在本工作流只接纯文本的文本供应商：要看图或视频的阶段不列出它们（服务端与客户端各有一道同样的关）。
@@ -378,11 +378,13 @@ const TEXT_ONLY_MODEL_PROVIDERS = new Set(["DeepSeek", "Claude"]);
 const SHOT_VIDEO_PROVIDER_LABELS = {
   Seedance: "Seedance 2.0",
   MiniMax: "MiniMax H3",
+  MetaAI: "Meta AI",
   LocalH3: "本地 H3（ComfyUI）"
 };
 const SHOT_VIDEO_PROVIDER_EYEBROWS = {
   Seedance: "SEEDANCE 2.0",
   MiniMax: "MINIMAX H3",
+  MetaAI: "META AI",
   LocalH3: "本地 H3"
 };
 const MODEL_OPTION_CATALOG = {
@@ -418,6 +420,7 @@ const MODEL_OPTION_CATALOG = {
     shotVideo: ["MiniMax-H3"]
   },
   // 本地 H3（2026-10-25）：每个型号是一档出片方式（20 步、加速 LoRA 8 步），清单取自 public/local-h3-models.js。
+  MetaAI: { shotVideo: [META_VIDEO_MODEL] },
   LocalH3: {
     shotVideo: [...LOCAL_H3_VIDEO_MODELS]
   }
@@ -5029,7 +5032,7 @@ async function evaluateAllReferenceAssets(shotId) {
     return { ok: false, message: previousReference.reason };
   }
   const assets = allReferenceAssetDescriptors(shotId);
-  const issue = validateAllReferenceAssetDescriptors(assets);
+  const issue = (shotVideoSetting().provider === "MetaAI" && metaVideoReferenceIssue(assets)) || validateAllReferenceAssetDescriptors(assets);
   if (issue) return { ok: false, message: issue };
   const counts = referenceAssetCounts(assets);
   return {
@@ -6422,7 +6425,9 @@ function renderShotVideoResolutionControl(resolution = shotVideoResolutionState(
   const hint = elements.shotVideoResolutionHint;
   if (!resolution.options.length) {
     elements.shotVideoResolutionField.classList.add("hidden");
-    hint.textContent = "当前视频模型没有分辨率参数，本次请求不发送分辨率。";
+    hint.textContent = resolution.setting.provider === "MetaAI"
+      ? "请保持已连接的 Meta AI 标签页打开。参考图和 MP4、MOV 将随提示词发送，成片显示实测尺寸和时长。"
+      : "当前视频模型没有分辨率参数，本次请求不发送分辨率。";
     hint.className = "shot-video-resolution-hint";
     return resolution;
   }
@@ -6478,6 +6483,7 @@ function shotVideoResultLabel(video = {}, result = {}) {
   const model = modelName(video.model || result.model || setting.model || "");
   // 型号 ID 太长又与供应商名重复（「Seedance 2.0 doubao-seedance-2-0-260128」）：已登记的三档 Seedance 与 H3 写成短名。
   if (provider === "Seedance" && /seedance-2-0/u.test(model)) return `Seedance 2.0 ${/fast/u.test(model) ? "fast" : /mini/u.test(model) ? "mini" : "标准版"}`;
+  if (provider === "MetaAI") return "Meta AI 网页视频";
   if (provider === "MiniMax" && model === "MiniMax-H3") return "MiniMax H3";
   if (provider === "LocalH3") {
     const preset = localH3ModelPreset(model);
@@ -6522,7 +6528,7 @@ function renderModelSettings() {
         <small>默认：${escape(modelDisplayLabel(defaultSetting.provider, defaultSetting.model))}<br>${escape(stage.hint)}</small>
       </div>
       <select data-model-provider="${escape(stage.key)}" aria-label="${escape(stage.label)}供应商"${stage.providerLocked ? " disabled" : ""}>
-        ${providerOptions.map((provider) => `<option value="${escape(provider)}"${provider === selectedProvider ? " selected" : ""}>${escape(provider === "LocalH3" ? "本地 H3" : provider)}</option>`).join("")}
+        ${providerOptions.map((provider) => `<option value="${escape(provider)}"${provider === selectedProvider ? " selected" : ""}>${escape(provider === "LocalH3" ? "本地 H3" : provider === "MetaAI" ? "Meta AI（本机标签页）" : provider)}</option>`).join("")}
       </select>
       <div class="model-picker">
         <select data-model-name="${escape(stage.key)}">
@@ -7033,7 +7039,7 @@ function effectiveStageSetting(stage) {
   };
 }
 function availableModelProviders() {
-  const llmProviders = new Set(["Qwen", "MiMo", "DeepSeek", "Claude"]);
+  const llmProviders = new Set(["Qwen", "MiMo", "DeepSeek", "Claude", "Gemini"]);
   const configured = Object.entries(state.providers || {})
     .filter(([provider, value]) => llmProviders.has(provider) && value?.configured)
     .map(([provider]) => provider);
@@ -7041,7 +7047,7 @@ function availableModelProviders() {
     .filter((stage) => !stage.providerLocked)
     .map((stage) => state.modelStages?.[stage.key]?.provider)
     .filter((provider) => llmProviders.has(provider));
-  return [...new Set([...configured, ...fromStages, "Qwen", "MiMo", "DeepSeek", "Claude"])];
+  return [...new Set([...configured, ...fromStages, ...llmProviders])];
 }
 function renderModelOptions(stage, provider, selectedModel, defaultSetting = {}) {
   const options = modelOptionsForStage(stage, provider, selectedModel, defaultSetting);
@@ -7082,7 +7088,8 @@ function modelAllowedForStage(model, provider, stageKey) {
   return !isKnownQwenTextOnlyModel(model) && /(?:plus|vl|omni)/iu.test(model);
 }
 function providerAllowedForStage(provider, stageKey) {
-  // 主题变体（剧本格式）只列 Claude 与 MiMo（服务端同样只认这两家）。
+  if (provider === "Gemini" && ["directorAgent", "imageGeneration", "shotVideo"].includes(stageKey)) return false;
+  if (provider === "MetaAI") return stageKey === "shotVideo";
   if (stageKey === REFERENCE_REWRITE_STAGE) return REFERENCE_REWRITE_PROVIDERS.includes(provider);
   return !(TEXT_ONLY_MODEL_PROVIDERS.has(provider) && MEDIA_INPUT_MODEL_STAGES.has(stageKey));
 }
@@ -8062,6 +8069,7 @@ function directorAgentFacts() {
     return modelDisplayLabel(setting.provider, setting.model);
   };
   const distinctLabels = (stages) => [...new Set(stages.map(stageLabel).filter(Boolean))].join("、");
+  const candidateStage = storyEntry ? "variants" : REFERENCE_REWRITE_STAGE;
   const video = shotVideoSetting();
   const precheckFailure = fullStoryPrecheckFailure && fullStoryPrecheckFailure.variantId === variantId ? fullStoryPrecheckFailure : null;
   return {
@@ -8106,9 +8114,9 @@ function directorAgentFacts() {
     },
     models: {
       pipeline: storyEntry
-        ? distinctLabels(["visualGuardrails", storySlot ? "fullStory" : "variants"])
-        : distinctLabels(["analysis", "reconstruction", "brief", "visualGuardrails", "variants"]),
-      candidates: stageLabel("variants"),
+        ? distinctLabels(["visualGuardrails", storySlot ? "fullStory" : candidateStage])
+        : distinctLabels(["analysis", "reconstruction", "brief", "visualGuardrails", candidateStage]),
+      candidates: stageLabel(candidateStage),
       story: storyEntry ? stageLabel("fullStory") : distinctLabels(["storyCandidateReview", "fullStory"]),
       plan: stageLabel("animationPlan"),
       image: stageLabel("imageGeneration"),
