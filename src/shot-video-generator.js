@@ -274,6 +274,7 @@ export async function generateShotVideo(options = {}) {
         // 实测宽高来自 ffprobe，量不到记 0。两者对不上只并列记录、不判失败：
         // 「2K」这类叫法对应多少像素没有权威换算（与上面的时长同一态度）。
         resolution: typeof receipt?.resolution === "string" ? receipt.resolution : "",
+        aspectRatio,
         measuredWidth: measured.width,
         measuredHeight: measured.height,
         provider: videoProvider,

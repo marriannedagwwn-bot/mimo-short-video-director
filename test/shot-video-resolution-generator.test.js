@@ -92,6 +92,7 @@ test("明确选了分辨率：写进发给 worker 的请求，候选与结果记
   assert.equal(seen[0].parameters.resolution, "1080p");
   assert.equal(provider.posted[0].resolution, "1080p");
   const video = result.videos[0];
+  assert.equal(video.aspectRatio, provider.posted[0].ratio);
   assert.equal(video.resolution, "1080p");
   assert.equal(video.resolution, video.receipt.requestPreview.body.resolution, "记录的就是实际请求体里的值");
   assert.equal(video.measuredWidth, 1920);

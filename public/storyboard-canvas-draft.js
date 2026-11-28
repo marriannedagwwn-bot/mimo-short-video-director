@@ -1,12 +1,12 @@
 // Only authored data is serialized. Plan reference images are resolved again on mount.
 export function captureCanvas(view, prompts) {
   const camera = view.layoutPreview || view;
-  return {schema:1, shotId:view.shotId, deselected:view.deselected === true, materialId:view.materialId || null, tab:view.tab,
+  return {schema:1, layoutVersion:2, shotId:view.shotId, deselected:view.deselected === true, materialId:view.materialId || null, tab:view.tab,
     x:camera.x, y:camera.y, scale:camera.scale, viewportWidth:view.viewportWidth, viewportHeight:view.viewportHeight,
     offsets:[...(view.offsets || [])], groups:(view.groups || []).map(ids=>[...ids]), prompts:[...prompts],
     nodes:[...(view.nodes?.values() || [])].map(n => ({
       id:n.id, home:n.home, type:n.type, label:n.label, text:n.text, custom:n.custom,
-      choice:n.choice, asset:n.asset, imageTaskId:n.imageTaskId, imagePrompt:n.imagePrompt,
+      choice:n.choice, asset:n.asset, imageTaskId:n.imageTaskId, imagePrompt:n.imagePrompt, imageParameters:n.imageParameters, imageCandidates:n.imageCandidates,
       dx:n.dx, dy:n.dy, targets:[...n.targets]
     }))};
 }
@@ -22,11 +22,12 @@ export function restoreCanvas(view, draft, plan, prompts, seed) {
     const original = defaults.get(n.home).find(item => item.id === n.id);
     if (!original && !n.custom) continue;
     const node = original || {id:n.id,home:n.home,type:n.type,label:n.label,custom:true};
-    nodes.set(n.id,{...node,text:n.text,choice:n.choice,asset:n.asset,imageTaskId:n.imageTaskId,imagePrompt:n.imagePrompt,
+    nodes.set(n.id,{...node,text:n.text,choice:n.choice,asset:n.asset,imageTaskId:n.imageTaskId,imagePrompt:n.imagePrompt, imageParameters:n.imageParameters, imageCandidates:n.imageCandidates,
       dx:n.dx,dy:n.dy,targets:new Set(n.targets.filter(id => shots.has(id)))});
 
   }
   view.nodes = nodes;
+  view.compactLayout = draft.layoutVersion === undefined;
   const known = id=>nodes.has(id) || shots.has(id);
   view.groups=(draft.groups || []).map(group=>group.filter(known)).filter(group=>group.length>1);
   view.offsets = new Map(draft.offsets.filter(([id]) => shots.has(id)));

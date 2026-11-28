@@ -437,9 +437,10 @@ test("真实 HTTP：即梦空景任务发出的请求、落盘的产物，以及
 
     // 页面传来的提示词原样发出。
     await wait((await api("/api/tasks/create", { ...run, kind: "locationReferenceImages", input: {
-      variantId: variant.id, locationIndex: index, count: 1, prompt: "只画一个空院子。", productionContext
+      variantId: variant.id, locationIndex: index, count: 1, prompt: "只画一个空院子。", outputAspectRatio:"9:16", imageSize:"3K", productionContext
     } })).task);
     assert.equal(jimeng.requests.at(-1).body.prompt, "只画一个空院子。");
+    assert.equal(jimeng.requests.at(-1).body.size, "2160x3840");
 
     await assert.rejects(api("/api/tasks/create", { ...run, kind: "locationReferenceImages", input: {
       variantId: variant.id, locationIndex: locations.length + 3, count: 1, productionContext } }),

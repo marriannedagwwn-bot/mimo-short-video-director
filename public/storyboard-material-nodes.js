@@ -1,4 +1,7 @@
+import { canvasParameterSummary, refreshCanvasParameterMenu, showCanvasParameterMenu } from "./canvas-model-menu.js";
+import { mediaNodeSize, packInputs } from "./storyboard-canvas-geometry.js";
 import { dockNodeEditor } from "./storyboard-canvas-navigation.js";
+import { createWireRenderer } from "./storyboard-canvas-wires.js";
 
 // Project canvas inputs. The signed storyboard remains the source for reference slots.
 export function shotNodeInputs(nodes, shotId) {
@@ -66,10 +69,11 @@ function materialIcon(type) {
   return '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="'+path+'"/></svg>';
 }
 
-export function mountMaterialNodes({root, plan, view, position, sourceOrigin, references, escape: e, selectShot, resizeLane, layoutChanged, redrawGraph, selectionChanged, inputsChanged, locked, readImage, basePrompt, imageTools}) {
+export function mountMaterialNodes({root, plan, view, position, sourceOrigin, references, settingsChanged, escape: e, selectShot, resizeLane, layoutChanged, redrawGraph, mediaResized, selectionChanged, inputsChanged, locked, readImage, basePrompt, imageTools}) {
   const nodes = view.nodes ||= new Map();
   const viewport = root.querySelector(".sc-viewport"), layer = root.querySelector(".sc-materials");
   const panel = root.querySelector(".sc-material-editor"), menu = root.querySelector(".sc-add-menu");
+  const drawInputWires = createWireRenderer(root.querySelector(".sc-input-lines"));
   const active = () => nodes.get(view.materialId);
   const shot = () => plan.shotPlan.find(s => s.shotId === view.shotId);
   let visible = [], connecting, newPosition, menuShot, linkNew, pickingFor, ignorePortClick, disposed = false;
@@ -78,41 +82,62 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
   const nodeName = n => n.type === "text" ? "文字节点" : "图片节点";
   const imageOf = n => n.asset?.dataUrl || n.slotImage;
   for (const shot of plan.shotPlan) materialNodesForShot(nodes,shot,references(shot));
-  function box(n) {
-    const p = sourceOrigin(n.home);
-    const peers = groups.get(n.home);
-    const order = peers.indexOf(n);
-    const rows = Math.ceil(peers.length/Math.ceil(peers.length/3));
-    const col = Math.floor(order/rows);
-    const count = Math.min(rows,peers.length-col*rows);
-    const width = n.type === "text" ? 118 : 170, height = n.type === "text" ? 118 : 96;
-    const dx = view.layoutPreview ? 0 : n.dx || 0, dy = view.layoutPreview ? 0 : n.dy || 0;
-    return {x:p.x - 260 - col*200 + (170-width)/2 + dx,
-      y:p.y+(p.height-height)/2+(order%rows-(count-1)/2)*142 + dy, width,height};
+  const slots = new Map(), measuredImages = new WeakMap();
+  function sizeOf(n) {
+    const img = placed.get(n.id)?.querySelector("img");
+    const url = imageOf(n);
+    if (img?.naturalWidth) {
+      const size = mediaNodeSize(img.naturalWidth, img.naturalHeight);
+      measuredImages.set(n, {url, size});
+      return size;
+    }
+    const cached = measuredImages.get(n);
+    if (cached && cached.url === url) return cached.size;
+    if (url) return mediaNodeSize(16, 9);
+    return mediaNodeSize(1, 1);
   }
+  function pack() {
+    for (const [id, peers] of groups) {
+      const {boxes, laneWidth} = packInputs(peers, sizeOf);
+      slots.set(id, boxes);
+      resizeLane(id, laneWidth);
+    }
+  }
+  function box(n) {
+    const p = sourceOrigin(n.home), slot = slots.get(n.home).get(n.id);
+    const dx = view.layoutPreview ? 0 : n.dx || 0, dy = view.layoutPreview ? 0 : n.dy || 0;
+    return {...slot, x:p.x + slot.x + dx, y:p.y + p.height / 2 + slot.y + dy};
+  }
+  let mediaFrame;
+  layer.addEventListener("load", event => {
+    if (event.target.tagName !== "IMG" || mediaFrame) return;
+    mediaFrame = requestAnimationFrame(() => { mediaFrame = 0; pack(); mediaResized(); });
+  }, true);
   function path(x,y,x2,y2) {
     const bend = Math.max(40, Math.min(125, Math.abs(x2-x)/2));
     return 'M ' + x + ' ' + y + ' C ' + (x+bend) + ' ' + y + ' ' + (x2-bend) + ' ' + y2 + ' ' + x2 + ' ' + y2;
   }
   function layout() {
-    let lines = "";
+    const lines = [];
     for (const n of visible) {
       const b = box(n), el = placed.get(n.id);
       el.style.width=b.width+"px"; el.style.height=b.height+"px";
       el.style.transform = 'translate('+b.x+'px,'+b.y+'px)';
       for (const id of n.targets) {
         const p = position(id);
-        lines += '<path class="sc-material-line'+(view.materialId === n.id ? ' sc-wire-active' : '')+'" d="'+path(b.x+b.width+8,b.y+b.height/2,p.x-8,p.y+p.height/2)+'"/>';
+        const flowing = !view.deselected && (view.materialId ? view.materialId === n.id : view.shotId === id);
+        lines.push({key:JSON.stringify([n.id,id]), flowing, className:"sc-material-line",
+          d:path(b.x+b.width,b.y+b.height/2,p.x,p.y+p.height/2)});
       }
     }
     if (connecting?.inlet) {
       const p=position(connecting.inlet);
-      lines += '<path class="sc-wire-active" d="'+path(connecting.x,connecting.y,p.x-8,p.y+p.height/2)+'"/>';
+      lines.push({key:"preview", className:"sc-wire-active", d:path(connecting.x,connecting.y,p.x,p.y+p.height/2)});
     } else if (connecting) {
       const b = box(connecting.node);
-      lines += '<path class="sc-wire-active" d="'+path(b.x+b.width+8,b.y+b.height/2,connecting.x,connecting.y)+'"/>';
+      lines.push({key:"preview", className:"sc-wire-active", d:path(b.x+b.width,b.y+b.height/2,connecting.x,connecting.y)});
     }
-    root.querySelector(".sc-input-lines").innerHTML = lines;
+    drawInputWires(lines);
     dock();
     layoutChanged();
   }
@@ -133,7 +158,7 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
       (n.type === 'image' && url ? '<img draggable="false" alt="'+e(n.label)+'" src="'+e(url)+'">' :
         n.type === 'text' && n.text ? '<span class="sc-text-excerpt">'+e(n.text)+'</span>' :
         '<span class="sc-material-placeholder" aria-hidden="true">'+materialIcon(n.type)+'</span>')+
-      '<strong>'+e(materialTitle(n))+'</strong>'+(loading ? nodeSkeleton(loading) : '')+'</button><button type="button" class="sc-port sc-out" data-output="'+e(n.id)+'" aria-label="连接'+e(n.label)+'到镜头" title="拖到镜头，或点选连接">＋</button>';
+      '<strong>'+e(materialTitle(n))+'</strong>'+(loading ? nodeSkeleton(loading) : '')+'</button><button type="button" class="sc-port sc-out" data-output="'+e(n.id)+'" aria-label="连接'+e(n.label)+'到镜头" title="拖到镜头，或点选连接"></button>';
     if (el._markup !== markup) { el.innerHTML = markup; el._markup = markup; }
     el.classList.toggle("sc-selected",view.materialId === n.id);
   }
@@ -156,8 +181,8 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
       }
       paintCard(n,placed.get(n.id));
     }
-    for (const [id,peers] of groups) resizeLane(id,peers.length);
-    layout();
+    pack();
+    redrawGraph();
     const n = active(), text = panel.querySelector("[data-material-text]");
     if (n && !panel.hidden && panel.dataset.activity !== activity(n)) editor();
     else if(n && text && text.value !== n.text) text.value=n.text;
@@ -197,14 +222,44 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
       ${n.slot && n.asset ? `<button type="button" data-material-reset${disabled}>恢复原图</button>` : ""}
     </div>`;
     if (!subject) return tools;
+    const params = imageTools.parameters(n);
+    const candidates = n.imageCandidates || [];
     const subjects = choices.map((ref,i) =>
       `<option value="${i}"${i === choice ? " selected" : ""}>${e(ref.type)} · ${e(ref.name)}</option>`).join("");
     return `${tools}
-      <textarea aria-label="图片提示词" data-material-image-prompt placeholder="描述要生成的图片"${disabled}>${e(n.imagePrompt ?? imageTools.prompt(subject, imageOf(n)))}</textarea>
-      <div class="sc-node-generate"><span>${e(imageTools.model())}</span>
+      ${candidates.length > 1 ? '<div class="sc-image-candidates" role="group" aria-label="候选图片">' + candidates.map((asset,i) =>
+        '<button type="button" data-material-candidate="'+i+'" aria-label="采用候选图 '+(i+1)+'" aria-pressed="'+(asset.dataUrl === n.asset?.dataUrl)+'"'+disabled+'><img src="'+e(asset.dataUrl)+'" alt=""></button>').join('')+'</div>' : ''}
+      <textarea aria-label="图片提示词" data-material-image-prompt placeholder="描述要生成的图片"${disabled}>${e(n.imagePrompt ?? imageTools.prompt(subject, imageOf(n), params.count))}</textarea>
+      <div class="sc-node-generate"><button type="button" class="sc-model-choice" data-material-model aria-label="选择图片模型" aria-haspopup="menu" aria-expanded="false"${disabled}>${imageTools.modelButtonContent()}</button>
+        <button type="button" class="sc-model-choice sc-parameter-choice" data-material-parameters aria-label="图片生成参数" aria-haspopup="dialog" aria-expanded="false"${disabled}>${canvasParameterSummary(params.summary,e)}</button>
         ${n.slot ? "" : `<select aria-label="生图对象" data-material-subject${disabled}>${subjects}</select>`}
         <button type="button" class="sc-node-primary" data-material-generate${disabled}>${activity(n) || "生成图片"}</button>
       </div>`;
+  }
+  function refreshParameters() {
+    const node = active(), trigger = panel.querySelector("[data-material-parameters]");
+    if (!node || !trigger) return;
+    trigger.innerHTML = canvasParameterSummary(imageTools.parameters(node).summary,e);
+    refreshCanvasParameterMenu(trigger);
+  }
+  function openParameters(node, trigger) {
+    showCanvasParameterMenu(trigger, {
+      escape:e, groups:() => imageTools.parameters(node,true).groups,
+      select(key,value) {
+        if (active() !== node || locked() || activity(node)) return;
+        const params = imageTools.parameters(node);
+        node.imageParameters = { count:params.count, size:params.size, ratio:params.outputAspectRatio, model:params.model };
+        if (key === "count") node.imageParameters.count = Number(value);
+        if (key === "ratio") node.imageParameters.ratio = value;
+        if (key === "resolution") node.imageParameters.size = value;
+        if (key === "count" && node.imagePrompt == null) {
+          const ref = node.slot || imageTools.choices[node.choice || 0];
+          panel.querySelector("[data-material-image-prompt]").value = imageTools.prompt(ref,imageOf(node),Number(value));
+        }
+        refreshParameters();
+        settingsChanged();
+      }
+    });
   }
   function editor() {
     const n = active();
@@ -293,6 +348,7 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
     const dataUrl=imageOf(n);
     return {type:n.type,text:n.text,label:materialTitle(n),choice:choice>=0?choice:undefined,
       asset:n.asset || (dataUrl ? {dataUrl,name:ref?.fileName || n.label,source:"upload",mediaType:"image"} : undefined),
+      imageCandidates:n.imageCandidates, imageParameters:n.imageParameters,
       imagePrompt:n.imagePrompt,center:{x:b.x+b.width/2,y:b.y+b.height/2}};
   }
   function paste(copy) {
@@ -320,7 +376,10 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
     n.busy = label; n.error = ""; render(); if (active() === n) editor(); inputsChanged("image");
     try {
       const asset = await makeAsset();
-      if (nodes.has(n.id)) n.asset = asset;
+      if (nodes.has(n.id)) {
+        n.imageCandidates = Array.isArray(asset) && asset.length > 1 ? asset : undefined;
+        n.asset = Array.isArray(asset) ? asset[0] : asset;
+      }
     } catch(err) { n.error = err.message || "图片读取失败"; }
     finally {
       n.busy = false;
@@ -364,6 +423,12 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
     }
     else if (d.materialClose !== undefined) close();
     else if (n && d.materialUpload !== undefined) panel.querySelector("input[type=file]").click();
+    else if (n && d.materialParameters !== undefined) openParameters(n,b);
+    else if (n && d.materialCandidate !== undefined && !locked() && !activity(n)) {
+      n.asset = n.imageCandidates[Number(d.materialCandidate)];
+      render(); editor(); inputsChanged("image");
+    }
+    else if (n && d.materialModel !== undefined) imageTools.chooseModel(b);
     else if (n && d.materialLink !== undefined) {
       const id = panel.querySelector("[data-material-target]").value;
       changeLink(n,id,!n.targets.has(id));
@@ -381,12 +446,12 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
         ta.dispatchEvent(new Event("input",{bubbles:true})); ta.focus();
       }
       if (d.materialDelete !== undefined) remove(n);
-      if (d.materialReset !== undefined) { n.asset=null; render(); editor(); inputsChanged("image"); }
+      if (d.materialReset !== undefined) { n.asset=null; n.imageCandidates=undefined; render(); editor(); inputsChanged("image"); }
       if (d.materialGenerate !== undefined) {
         const p = panel.querySelector("[data-material-image-prompt]").value.trim();
         if (!p) {panel.querySelector("[data-material-status]").textContent="请先填写图片提示词。";return;}
         const ref = n.slot || imageTools.choices[n.choice || 0];
-        void replaceImage(n, () => imageTools.generate(ref, p, imageOf(n), n.asset?.name || n.label, taskId => {
+        void replaceImage(n, () => imageTools.generate(ref, p, imageOf(n), n.asset?.name || n.label, n, taskId => {
           n.imageTaskId = taskId;
           inputsChanged("task");
         }));
@@ -421,6 +486,7 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
       if (nextChoice !== (n.choice || 0)) n.imagePrompt = undefined;
       n.choice = nextChoice;
       const ref = imageTools.choices[nextChoice];
+      n.imageCandidates=undefined;
       n.asset={mediaType:"image",name:ref.name,dataUrl:ref.image,source:"upload"};
       render();editor();inputsChanged("image");
     }
@@ -449,7 +515,7 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
     if(!port || ev.button!==0 || !ev.isPrimary || locked() || viewport.matches(".sc-hand,.sc-space")) return;
     const inlet=port.dataset.input, node=nodes.get(port.dataset.output);
     const b=inlet ? position(inlet) : box(node);
-    connecting={inlet,node,pointer:ev.pointerId,startX:ev.clientX,startY:ev.clientY,x:inlet ? b.x-8 : b.x+b.width+8,y:b.y+b.height/2};
+    connecting={inlet,node,pointer:ev.pointerId,startX:ev.clientX,startY:ev.clientY,x:inlet ? b.x : b.x+b.width,y:b.y+b.height/2};
     port.setPointerCapture(ev.pointerId);
   });
   viewport.addEventListener("pointermove",ev=>{
@@ -489,7 +555,7 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
   }
   viewport.addEventListener("dblclick",menuAt);
   viewport.addEventListener("contextmenu",menuAt);
-  return {render,layout,dock,close,editor,selectNode,duplicateAt,refreshJobs, box, stopPicking, active, nodes, panel,
+  return {render,layout,dock,close,editor,refreshParameters,selectNode,duplicateAt,refreshJobs, box, stopPicking, active, nodes, panel,
     useAsset(id){
       const source=nodes.get(id);
       if(!source || locked())return;
@@ -500,6 +566,6 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
     },
     boxes:id=>visible.filter(n=>!id || n.home===id || n.targets.has(id)).map(box),
     imagePending:id=>[...nodes.values()].some(n=>n.type === "image" && n.targets.has(id) && activity(n)),
-    restore(){ if(active()) selectNode(active()); }, dispose(){disposed=true;},
+    restore(){ if(active()) selectNode(active()); }, dispose(){disposed=true;cancelAnimationFrame(mediaFrame);},
     clearOffsets(){for(const n of nodes.values()){delete n.dx;delete n.dy;}}};
 }

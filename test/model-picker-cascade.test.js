@@ -84,16 +84,26 @@ test("Claude 与 DeepSeek 一样只列在纯文本阶段；纯文本阶段只给
     ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-1"]);
 });
 
-test("every stage renders a picker trigger showing the selected model next to the hidden select", async () => {
+test("全局模型设置显示文本阶段，应用和恢复默认都保留画布的媒体模型", async () => {
   const app = await loadAppUi();
   app.state.providers = { MiMo: { configured: true, defaultModel: "mimo-v2.6-pro", modelIds: [] } };
   app.state.modelStages = { fullStory: { provider: "MiMo", model: "mimo-v2.6-pro" } };
   app.openModelSettings();
+  assert.doesNotMatch(app.elements.modelStageList.innerHTML, /data-model-stage="(?:imageGeneration|shotVideo)"/u);
   const row = app.elements.modelStageList.innerHTML.match(/<div class="model-stage-row" data-model-stage="fullStory">([\s\S]*?)<\/button>/)[1];
   assert.match(row, /<select data-model-name="fullStory">/);
   assert.match(row, /<option value="mimo-v2\.6-pro" selected>/);
   assert.match(row, /data-model-picker-trigger aria-haspopup="dialog" aria-expanded="false"/);
   assert.match(row, /<span class="model-picker-value" data-model-picker-label>mimo-v2\.6-pro<\/span>/);
+  const media = {
+    imageGeneration: { provider: "Jimeng", model: "seedream-5-0-lite-260128" },
+    shotVideo: { provider: "MiniMax", model: "MiniMax-H3" }
+  };
+  app.state.modelOverrides = { ...media, fullStory: { provider: "MiMo", model: "mimo-v2.6-flash" } };
+  await app.saveModelSettings();
+  assert.deepEqual(plain(app.state.modelOverrides.shotVideo), media.shotVideo);
+  await app.resetModelSettings();
+  assert.deepEqual(plain(app.state.modelOverrides), media);
 });
 
 test("search keeps provider identity and limits bulk targets to the stages that offer each model", async () => {

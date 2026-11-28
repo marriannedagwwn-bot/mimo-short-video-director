@@ -21,15 +21,20 @@ test("文字分镜按签发顺序上画布；只有选中镜头展开参考图�
   assert.match(html, /src="\/sample\.mp4#t=0\.1"/);
 });
 
-test("选中视频使用当前采用的完整样片，未选中节点显示静音封面", () => {
+test("选中视频带声音播放已采用的样片，播放控件仅出现在该节点", () => {
   const { animationPlan: plan } = uiFixture();
   const [first,second]=plan.shotPlan;
   const item = {status:"ready",selectedIndex:1,result:{videos:[{outputUrl:"/old.mp4"},{outputUrl:"/adopted.mp4"}]}};
   const html = storyboardCanvasHtml(plan,first.shotId,id=>[first.shotId,second.shotId].includes(id)?item:null,escape);
   const covers = [...html.matchAll(/<video ([^>]+)>/g)].map(match=>match[1]);
   assert.equal(covers.length,2);
-  assert.match(covers[0],/playsinline .*muted .*src="\/adopted\.mp4"/);
-  assert.match(covers[1],/src="\/adopted\.mp4#t=0\.1"/);
+  assert.match(covers[0],/playsinline .*src="\/adopted\.mp4"/);
+  assert.doesNotMatch(covers[0],/\bmuted\b/);
+  assert.match(covers[1],/muted .*src="\/adopted\.mp4#t=0\.1"/);
+  assert.equal((html.match(/class="sc-player"/g) || []).length,1);
+  assert.match(html,/<\/button><div class="sc-player"/);
+  assert.match(html,/type="range" data-player-seek/);
+  assert.doesNotMatch(storyboardCanvasHtml(plan,first.shotId,()=>null,escape),/class="sc-player"/);
 });
 
 test("并排比较保留真实候选索引与服务器历史恢复限制，合并重复文件", () => {
@@ -170,4 +175,27 @@ test("整理预览期间自动保存的仍是用户布局和原始视口", async
   assert.deepEqual(saved.offsets,[["A01",{x:2,y:4}]]);
   assert.deepEqual(saved.groups,[["A01","n"]]);
   assert.equal(saved.nodes[0].dx,32);
+});
+
+test("画布按素材短边与实际比例排版，混合方向的输入节点互不遮挡", async () => {
+  const {mediaNodeSize, packInputs} = await import("../public/storyboard-canvas-geometry.js");
+  const sizes = [[1920,1080],[928,1232],[0,0],[1080,1920],[1920,1080],[2400,1000],[1,1]].map(([w,h]) => mediaNodeSize(w,h));
+  assert.deepEqual(sizes.slice(0,4), [{width:622,height:350},{width:350,height:465},{width:350,height:350},{width:350,height:622}]);
+  const nodes = sizes.map((size,id) => ({id,size}));
+  const {boxes,laneWidth} = packInputs(nodes, n => n.size);
+  for (const [id, a] of boxes) {
+    assert.ok(a.x >= -laneWidth && a.x + a.width <= -120);
+    for (const [other,b] of boxes) {
+      if (id >= other) continue;
+      assert.ok(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y);
+    }
+  }
+});
+
+test("旧版画布按原来的镜头顺序和拖动偏移还原节点中心", async () => {
+  const {compactCanvasCenters} = await import("../public/storyboard-canvas-geometry.js");
+  const shots = [{shotId:"A01"},{shotId:"A02"}];
+  const nodes = new Map([["t",{id:"t",home:"A01",dy:13}],["i",{id:"i",home:"A01",dx:8}]]);
+  const positions = compactCanvasCenters(shots,nodes,new Map([["A01",{x:60,y:15}]]));
+  assert.deepEqual([...positions.values()],[{x:453,y:79},{x:105,y:6},{x:113,y:135},{x:969,y:64}]);
 });

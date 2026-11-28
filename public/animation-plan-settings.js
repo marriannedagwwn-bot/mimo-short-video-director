@@ -25,3 +25,8 @@ export function withAnimationPlanAspectRatio(plan, value) {
   };
   return updated;
 }
+
+// Output files can have provider-specific proportions. The signed Plan still has its own two-value contract.
+export function isMediaOutputAspectRatio(value) {
+  return typeof value === "string" && /^[1-9]\d?:[1-9]\d?$/.test(value);
+}

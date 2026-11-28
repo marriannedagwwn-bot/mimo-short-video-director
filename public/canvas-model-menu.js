@@ -1,0 +1,149 @@
+// Both media editors use the same anchored menu. Rows keep provider and model identity separate.
+let openMenu;
+
+const symbols = {
+  seedance: "M4 6v12m5-10v8m5-12v16m5-14v12",
+  image: "M4 5h16v14H4z M5 17l5-5 3 3 3-4 4 5 M8 9h.1",
+  video: "M4 5h16v14H4z M10 9l5 3-5 3z",
+  local: "M5 5h14v14H5z M9 9h6v6H9z M8 2v3m8-3v3M8 19v3m8-3v3M2 8h3m-3 8h3m14-8h3m-3 8h3"
+};
+
+export function mediaModelIcon(provider, model, stage) {
+  let symbol = stage === "imageGeneration" ? symbols.image : symbols.video;
+  if (provider === "Seedance") symbol = symbols.seedance;
+  else if (provider === "LocalH3") symbol = symbols.local;
+  return '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' + symbol + '"/></svg>';
+}
+
+export function closeCanvasModelMenu() {
+  openMenu?.close();
+}
+
+function mountPopover(trigger, menu) {
+  const toggle = openMenu?.trigger === trigger;
+  closeCanvasModelMenu();
+  if (toggle) return null;
+  const listeners = new AbortController();
+  const { signal } = listeners;
+  function close(restoreFocus = false) {
+    listeners.abort();
+    observer.disconnect();
+    menu.remove();
+    trigger.setAttribute("aria-expanded", "false");
+    trigger.removeAttribute("aria-controls");
+    openMenu = null;
+    if (restoreFocus && trigger.isConnected) trigger.focus({ preventScroll: true });
+  }
+  function position() {
+    const box = trigger.getBoundingClientRect();
+    if (!box.width || !box.height || box.bottom < 0 || box.top > window.innerHeight) { close(); return; }
+    const gap = 5, margin = 8;
+    const above = box.top - margin - gap, below = window.innerHeight - box.bottom - margin - gap;
+    const up = above >= Math.min(menu.scrollHeight, 360) || above >= below;
+    menu.style.maxHeight = Math.max(0, Math.min(up ? above : below, 402)) + "px";
+    menu.style.left = Math.max(margin, Math.min(box.left, window.innerWidth - menu.offsetWidth - margin)) + "px";
+    menu.style.top = (up ? box.top - gap - menu.offsetHeight : box.bottom + gap) + "px";
+  }
+  const observer = new ResizeObserver(position);
+  openMenu = { trigger, close };
+  (document.fullscreenElement || document.body).append(menu);
+  trigger.setAttribute("aria-expanded", "true");
+  trigger.setAttribute("aria-controls", menu.id);
+  position();
+  if (signal.aborted) return;
+  observer.observe(trigger);
+  observer.observe(menu);
+  const focusFirst = () => (menu.querySelector('input:checked:not(:disabled),[aria-checked="true"]') || menu.querySelector('input:enabled,button:enabled'))?.focus({ preventScroll: true });
+  focusFirst();
+  window.addEventListener("resize", position, { signal });
+  document.addEventListener("scroll", event => { if (!menu.contains(event.target)) position(); }, { capture: true, signal });
+  const dismissOutside = event => {
+    if (!menu.contains(event.target) && !trigger.contains(event.target)) close();
+  };
+  document.addEventListener("pointerdown", dismissOutside, { capture: true, signal });
+  document.addEventListener("focusin", dismissOutside, { signal });
+  document.addEventListener("wheel", dismissOutside, { capture: true, passive: true, signal });
+  menu.addEventListener("keydown", event => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      close(true);
+    }
+  });
+  return { close, position, focusFirst, signal };
+}
+
+export function showCanvasModelMenu(trigger, { label, options, select, escape }) {
+  const menu = document.createElement("div");
+  menu.className = "sc-model-menu";
+  menu.id = "canvasModelMenu";
+  menu.setAttribute("role", "menu");
+  menu.setAttribute("aria-label", label);
+  const items = options();
+  menu.innerHTML = items.map((item, index) =>
+      '<button type="button" role="menuitemradio" aria-checked="' + item.current + '" tabindex="-1" data-choice="' + index + '" title="' + escape(item.model) + '">' +
+      '<span class="sc-model-icon">' + item.icon + '</span><span class="sc-model-name">' + escape(item.name) +
+      (item.current ? '<small>当前模型</small>' : '') + '</span><span class="sc-model-source">' + escape(item.source) + '</span></button>'
+  ).join("");
+  const mounted = mountPopover(trigger, menu);
+  if (!mounted) return;
+  const { close } = mounted;
+  menu.addEventListener("click", event => {
+    const button = event.target.closest("button");
+    if (!button) return;
+    const item = items[Number(button.dataset.choice)];
+    close(true);
+    if (!item.current) select(item);
+  });
+  menu.addEventListener("keydown", event => {
+    if (event.key === "Tab") { close(true); return; }
+    const buttons = [...menu.querySelectorAll("button:enabled")];
+    if (!buttons.length) return;
+    const index = buttons.indexOf(document.activeElement);
+    let next;
+    if (event.key === "ArrowDown") next = (index + 1) % buttons.length;
+    else if (event.key === "ArrowUp") next = (index - 1 + buttons.length) % buttons.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = buttons.length - 1;
+    else return;
+    event.preventDefault();
+    buttons[next].focus();
+  });
+}
+
+export function canvasParameterSummary(values, escape) {
+  const [width, height] = values[0].split(":").map(Number);
+  return '<i class="sc-format-icon' + (height > width ? ' portrait' : '') + '" aria-hidden="true"></i>' + values.map(value =>
+    '<span>' + escape(value) + '</span>').join('') + '<i class="sc-model-caret" aria-hidden="true"></i>';
+}
+
+export function showCanvasParameterMenu(trigger, { groups, select, escape }) {
+  const panel = document.createElement("div");
+  panel.id = "canvasParameterMenu";
+  panel.className = "sc-parameter-menu";
+  panel.setAttribute("role", "dialog");
+  panel.setAttribute("aria-label", "生成参数");
+  function render() {
+    const active = panel.contains(document.activeElement) ? document.activeElement : null;
+    panel.innerHTML = groups().map(({ key, label, value, choices, note }) =>
+      '<fieldset><legend>' + escape(label) + '</legend><div class="sc-parameter-values">' +
+      choices.map(choice => '<label><input type="radio" name="canvas-param-' + escape(key) +
+        '" data-param="' + escape(key) + '" value="' + escape(choice.value) + '"' +
+        (value === choice.value ? ' checked' : '') + (choice.disabled ? ' disabled' : '') +
+        '><span>' + escape(choice.label) + '</span></label>').join('') +
+      '</div>' + (note ? '<small>' + escape(note) + '</small>' : '') + '</fieldset>').join('');
+    if (active) Array.from(panel.querySelectorAll('input:enabled')).find(input =>
+      input.name === active.name && input.checked)?.focus({preventScroll:true});
+  }
+  render();
+  if (!mountPopover(trigger, panel)) return;
+  openMenu.refresh = render;
+  panel.addEventListener('change', event => {
+    const input = event.target;
+    if (input.matches('input:checked')) select(input.dataset.param, input.value);
+  });
+}
+
+export function refreshCanvasParameterMenu(trigger) {
+  if (openMenu?.trigger === trigger) openMenu.refresh?.();
+}

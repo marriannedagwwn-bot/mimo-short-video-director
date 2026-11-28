@@ -238,6 +238,8 @@ Variant 内容变化必须递归使旧 Full Story、Animation Plan 和媒体 Art
 
 Animation Plan 的 `targetAspectRatio` 只允许 `9:16` 或 `16:9`，生成时锁入 `productionStrategy.targetAspectRatio`；不得给镜头增加逐镜 `aspectRatio`。浏览器把画幅控件放在「设定创作宇宙」面板（#animationAspectRatio），它只是新 Plan 的默认值（全局默认为 16:9）：写进 state.animationAspectRatioDefault，取值优先级为「该变体草稿 → 该变体已签发 Plan → 全局默认」；拨动它不触碰任何已签发 Plan，不签发 revision、不 stale 媒体。已生成的 Plan 卡片里画幅是纯展示，要换画幅只能重新生成 Plan。withAnimationPlanAspectRatio()（public/animation-plan-settings.js）与其单元测试有意保留，随时可重新接回 UI；一旦接回，「已有 Plan 就地切换画幅」必须不调用模型、不重写 shot，但签发新 Plan revision/media namespace 并使旧画幅媒体 stale。
 
+画布的图片和视频节点可为本次媒体生成选择输出画幅（`outputAspectRatio`）。缺省沿用原有尺寸。视频请求的 `aspectRatio` 仍核对签发分镜，候选单独记录实际请求的输出画幅。角色图和场景图按生图供应商把选择映射到比例和分辨率或像素尺寸。选择保存在画布草稿里，分镜版本与其他镜头的设置不随之改变。
+
 ### 角色画风（2026-10-09）
 
 「设定创作宇宙」面板的 `#characterArtStyle`，接替原来「角色表情规则」那一栏。它是全片统一的画面风格，默认「二维日系动画」，下拉里有几个预设，也可以自己写，清空就是不指定。起因是 4.0 分镜此前没有任何画风：分镜里唯一的「风格」字段 `productionStrategy.visualStyle` 照抄垂直赛道，角色参考图提示词只认已删除的 3.0 才有的 `visualBible`，于是 4.0 出图完全不写画风，固定角色写「八岁女孩……」时出了写实照片，被 Seedance 2.0 当真人拒收（`docs/待解决项.md` 第 17 条）。

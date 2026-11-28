@@ -156,12 +156,12 @@ test("镜头视频供应商是 Seedance / MiniMax / 本地 H3，没选过时兜�
   app.state.modelStages = {};
   app.state.modelOverrides = {};
   assert.equal(app.shotVideoSetting().provider, "Seedance");
-  app.openModelSettings();
-  const row = app.elements.modelStageList.innerHTML.match(/<div class="model-stage-row" data-model-stage="shotVideo">([\s\S]*?)<\/select>/u)?.[1];
-  assert.ok(row, "模型设置里有镜头视频这一行");
-  assert.deepEqual([...row.matchAll(/<option value="([^"]+)"/gu)].map((match) => match[1]), ["Seedance", "MiniMax", "LocalH3", "MetaAI"]);
-  assert.match(row, /<option value="Seedance" selected>/u);
-  assert.doesNotMatch(app.elements.modelStageList.innerHTML, /Kling|VideoHTTP|可灵/u);
+  const choices = app.canvasMediaModelOptions("shotVideo");
+  assert.deepEqual([...new Set(choices.map(row => row.provider))], ["Seedance", "MiniMax", "LocalH3", "MetaAI"]);
+  const alternate = choices.find(row => row.provider === "MiniMax");
+  await app.applyCanvasMediaModel("shotVideo", alternate);
+  assert.equal(app.canvasMediaModelOptions("shotVideo")[0].current, true);
+  assert.equal(app.withModelOverrides({}).modelOverrides.shotVideo.model, alternate.model);
 });
 
 test("模型设置里没有静态帧编译器、分镜终审、定向修订阶段；这些阶段的旧覆盖不随请求发出", async () => {

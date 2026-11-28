@@ -1,5 +1,8 @@
 import { canvasNavigationHtml, mountCanvasNavigation, dockNodeEditor } from "./storyboard-canvas-navigation.js";
+import { compactCanvasCenters, mediaNodeSize } from "./storyboard-canvas-geometry.js";
 import { mountCanvasGroups } from "./storyboard-canvas-groups.js";
+import { createWireRenderer } from "./storyboard-canvas-wires.js";
+import { bindShotPlayer, playShotPreview, shotPlayerControls } from "./storyboard-video-player.js";
 // The canvas projects the signed Plan and current media in their original order.
 // Editable material nodes and links belong to this revision’s canvas view.
 import { shotRelatedCharacterReferences } from "./shot-reference-images.js";
@@ -87,11 +90,12 @@ function card(shot, active, item, e) {
   const current = selectedShotVideoCandidate(item);
   const label = shotTitle(shot);
   const stateLabel = videoStatusLabels[item?.status];
-  const cover = current ? clip(e(current.outputUrl) + (active ? "" : "#t=0.1"), 'muted tabindex="-1" aria-hidden="true"') : `<span class="sc-script"><small>文字分镜</small><span>${e(shot.beats[0]?.visibleAction || label)}</span></span>`;
+  const cover = current ? clip(e(current.outputUrl) + (active ? "" : "#t=0.1"), (active ? "" : "muted ") + 'tabindex="-1" aria-hidden="true"') : `<span class="sc-script"><small>文字分镜</small><span>${e(shot.beats[0]?.visibleAction || label)}</span></span>`;
   const loading = item?.status === "running";
-  return `<button class="sc-shot" type="button" data-sc-shot="${e(shot.shotId)}" aria-pressed="${active}" aria-busy="${loading}" title="${e(label)}">
-      <span class="sc-video-label">▷ 视频节点 · ${e(shot.shotId)}</span><span class="sc-cover">${cover}${loading ? nodeSkeleton("正在生成视频") : ""}</span><span class="sc-meta"><b>${e(shot.shotId)}</b><span>${stateLabel ? stateLabel + " · " : ""}${e(shot.durationSeconds)} s</span></span><strong>${e(label)}</strong>
-    </button>`;
+  return `<div class="sc-node-preview"><button class="sc-shot" type="button" data-sc-shot="${e(shot.shotId)}" aria-pressed="${active}" aria-busy="${loading}" title="${e(label)} · ${e(shot.durationSeconds)} 秒">
+      <span class="sc-video-label">▷ 视频节点 · ${e(shot.shotId)}${stateLabel && !loading ? " · " + stateLabel : ""}</span>
+      <span class="sc-cover">${cover}${loading ? nodeSkeleton("正在生成视频") : ""}</span>
+    </button>${active && current ? shotPlayerControls() : ""}</div>`;
 }
 
 function cardDetails(item, history, e) {
@@ -113,7 +117,7 @@ export function storyboardCanvasHtml(plan, selected, getItem, e) {
     ${canvasNavigationHtml()}
     <div class="sc-viewport" tabindex="0" aria-label="镜头画布，可拖动平移，方向键切镜">
       <div class="sc-world"><svg class="sc-lines" aria-hidden="true"></svg><svg class="sc-input-lines sc-lines" aria-hidden="true"></svg><div class="sc-materials"></div>${shots.map((s,i) => `<div class="sc-column" data-sc-column="${e(s.shotId)}">${card(s,s.shotId === selected,getItem(s.shotId),e)}
-        <button type="button" class="sc-port sc-in" aria-label="给 ${e(s.shotId)} 添加输入" data-input="${e(s.shotId)}">＋</button>
+        <button type="button" class="sc-port sc-in" aria-label="给 ${e(s.shotId)} 添加输入" data-input="${e(s.shotId)}"></button>
         <div data-sc-card-details></div></div>${i < shots.length - 1 ? `<div class="sc-link"><button type="button" data-sc-cut="${i}">看衔接</button></div>` : ""}`).join("")}</div>
       <div class="sc-add-menu" hidden><button type="button" data-new-material="text">≡　文字节点</button><button type="button" data-new-material="image">▧　图片节点</button></div>
       <div class="sc-pick-notice" role="status" hidden>点击画布上的文字或图片以引用 <kbd>Esc</kbd></div>
@@ -145,8 +149,12 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
   const columns = new Map([...world.querySelectorAll("[data-sc-column]")].map(el => [el.dataset.scColumn, el]));
   let material, navigation, groups;
   let previewVideo = null;
+  let previewMuted = false, resumeAfterDialog = false;
   let modalShot = "", lastFocus, drag, dialogKind = "";
   function transform() {
+    const portDiameter = Math.min(24, Math.max(16, 16 + 8 * (view.scale - .25) / .75));
+    world.style.setProperty("--sc-port-scale", portDiameter / (24 * view.scale));
+    world.style.setProperty("--sc-label-scale", 1 / Math.max(.25, view.scale));
     world.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale})`;
     material?.dock();
     dockVideo();
@@ -155,33 +163,73 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
   }
   const offsets = view.offsets ||= new Map();
   const links = [...world.querySelectorAll(".sc-link")];
+  const drawSequenceWires = createWireRenderer(find(".sc-lines"));
   function position(id) {
     const col = columns.get(id), offset = !view.layoutPreview && offsets.get(id);
     return { x: col.offsetLeft + (offset?.x || 0), y: col.offsetTop + (offset?.y || 0), width: col.offsetWidth, height: col.offsetHeight };
   }
-  for (const shot of shots) {
-    const count = 1 + references(plan,shot).length;
-    columns.get(shot.shotId).style.marginLeft = (280 + 200*(Math.ceil(count/3)-1))+"px";
+  let loadedLayout;
+  function restoreCompactPositions() {
+    if (!loadedLayout) return;
+    const {centers, arranged, anchor} = loadedLayout;
+    if (arranged) {
+      for (const [id, point] of centers) {
+        const n = material.nodes.get(id), box = n ? material.box(n) : position(id);
+        const dx = point.x * 3.5 - box.x - box.width / 2, dy = point.y * 5 - box.y - box.height / 2;
+        if (n) { n.dx = (n.dx || 0) + dx; n.dy = (n.dy || 0) + dy; }
+        else { const o = offsets.get(id); offsets.set(id, {x:(o?.x || 0) + dx, y:(o?.y || 0) + dy}); }
+      }
+    }
+    if (anchor) {
+      const n = material.nodes.get(anchor.id), b = n ? material.box(n) : position(anchor.id);
+      view.x = anchor.x + (view.viewportWidth || viewport.clientWidth) / 2 - (b.x + b.width / 2) * view.scale;
+      view.y = anchor.y + (view.viewportHeight || viewport.clientHeight) / 2 - (b.y + b.height / 2) * view.scale;
+      transform();
+    }
   }
+  function mediaResized() {
+    restoreCompactPositions();
+    arrange();
+  }
+  const measuredVideos = new Map();
+  function sizeVideo(column, candidate) {
+    const video = column.querySelector(".sc-cover video");
+    const declared = candidate?.aspectRatio || plan.productionStrategy?.targetAspectRatio || "16:9";
+    const [w, h] = String(declared).split(":").map(Number);
+    const url = candidate?.outputUrl;
+    if (url && video?.videoWidth) measuredVideos.set(url, mediaNodeSize(video.videoWidth, video.videoHeight));
+    const size = measuredVideos.get(url) || mediaNodeSize(w, h);
+    column.style.width = size.width + "px";
+    column.style.setProperty("--sc-video-height", size.height + "px");
+  }
+  for (const [id, column] of columns) sizeVideo(column, selectedShotVideoCandidate(getItem(id)));
+  world.addEventListener("loadedmetadata", event => {
+    const column = event.target.closest(".sc-column");
+    if (!column || event.target.tagName !== "VIDEO") return;
+    sizeVideo(column, selectedShotVideoCandidate(getItem(column.dataset.scColumn)));
+    mediaResized();
+  }, true);
   function arrange() {
     for (const [id, col] of columns) {
       const offset = !view.layoutPreview && offsets.get(id);
       col.style.transform = offset ? `translate(${offset.x}px,${offset.y}px)` : "";
     }
-    find(".sc-lines").innerHTML = links.map((link,i) => {
+    const selectedVideo = !view.materialId && !view.deselected ? view.shotId : null;
+    drawSequenceWires(links.map((link,i) => {
       const a = position(shots[i].shotId), b = position(shots[i+1].shotId);
+      const flowing = shots[i].shotId === selectedVideo || shots[i+1].shotId === selectedVideo;
       const x1 = a.x + a.width, y1 = a.y + a.height/2, x2 = b.x, y2 = b.y + b.height/2;
       if (shots[i+1].shotId === view.shotId) {
         const materialFloor = Math.max(0,...material.boxes(view.shotId).map(p=>p.y+p.height));
         const lane = Math.max(a.y+a.height,b.y+b.height,materialFloor)+46;
         const from = a.x+a.width*.75, to = b.x+b.width*.75;
         link.style.transform = `translate(${(from+to)/2-link.offsetLeft-link.offsetWidth/2}px,${lane-link.offsetTop-link.offsetHeight/2}px)`;
-        return `<path class="sc-sequence-wire" d="M ${from} ${a.y+a.height} Q ${from} ${lane} ${from+30} ${lane} H ${to-30} Q ${to} ${lane} ${to} ${b.y+b.height}"/>`;
+        return {key:i, flowing, className:"sc-sequence-wire", d:`M ${from} ${a.y+a.height} Q ${from} ${lane} ${from+30} ${lane} H ${to-30} Q ${to} ${lane} ${to} ${b.y+b.height}`};
       }
       const bend = Math.max(24, Math.abs(x2-x1)/2);
       link.style.transform = `translate(${(x1+x2)/2-link.offsetLeft-link.offsetWidth/2}px,${(y1+y2)/2-link.offsetTop-link.offsetHeight/2}px)`;
-      return `<path d="M ${x1} ${y1} C ${x1+bend} ${y1} ${x2-bend} ${y2} ${x2} ${y2}"/>`;
-    }).join("");
+      return {key:i, flowing, d:`M ${x1} ${y1} C ${x1+bend} ${y1} ${x2-bend} ${y2} ${x2} ${y2}`};
+    }));
     material?.layout();
   }
   const editor = find(".sc-inspector");
@@ -192,7 +240,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
     navigation?.listItems();
   }
   material = mountMaterialNodes({root, plan, view, position, escape:e,
-    redrawGraph:arrange,
+    redrawGraph:arrange, mediaResized, settingsChanged:changed,
     selectionChanged: dirty => { syncSelection(); if (dirty) changed(); },
     sourceOrigin: id => {
       const column = columns.get(id);
@@ -200,7 +248,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
     },
     references:shot=>references(plan,shot,getOverrides(shot.shotId)), selectShot:select,
     layoutChanged:()=>{dockVideo();navigation?.update();groups?.draw();},
-    resizeLane:(id,count)=>{columns.get(id).style.marginLeft = (280+200*(Math.ceil(count/3)-1))+"px";}, ...materialTools});
+    resizeLane:(id,width)=>{columns.get(id).style.marginLeft = width+"px";}, ...materialTools});
   function dockVideo() {
     if (editor.hidden) return;
     const box = position(view.shotId);
@@ -216,24 +264,15 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
     if (!columns.has(view.shotId) || !viewport.clientWidth) return;
     const box = position(view.shotId);
     const bottomSpace = columns.get(view.shotId).querySelector(".sc-takes,.sc-task")?.offsetHeight || 0;
-    const boxes = [...(fit ? [...columns.keys()].map(position) : [box]), ...material.boxes(fit ? null : view.shotId)];
+    const boxes = fit ? [...[...columns.keys()].map(position), ...material.boxes(null)] : [box];
     const left = Math.min(...boxes.map(p => p.x));
     const right = Math.max(...boxes.map(p => p.x + p.width));
     const top = Math.min(...boxes.map(p => p.y));
     const bottom = Math.max(box.y + box.height + (bottomSpace ? bottomSpace + 17 : 0), ...boxes.map(p => p.y + p.height));
     const clearHeight = fit ? viewport.clientHeight : cameraHeight();
-    const availableHeight = Math.max(40, clearHeight - 70);
-    const fitScale = Math.min((viewport.clientWidth - 32) / (right - left), availableHeight / (bottom - top));
-    view.scale = Math.min(fit ? 1 : Math.max(.75, view.scale), Math.max(.08, fitScale));
+    const fitScale = Math.min((viewport.clientWidth - 48) / (right - left), Math.max(40, clearHeight - 70) / (bottom - top));
+    view.scale = Math.max(.08, Math.min(fit ? 1 : .75, fitScale));
     view.x = viewport.clientWidth / 2 - (left + right) / 2 * view.scale;
-    if (!fit) {
-      const all = [...columns.keys()].map(position);
-      const first = Math.min(left, ...all.map(p => p.x));
-      const last = Math.max(right, ...all.map(p => p.x + p.width));
-      const minX = viewport.clientWidth - 24 - last * view.scale;
-      const maxX = 24 - first * view.scale;
-      view.x = minX > maxX ? (minX + maxX) / 2 : Math.max(minX, Math.min(maxX, view.x));
-    }
     view.y = (clearHeight + 36) / 2 - (top + bottom) / 2 * view.scale;
     transform();
   }
@@ -244,13 +283,11 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
     view.scale = next;
     transform();
   }
-  function setPreview(video, replay = false) {
+  function setPreview(video, replay = false, autoplay = true) {
     if (video === previewVideo && !(replay && video?.paused)) return;
     previewVideo?.pause();
     previewVideo = video;
-    if (video) void video.play().catch(() => {
-      // A rapid selection change can cancel play(). A later click can retry.
-    });
+    if (video && autoplay) playShotPreview(video);
   }
   function selectedPreview() {
     if (view.deselected || view.materialId || dialog.open) return null;
@@ -263,7 +300,9 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
     const active = id === view.shotId && !view.deselected && !view.materialId;
     const item = getItem(id), markup = card(shot,active,item,e);
     if (column._markup !== markup) {
-      column.querySelector(".sc-shot").outerHTML = markup;
+      column.querySelector(".sc-node-preview").outerHTML = markup;
+      sizeVideo(column, selectedShotVideoCandidate(item));
+      bindShotPlayer(column.querySelector(".sc-node-preview"), previewMuted, muted => { previewMuted = muted; });
       column._markup = markup;
     }
     // History and task updates must not replace a playing media element.
@@ -313,7 +352,10 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
     if (old !== id || focus) changed();
   }
   function popup(title, html, kind) {
-    if (!dialog.open) lastFocus = document.activeElement;
+    if (!dialog.open) {
+      lastFocus = document.activeElement;
+      resumeAfterDialog = Boolean(previewVideo && !previewVideo.paused);
+    }
     dialogKind = kind;
     modalShot = view.shotId;
     dialog.querySelector("header strong").textContent = title;
@@ -339,7 +381,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
     endLayoutPreview(false);
     find("[data-sc-body]").replaceChildren();
     dialogKind = ""; modalShot = "";
-    setPreview(selectedPreview());
+    setPreview(selectedPreview(), false, resumeAfterDialog);
     if (lastFocus?.isConnected) lastFocus.focus({ preventScroll: true });
   });
   function takes(pair) {
@@ -540,7 +582,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
       groups.clear();
       if(entry.id)material.selectNode(material.nodes.get(entry.id));else select(entry.home,false);
       const b=entry.id?material.box(material.nodes.get(entry.id)):position(entry.home);
-      if(view.scale<.65)view.scale=.85;
+      view.scale = Math.max(.08, Math.min(Math.max(view.scale, .6), (viewport.clientWidth-48)/b.width, Math.max(100,cameraHeight()-60)/b.height));
       moveTo(b.x+b.width/2,b.y+b.height/2);
     },
     setScale:n=>{zoom(n/view.scale);changed();},zoom:n=>{zoom(n);changed();},fit:()=>{center(true);changed();},
@@ -554,7 +596,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
     return {x:(a.x+b.x)/2-r.left,y:(a.y+b.y)/2-r.top,distance:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y))};
   }
   viewport.addEventListener("pointerdown",ev=>{
-    if(ev.pointerType!=="touch" || ev.target.closest(".sc-inspector,.sc-material-editor,.sc-add-menu,.sc-group-actions,.sc-port"))return;
+    if(ev.pointerType!=="touch" || ev.target.closest(".sc-inspector,.sc-material-editor,.sc-add-menu,.sc-group-actions,.sc-port,.sc-player"))return;
     touches.set(ev.pointerId,{x:ev.clientX,y:ev.clientY});
     if(touches.size!==2)return;
     const p=touchPair();
@@ -591,7 +633,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
     if (![0,1].includes(ev.button) || !ev.isPrimary) return;
     const shot = ev.target.closest("[data-sc-shot]");
     const source = ev.target.closest("[data-material]");
-    if (ev.target.closest(".sc-inspector,.sc-material-editor,.sc-add-menu,.sc-group-actions,.sc-takes,.sc-task") || (!source && !shot && ev.target.closest("button,select") && !pan)) return;
+    if (ev.target.closest(".sc-inspector,.sc-material-editor,.sc-add-menu,.sc-group-actions,.sc-takes,.sc-task,.sc-player") || (!source && !shot && ev.target.closest("button,select") && !pan)) return;
     suppressClick = false;
     const id = !pan && shot?.dataset.scShot, n = !pan && source && material.nodes.get(source.dataset.material);
     const origin = n ? {x:n.dx,y:n.dy} : id ? offsets.get(id) : view;
@@ -644,11 +686,13 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
   viewport.addEventListener("wheel", ev => {
     if (ev.target.closest("select,.sc-material-editor,.sc-inspector,.sc-add-menu")) return;
     ev.preventDefault();
+    const units = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? viewport.clientHeight : 1;
     if (ev.ctrlKey || ev.metaKey) {
       const r = viewport.getBoundingClientRect();
-      zoom(Math.exp(-ev.deltaY*.015), ev.clientX-r.left, ev.clientY-r.top);
+      // Keep high-resolution trackpad deltas proportional and cap a wheel notch at 5%.
+      const steps = Math.max(-1, Math.min(1, -ev.deltaY * units / 48));
+      zoom(1.05 ** steps, ev.clientX-r.left, ev.clientY-r.top);
     } else {
-      const units = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? viewport.clientHeight : 1;
       view.x -= ev.deltaX*units*.5; view.y -= ev.deltaY*units*.5; transform();
     }
     changed();
@@ -668,6 +712,25 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
   window.addEventListener("keyup",spaceUp);
   window.addEventListener("blur",spaceUp);
   syncSelection(); material.render(); material.restore(); arrange(); inspector(); updateReferences(); updatePlayback();
+  if (view.compactLayout) {
+    view.compactLayout = false;
+    const centers = compactCanvasCenters(shots, material.nodes, offsets);
+    const arranged = offsets.size > 0 || [...material.nodes.values()].some(n => n.dx || n.dy);
+    let anchor, distance = Infinity;
+    if (view.x !== null) {
+      for (const [id, point] of centers) {
+        const x = view.x + point.x * view.scale - (view.viewportWidth || viewport.clientWidth) / 2;
+        const y = view.y + point.y * view.scale - (view.viewportHeight || viewport.clientHeight) / 2;
+        const d = Math.hypot(x, y);
+        if (d < distance) { distance = d; anchor = {id, x, y}; }
+      }
+    }
+    loadedLayout = {centers, arranged, anchor};
+    restoreCompactPositions();
+    arrange();
+    const finishRestore = () => { loadedLayout = null; };
+    for (const event of ["pointerdown", "wheel", "keydown"]) root.addEventListener(event, finishRestore, {once:true, capture:true});
+  }
   function updateViewport() {
     const width = viewport.clientWidth, height = viewport.clientHeight;
     if (!width || !height) return;
@@ -685,7 +748,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
   const editorResize = new ResizeObserver(()=>{dockVideo();material.dock();});
   editorResize.observe(editor);editorResize.observe(material.panel);
 
-  return {root, showShot, inspector, center, dispose: () => {setPreview(null); endLayoutPreview(false); observer.disconnect(); editorResize.disconnect(); navigation.dispose(); material.dispose(); window.removeEventListener("keyup",spaceUp);window.removeEventListener("blur",spaceUp);}, refreshMaterials: material.render, refreshJobs: material.refreshJobs, imagePending:material.imagePending, update(id) {
+  return {root, showShot, inspector, center, dispose: () => {setPreview(null); endLayoutPreview(false); observer.disconnect(); editorResize.disconnect(); navigation.dispose(); material.dispose(); window.removeEventListener("keyup",spaceUp);window.removeEventListener("blur",spaceUp);}, refreshImageParameters: material.refreshParameters, refreshMaterials: material.render, refreshJobs: material.refreshJobs, imagePending:material.imagePending, update(id) {
     drawColumn(id); updatePlayback();
     if (view.shotId === id) {
       updateReferences(); material.render();

@@ -40,6 +40,17 @@ test("生成完的视频放在分镜卡里：每条候选一张缩略图，型�
   assert.match(html, /--shot-video-aspect/, "播放器画幅跟随分镜画幅");
 });
 
+test("候选画幅仅作用于本次输出，旧候选仍用分镜画幅", async () => {
+  const app = await loadAppUi({story:true,plan:true});
+  const item = readyItem();
+  item.result.videos[1].aspectRatio = "9:16";
+  app.setShotVideoStateItem("A01",item,"V2");
+  const html = app.renderShotVideoResult("A01");
+  assert.match(html,/a\.mp4"[^>]+data-preview-aspect="16:9"/);
+  assert.match(html,/b\.mp4"[^>]+data-preview-aspect="9:16"/);
+  assert.match(html,/shot-video-tile selected" style="--shot-video-aspect: 9 \/ 16/);
+});
+
 test("弹窗与分镜卡用同一份候选卡片", async () => {
   const app = await loadAppUi({ story: true, plan: true });
   app.setShotVideoStateItem("A01", readyItem(0), "V2");

@@ -1,6 +1,8 @@
 import http from "node:http";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { CANVAS_IMAGE_RATIOS, canvasImageRatioFromSize, jimengCanvasDimensions } from "./public/canvas-image-dimensions.js";
+import { pipeline } from "node:stream/promises";
 import { metaVideoReferenceIssue } from "./public/meta-video.js";
 import { metaVideoStatus } from "./src/meta-video-client.js";
 import { fileURLToPath } from "node:url";
@@ -476,7 +478,9 @@ const routes = {
     const generated = await generateShotVideo({
       ...request,
       visualGuardrails,
-      aspectRatio: productionMedia?.planAspectRatio || requireAnimationPlanAspectRatio(body.aspectRatio || "9:16", "aspectRatio"),
+      aspectRatio: body.outputAspectRatio === undefined
+        ? productionMedia?.planAspectRatio || requireAnimationPlanAspectRatio(body.aspectRatio || "9:16", "aspectRatio")
+        : requireAnimationPlanAspectRatio(body.outputAspectRatio, "outputAspectRatio"),
       videoProvider: setting.provider,
       videoModel: setting.model,
       ...(productionMedia ? {
@@ -1458,7 +1462,19 @@ function characterReferenceRefineTaskDefinition({ projectId, runId, input }) {
   });
 }
 
+function canvasImageOutput(input, defaultPixels) {
+  const { outputAspectRatio: ratio, imageSize: tier } = input;
+  if (ratio === undefined && tier === undefined) return {};
+  if (ratio !== undefined && !CANVAS_IMAGE_RATIOS.includes(ratio)) {
+    throw new ProductionStateError("图片输出画幅无效。", { code: "IMAGE_RATIO_INVALID", httpStatus: 400 });
+  }
+  const size = jimengCanvasDimensions(ratio || canvasImageRatioFromSize(defaultPixels), tier ?? "2K");
+  if (!size) throw new ProductionStateError("所选生图模型不支持这个分辨率。", { code: "IMAGE_SIZE_INVALID", httpStatus: 400 });
+  return { size };
+}
+
 function characterReferenceImagesTaskDefinition({ projectId, runId, input }) {
+  const sizeOverride = canvasImageOutput(input, config.jimeng.size);
   const variantId = safeIdentifier(input.variantId || input.selectedVariantId, "variantId");
   const roleIndex = requireNonNegativeInteger(input.roleIndex, "roleIndex");
   const artifactId = `characterImages:${variantId}:${roleIndex}`;
@@ -1508,6 +1524,7 @@ function characterReferenceImagesTaskDefinition({ projectId, runId, input }) {
         });
       return {
         input: {
+          ...sizeOverride,
           count,
           prompt,
           promptDigest: contentDigest(prompt),
@@ -1530,6 +1547,7 @@ function characterReferenceImagesTaskDefinition({ projectId, runId, input }) {
           roleIndex
         },
         idempotencyInput: {
+          ...sizeOverride,
           count,
           promptDigest: contentDigest(prompt),
           referenceImageDigest: contentDigest(String(input.referenceImageDataUrl || "")),
@@ -1581,7 +1599,8 @@ function locationReferenceImagesTaskDefinition({ projectId, runId, input }) {
           httpStatus: 409
         });
       }
-      const size = locationImageSize(plan.productionStrategy?.targetAspectRatio);
+      const defaultSize = locationImageSize(plan.productionStrategy?.targetAspectRatio);
+      const size = canvasImageOutput(input, defaultSize).size || defaultSize;
       if (!size) {
         throw new ProductionStateError("分镜画幅不是 16:9 或 9:16，定不了场景图尺寸。", { code: "TASK_LOCATION_ASPECT_RATIO_INVALID", httpStatus: 409 });
       }
@@ -1664,6 +1683,7 @@ async function executeCharacterReferenceImagesTask(input, context) {
     request: {
       referenceImageDataUrl: input.referenceImageDataUrl,
       characterReference: input.characterReference,
+      ...(input.size ? {size:input.size} : {}),
       count: input.count,
       prompt: input.prompt,
       model: input.imageModel
@@ -1847,6 +1867,7 @@ function shotVideoTaskDefinition({ projectId, runId, input }) {
   const artifactId = shotVideoArtifactIdFor(variantId, shotId);
   const planArtifactId = `animationPlan:${variantId}`;
   const setting = shotVideoRequestSetting(input);
+  if (input.outputAspectRatio !== undefined) requireAnimationPlanAspectRatio(input.outputAspectRatio, "outputAspectRatio");
   const resolution = shotVideoRequestResolution(input, setting);
   // 本地 H3 第一版不接参考视频：建任务之前就 400，不建任务、不调 Context-IR。
   if (setting.provider === "MetaAI") {
@@ -2484,7 +2505,7 @@ const server = http.createServer(async (request, response) => {
       );
       return json(response, 200, { ok: true, mode: workflow.mode, result, usage });
     }
-    if (request.method === "GET" || request.method === "HEAD") return serveStatic(url.pathname, response, request.method === "HEAD");
+    if (request.method === "GET" || request.method === "HEAD") return serveStatic(url.pathname, request, response, request.method === "HEAD");
     return json(response, 404, { ok: false, error: "接口不存在" });
   } catch (error) {
     const publicError = error instanceof BrowserWorkspaceError
@@ -2787,6 +2808,8 @@ async function healthByProvider(clients, config) {
   return {
     ...Object.fromEntries(entries),
     Jimeng: {
+      roleImageSize: config.jimeng.size,
+      maxImages: config.jimeng.maxImages,
       configured: config.jimeng.enabled,
       defaultModel: config.jimeng.model,
       reachable: false,
@@ -4142,22 +4165,106 @@ async function persistGeneratedImage(event, characterReference = {}, productionM
   };
 }
 
-async function serveStatic(pathname, response, headOnly) {
-  const relative = pathname === "/" ? "index.html" : decodeURIComponent(pathname).replace(/^\/+/, "");
-  const file = path.resolve(publicDir, relative);
-  if (!file.startsWith(`${publicDir}${path.sep}`) && file !== path.join(publicDir, "index.html")) return json(response, 403, { ok: false, error: "禁止访问" });
+function parseStaticRange(header, size) {
+  if (!header) return null;
+  if (size <= 0) return false;
+  const match = /^bytes=(\d*)-(\d*)$/u.exec(String(header).trim());
+  if (!match || (!match[1] && !match[2])) return false;
+  const suffix = !match[1];
+  const start = suffix ? Math.max(0, size - Number(match[2])) : Number(match[1]);
+  const end = suffix || !match[2] ? size - 1 : Math.min(size - 1, Number(match[2]));
+  if (suffix && Number(match[2]) === 0) return false;
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= size || end < start) return false;
+  return { start, end };
+}
+
+async function serveStatic(pathname, request, response, headOnly) {
+  let decodedPath;
   try {
-    const body = await fs.readFile(file);
-    response.writeHead(200, { "content-type": mime(path.extname(file)), "cache-control": "no-cache" });
-    response.end(headOnly ? undefined : body);
+    decodedPath = pathname === "/" ? "index.html" : decodeURIComponent(pathname).replace(/^\/+/, "");
   } catch {
+    return json(response, 400, { ok: false, error: "请求路径编码无效" });
+  }
+  const file = path.resolve(publicDir, decodedPath);
+  if (!file.startsWith(`${publicDir}${path.sep}`) && file !== path.join(publicDir, "index.html")) return json(response, 403, { ok: false, error: "禁止访问" });
+  let stat = null;
+  try {
+    stat = await fs.stat(file);
+  } catch {
+    stat = null;
+  }
+  if (!stat?.isFile()) {
+    if (
+      path.extname(decodedPath)
+      || decodedPath.startsWith("generated-videos/")
+      || decodedPath.startsWith("generated-images/")
+    ) {
+      return json(response, 404, { ok: false, error: "文件不存在" });
+    }
     try {
       const body = await fs.readFile(path.join(publicDir, "index.html"));
-      response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      response.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "content-length": body.length
+      });
       response.end(headOnly ? undefined : body);
     } catch {
       json(response, 404, { ok: false, error: "页面不存在" });
     }
+    return;
+  }
+
+  let handle = null;
+  try {
+    handle = await fs.open(file, "r");
+    const size = stat.size;
+    const rangeHeader = request?.headers?.range;
+    const range = parseStaticRange(rangeHeader, size);
+    if (range === false) {
+      response.writeHead(416, {
+        "content-range": `bytes */${size}`,
+        "accept-ranges": "bytes",
+        "cache-control": "no-cache"
+      });
+      response.end();
+      return;
+    }
+    const contentType = mime(path.extname(file));
+    if (size === 0) {
+      response.writeHead(200, {
+        "content-type": contentType,
+        "content-length": 0,
+        "accept-ranges": "bytes",
+        "cache-control": "no-cache"
+      });
+      response.end();
+      return;
+    }
+    const start = range?.start ?? 0;
+    const end = range?.end ?? size - 1;
+    const length = end - start + 1;
+    response.writeHead(range ? 206 : 200, {
+      "content-type": contentType,
+      "content-length": length,
+      "accept-ranges": "bytes",
+      "cache-control": "no-cache",
+      ...(range ? { "content-range": `bytes ${start}-${end}/${size}` } : {})
+    });
+    if (headOnly) {
+      response.end();
+      return;
+    }
+    await pipeline(handle.createReadStream({ start, end, autoClose: false }), response);
+  } catch (error) {
+    const code = error?.code;
+    if (code === "ERR_STREAM_PREMATURE_CLOSE" || code === "ECONNRESET" || code === "EPIPE") {
+      if (!response.destroyed) response.destroy();
+      return;
+    }
+    if (response.headersSent) response.destroy(error);
+    else json(response, 500, { ok: false, error: "读取静态资源失败" });
+  } finally {
+    await handle?.close().catch(() => {});
   }
 }
 
@@ -4226,8 +4333,12 @@ function mime(extension) {
     ".webp": "image/webp",
     ".mp4": "video/mp4",
     ".mov": "video/quicktime",
-    ".webm": "video/webm"
-  })[extension] || "application/octet-stream";
+    ".webm": "video/webm",
+    ".wav": "audio/wav",
+    ".mp3": "audio/mpeg",
+    ".m4a": "audio/mp4",
+    ".ogg": "audio/ogg"
+  })[String(extension || "").toLowerCase()] || "application/octet-stream";
 }
 
 function safeSegment(value) {

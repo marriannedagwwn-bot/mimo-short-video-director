@@ -1,3 +1,5 @@
+import { CANVAS_IMAGE_RATIOS, canvasImageRatioFromSize, jimengCanvasDimensions } from "./canvas-image-dimensions.js";
+import { canvasParameterSummary, closeCanvasModelMenu, mediaModelIcon, refreshCanvasParameterMenu, showCanvasModelMenu, showCanvasParameterMenu } from "./canvas-model-menu.js";
 import {
   isStoryboardPlan, legacyAnimationPlanMessage, legacyAnimationPlanVersion, shotPromptTarget, STORYBOARD_PLAN_VERSION,
   storyboardPromptArtifactId, storyboardPromptMatches, storyboardUsesPreviousFrames
@@ -83,7 +85,6 @@ import {
 } from "./all-reference-limits.js";
 import {
   SHOT_VIDEO_RESOLUTION_STORAGE_KEY,
-  isShotVideoResolutionOption,
   shotVideoResolutionOptions
 } from "./shot-video-resolutions.js";
 import { META_VIDEO_MODEL, metaVideoReferenceIssue } from "./meta-video.js";
@@ -122,7 +123,7 @@ import {
   productionStateFromRun,
   taskResultIsCurrent
 } from "./production-lineage-client.js";
-import { normalizeAnimationPlanAspectRatio } from "./animation-plan-settings.js";
+import { isMediaOutputAspectRatio, normalizeAnimationPlanAspectRatio } from "./animation-plan-settings.js";
 import {
   LOCATION_REFERENCE_MAX_BYTES,
   locationReferenceErrors,
@@ -133,7 +134,7 @@ import {
   withLocationReference,
   withoutLocationReference
 } from "./location-references.js";
-import { LOCATION_IMAGE_MAX_COUNT, buildLocationReferenceImagePrompt, defaultReferenceLocation } from "./location-reference-prompt.js";
+import { LOCATION_IMAGE_MAX_COUNT, buildLocationReferenceImagePrompt, defaultReferenceLocation, locationImageSize } from "./location-reference-prompt.js";
 import {
   dropStaleMediaResults,
   previousShotReferenceFrameCount,
@@ -375,9 +376,11 @@ const MODEL_STAGE_DEFS = [
   // 标 optional 只是不让「从剧情开始」的用户因为没配 Claude 看到模型未就绪；AI 导演开跑前服务端会查。
   { key: REFERENCE_REWRITE_STAGE, label: "主题变体", hint: "看抽帧图和去配乐后的台词，写原片拆解和几篇完整剧本", capability: "看图写稿", capabilityKind: "vision", optional: true },
   { key: "characterReference", label: "人物图修正", hint: "根据上传图片修正角色描述", capability: "视觉模型", capabilityKind: "vision" },
-  { key: "imageGeneration", label: "图片生成", hint: "角色参考图", capability: "图片生成", capabilityKind: "image", providerLocked: true, optional: true },
+  { key: "imageGeneration", label: "图片生成", hint: "角色参考图、场景空景图", capability: "图片生成", capabilityKind: "image", providers: ["Jimeng"], optional: true },
   { key: "shotVideo", label: "镜头视频", hint: "全能参考单镜头视频候选", capability: "视频生成", capabilityKind: "video", providers: ["Seedance", "MiniMax", "LocalH3", "MetaAI"], optional: true }
 ];
+const mediaModelStages = MODEL_STAGE_DEFS.filter(stage => ["imageGeneration", "shotVideo"].includes(stage.key));
+const globalModelStages = MODEL_STAGE_DEFS.filter(stage => !mediaModelStages.includes(stage));
 const MEDIA_INPUT_MODEL_STAGES = new Set(["analysis", "reconstruction", "visualGuardrails", "characterReference"]);
 // 在本工作流只接纯文本的文本供应商：要看图或视频的阶段不列出它们（服务端与客户端各有一道同样的关）。
 const TEXT_ONLY_MODEL_PROVIDERS = new Set(["DeepSeek", "Claude"]);
@@ -671,9 +674,27 @@ function bindEvents() {
     if (removeButton) return removeShotVideoReferenceAsset(removeButton.dataset.removeShotVideoReference);
   });
   $("#shotVideoUploadShortcut").addEventListener("click", () => elements.shotVideoReferenceInput.click());
-  $("#shotVideoCanvasModel").addEventListener("click", () => {
-    openModelSettings();
-    elements.modelStageList.querySelector('[data-model-stage="shotVideo"]')?.scrollIntoView({ block: "center" });
+  $("#shotVideoCanvasModel").addEventListener("click", event => openCanvasMediaModels("shotVideo", event.currentTarget));
+  $("#shotVideoCanvasParameters").addEventListener("click", event => {
+    showCanvasParameterMenu(event.currentTarget, {
+      groups: videoCanvasParameterGroups, escape,
+      select(key, value) {
+        if (state.shotVideoGeneration.running) return;
+        if (key === "ratio") {
+          state.shotVideoGeneration.outputAspectRatio = value;
+          const context = shotFrameContext(state.shotVideoGeneration.shotId);
+          if (context) renderShotVideoMeta(context.shot, context.plan);
+          renderShotVideoResolutionControl();
+          syncCanvasGenerateButton();
+          markCanvasChanged();
+          return;
+        }
+        const control = key === "count" ? elements.shotVideoCount : elements.shotVideoResolution;
+        if (control.disabled) return;
+        control.value = value;
+        control.dispatchEvent(new Event("change"));
+      }
+    });
   });
   $("#shotVideoCanvasContext").addEventListener("click", () => storyboardCanvas?.inspector("beats"));
   $("#shotVideoCanvasAssets").addEventListener("click", () => {
@@ -681,6 +702,8 @@ function bindEvents() {
   });
   elements.shotVideoCount.addEventListener("change", () => {
     state.shotVideoGeneration.count = Number(elements.shotVideoCount.value) || 1;
+    renderCanvasVideoParameters();
+    markCanvasChanged();
   });
   elements.shotVideoResolution.addEventListener("change", handleShotVideoResolutionChange);
   elements.shotVideoIncludePreviousShotFrames.addEventListener("change", () => {
@@ -4463,7 +4486,7 @@ function renderStoryboardCanvasPage(data, variantId) {
     escape, renderResult: renderShotVideoResult, use: selectShotVideoCandidate,
     restore: restoreShotVideoVersion, getHistory: shotVideoHistoryFor,
     requestPreview: id => ({
-      settings: [shotVideoSetting().model || shotVideoProviderLabel(), data.productionStrategy.targetAspectRatio,
+      settings: [shotVideoSetting().model || shotVideoProviderLabel(), canvasVideoRatio(data),
         shotVideoResolutionState().selected, formatShotDurationSeconds(shotFrameContext(id)?.shot),
         elements.shotVideoCount.value + " 条"].filter(Boolean).join(" · "),
       assets: allReferenceAssetDescriptors(id).map(asset => asset.name),
@@ -4557,18 +4580,44 @@ function canvasImageTools(plan, variantId) {
     ...locationImageContext().choices.map(({location,index}) => ({type:"场景",index,name:location.name,
       image:planLocationReferences(plan).find(r=>r.locationName === location.name)?.referenceImageDataUrl}))
   ];
+  function parameters(node) {
+    const ref = node.slot || choices[node.choice || 0];
+    const { provider, model } = imageGenerationSetting();
+    const defaults = state.providers?.[provider] || {};
+    const location = ref?.type === "场景";
+    const pixels = location ? locationImageSize(plan.productionStrategy?.targetAspectRatio) : defaults.roleImageSize || "1728x2304";
+    const settings = node.imageParameters || {};
+    const baseRatio = canvasImageRatioFromSize(pixels);
+    const ratio = isMediaOutputAspectRatio(settings.ratio) ? settings.ratio : baseRatio;
+    const sizes = ["2K", "3K"];
+    const supported = CANVAS_IMAGE_RATIOS.includes(ratio);
+    const defaultSize = settings.ratio || pixels === jimengCanvasDimensions(ratio, "2K") ? "2K" : pixels;
+    const size = settings.model === provider + "/" + model && sizes.includes(settings.size) && settings.size !== defaultSize ? settings.size : "";
+    const sizeChoices = sizes.map(value => ({value:value === defaultSize ? "" : value, label:value}));
+    if (!sizes.includes(defaultSize)) sizeChoices.unshift({value:"", label:defaultSize});
+    const max = Math.min(4, defaults.maxImages || 4);
+    const count = Math.min(max, Math.max(1, Number(settings.count) || 1));
+    const groups = [
+      {key:"ratio", label:"画幅", value:ratio, choices:CANVAS_IMAGE_RATIOS.map(value => ({value,label:value})), note:supported ? "" : "当前模型或模式不支持此画幅，请调整画幅或模型。"},
+      {key:"resolution", label:"分辨率", value:size, choices:sizeChoices},
+      {key:"count",label:"生成数量",value:String(count),choices:Array.from({length:max},(_,i) => ({value:String(i+1),label:(i+1)+" 张"}))}
+    ];
+    return {groups, summary:[ratio,size || defaultSize,count+" 张"], supported, count, size, outputAspectRatio:settings.ratio ? ratio : undefined, model:provider + "/" + model};
+  }
   async function imageResult(task) {
     const productionContext = currentPlanProductionContext(variantId);
     if (task.status !== "completed") throw new Error(taskErrorMessage(task,"图片生成未完成。"));
-    const image = task.progress?.results?.find(row => row.status !== "error" && row.url);
-    if (!image) throw new Error(task.progress?.results?.[0]?.error || "没有收到可用的图片。");
-    const dataUrl = await urlToDataUrl(image.url);
+    const images = task.progress?.results?.filter(row => row.status !== "error" && row.url);
+    if (!images?.length) throw new Error(task.progress?.results?.[0]?.error || "没有收到可用的图片。");
+    const candidates = await Promise.all(images.map(async image => ({
+      source:"upload",mediaType:"image",name:image.filename || "参考图",dataUrl:await urlToDataUrl(image.url)
+    })));
     assertPlanProductionContextCurrent(productionContext);
-    return {source:"upload",mediaType:"image",name:image.filename || "参考图",dataUrl};
+    return candidates;
   }
   return {
     choices,
-    result:imageResult,
+    result:imageResult, parameters,
     task(node) {
       const task = state.taskSnapshots[node.imageTaskId];
       if (!task) return null;
@@ -4580,25 +4629,30 @@ function canvasImageTools(plan, variantId) {
       if (!task.targetArtifactIds?.includes(target) || !task.frozenDependencies?.some(d => d.artifactId === animationPlanArtifactId(variantId) && d.revision === planRevision)) return null;
       return {task,active:isActiveTask(task)};
     },
-    model: () => modelPickerText(state.imageModel),
-    prompt(ref, referenceImage) {
+    modelButtonContent: () => canvasModelButtonContent("imageGeneration", imageGenerationSetting()),
+    chooseModel: trigger => openCanvasMediaModels("imageGeneration", trigger),
+    prompt(ref, referenceImage, count = 1) {
       if (ref.type === "角色") return buildCharacterReferenceImagePrompt({
-        characterReference: plan.characterReferencePrompts[ref.index], count: 1,
+        characterReference: plan.characterReferencePrompts[ref.index], count,
         withReferenceImage: Boolean(referenceImage), artStyle: plan.productionStrategy.artStyle
       });
       const location = plan.visualDesign.locations.find(row=>row.name===ref.name);
       return location ? buildLocationReferenceImagePrompt({location, characterNames:plan.productionStrategy.characterNames,
-        artStyle:plan.productionStrategy.artStyle,count:1}) : "";
+        artStyle:plan.productionStrategy.artStyle,count}) : "";
     },
-    async generate(ref, prompt, referenceImage, referenceName, onCreated) {
+    async generate(ref, prompt, referenceImage, referenceName, node, onCreated) {
+      const { count, size, outputAspectRatio, supported } = parameters(node);
+      if (!supported) throw new Error("当前模型或模式不支持此画幅，请调整画幅或模型。");
       const productionContext = currentPlanProductionContext(variantId);
       const subject = choices.find(r=>r.type === ref.type && r.name === ref.name);
       if (!subject) throw new Error("当前分镜中没有这个生图对象。");
       const role = ref.type === "角色";
       const input = role ? characterImageTaskInput({variant:selectedVariant(),roleIndex:subject.index,
-        item:plan.characterReferencePrompts[subject.index],count:1,prompt,productionContext,
+        item:plan.characterReferencePrompts[subject.index],count,prompt,productionContext,
         referenceImageDataUrl:referenceImage, referenceImageName:referenceName}) :
-        {variantId,locationIndex:subject.index,count:1,prompt,productionContext};
+        {variantId,locationIndex:subject.index,count,prompt,productionContext};
+      if (size) input.imageSize = size;
+      if (outputAspectRatio) input.outputAspectRatio = outputAspectRatio;
       const created = await createDurableTask(role ? "characterReferenceImages" : "locationReferenceImages",withModelOverrides(input));
       assertPlanProductionContextCurrent(productionContext);
       onCreated(created.task.taskId);
@@ -4618,9 +4672,8 @@ function formatShotDurationSeconds(shot) {
 // 候选播放器的画幅跟随当前 Plan 的 targetAspectRatio：16:9 的成片不该被塞进 9:16 的黑框里。
 // 只影响播放器外框尺寸，不改任何 Plan 字段。
 function shotVideoAspectStyle(aspectRatio) {
-  return normalizeAnimationPlanAspectRatio(aspectRatio) === "9:16"
-    ? "--shot-video-aspect: 9 / 16; --shot-video-card-max: 170px"
-    : "--shot-video-aspect: 16 / 9; --shot-video-card-max: 280px";
+  const [width,height] = (isMediaOutputAspectRatio(aspectRatio) ? aspectRatio : normalizeAnimationPlanAspectRatio(aspectRatio)).split(":").map(Number);
+  return `--shot-video-aspect: ${width} / ${height}; --shot-video-card-max: ${width < height ? 170 : 280}px`;
 }
 
 function shotVideoPlayableCandidates(shotId) {
@@ -5293,6 +5346,7 @@ function previousShotVideoReferenceContext(shotId) {
 }
 
 function releaseStoryboardCanvas({ keepView = false } = {}) {
+  closeCanvasModelMenu();
   if (storyboardCanvas) {
     canvasView?.writer?.flush();
     storyboardCanvas.dispose();
@@ -5317,7 +5371,7 @@ function rememberCanvasDraft() {
   if (!g.promptKey || !g.open) return;
   canvasDrafts.set(g.promptKey, {
     shotId:g.shotId, text: elements.shotVideoPromptPreview.value, signedText: state.shotVideoPrompts?.[storyboardPromptArtifactId(canvasView.variantId,g.shotId)]?.videoPrompt,
-    referenceAssets: g.referenceAssets,
+    count:g.count, outputAspectRatio:g.outputAspectRatio, resolutions:g.canvasResolutions, referenceAssets: g.referenceAssets,
     includePreviousShotFrames: g.includePreviousShotFrames, includeCharacterReferences: g.includeCharacterReferences,
     includeLocationReferences: g.includeLocationReferences
   });
@@ -5363,7 +5417,9 @@ async function openShotVideoGenerator(shotId, { passive = false, locate = true, 
   elements.shotVideoPromptPreview.value = draft?.text || "";
   state.shotVideoGeneration.open = true;
   state.shotVideoGeneration.shotId = String(shotId);
-  state.shotVideoGeneration.count = Number(elements.shotVideoCount.value) || 1;
+  state.shotVideoGeneration.outputAspectRatio = draft?.outputAspectRatio;
+  state.shotVideoGeneration.canvasResolutions = {...draft?.resolutions};
+  state.shotVideoGeneration.count = storyboardCanvas ? Number(draft?.count) || 1 : Number(elements.shotVideoCount.value) || 1;
   state.shotVideoGeneration.referenceAssets = draft?.referenceAssets || [];
   state.shotVideoGeneration.includePreviousShotFrames = shouldIncludePreviousShotFrames({
     requested: storyboardUsesPreviousFrames(openingContext?.shot),
@@ -5417,7 +5473,7 @@ async function updateShotVideoGeneratorPreview(options = {}) {
   elements.shotVideoCount.value = String(count);
   renderShotVideoResolutionControl();
   if (storyboardCanvas) {
-    $("#shotVideoCanvasModel span").textContent = shotVideoProviderLabel();
+    $("#shotVideoCanvasModel").innerHTML = canvasModelButtonContent("shotVideo", shotVideoSetting());
     $("#shotVideoCanvasModel").title = shotVideoSetting().model || shotVideoProviderLabel();
     $("#shotVideoCanvasRatio").textContent = normalizeAnimationPlanAspectRatio(plan.productionStrategy?.targetAspectRatio);
     const attachments = allReferenceAssetDescriptors(shotId);
@@ -5431,7 +5487,7 @@ async function updateShotVideoGeneratorPreview(options = {}) {
     }).join("") + (attachments.length > 5 ? `<small>+${attachments.length - 5}</small>` : "");
   }
   elements.shotVideoModalTitle.textContent = `用 ${shotVideoProviderLabel()} 生成 ${shot.shotId || "镜头"} 视频`;
-  elements.shotVideoMeta.textContent = `${shot.shotId || "镜头"} · ${shot.sourceSceneIds?.join("、") || "未标注场次"} · ${formatShotDurationSeconds(shot)} · ${normalizeAnimationPlanAspectRatio(plan.productionStrategy?.targetAspectRatio)} · 按当前模型单独编写本镜提示词 · 多模态参考生成，不锁定精确首尾帧`;
+  renderShotVideoMeta(shot, plan);
   elements.shotVideoReferenceList.innerHTML = renderShotVideoReferenceList(shotId);
   elements.confirmGenerateShotVideo.disabled = true;
   if (canvasView) {
@@ -5442,7 +5498,10 @@ async function updateShotVideoGeneratorPreview(options = {}) {
     const key = currentStoryboardPromptKey(context);
     const changed = state.shotVideoGeneration.promptKey !== key;
     const pending = storyboardPromptRequests.get(key);
-    if (storyboardCanvas && !pending && !options.regeneratePrompt && !options.writePrompt) {
+    if (storyboardCanvas && changed && options.preservePrompt && elements.shotVideoPromptPreview.value.trim()) {
+      state.shotVideoGeneration.promptKey = key;
+      markCanvasChanged();
+    } else if (storyboardCanvas && !pending && !options.regeneratePrompt && !options.writePrompt) {
       if (changed || (options.restoredPrompt && !elements.shotVideoPromptPreview.value.trim())) {
         elements.shotVideoPromptPreview.value = cachedStoryboardPrompt(context)?.videoPrompt || "";
         state.shotVideoGeneration.promptKey = key;
@@ -5647,6 +5706,8 @@ async function confirmGenerateShotVideo() {
 function setShotVideoGeneratorRunning(running) {
   state.shotVideoGeneration.running = running;
   elements.shotVideoCount.disabled = running;
+  $("#shotVideoCanvasModel").disabled = running;
+  $("#shotVideoCanvasParameters").disabled = running;
   elements.shotVideoResolution.disabled = running;
   elements.shotVideoIncludePreviousShotFrames.disabled = running
     || !previousShotVideoReferenceContext(state.shotVideoGeneration.shotId).available;
@@ -5936,6 +5997,7 @@ async function generateShotVideo(shotId, promptOverride = "", options = {}) {
       generationMode: "all_reference",
       continuityReferenceMode,
       aspectRatio: normalizeAnimationPlanAspectRatio(plan.productionStrategy?.targetAspectRatio),
+      ...(storyboardCanvas && state.shotVideoGeneration.outputAspectRatio ? { outputAspectRatio:canvasVideoRatio(plan) } : {}),
       animationPromptSchemaVersion: plan.promptSchemaVersion || "",
       shotId: shot.shotId,
       promptOverride: promptOverride || "",
@@ -6068,12 +6130,14 @@ function shotVideoCandidateCardsHtml(shotId, stateItem) {
 // 镜头视频缩略图（2026-10-25）：首帧作封面，中间一个播放钮，左下角半透明标签写型号与时长；
 // 点开是模糊遮罩上的放大播放（openShotVideoPreview），完整的型号、分辨率、时长、生成时间叠在视频左上角。
 function shotVideoTileHtml({ url, aspectRatio, video = {}, result = {}, badge = "", action = "", selected = false }) {
+  const ratioStyle = video.aspectRatio && video.aspectRatio !== aspectRatio ? ` style="${escape(shotVideoAspectStyle(video.aspectRatio))}"` : "";
+  aspectRatio = video.aspectRatio || aspectRatio;
   const seconds = Number(video.measuredDurationSeconds) > 0 ? `${Number(video.measuredDurationSeconds).toFixed(1)} 秒` : "";
   const label = shotVideoResultLabel(video, result);
   const short = [label, seconds].filter(Boolean).join(" · ");
   const full = [label, shotVideoResolutionText(video), seconds, shotVideoGeneratedAtText(video.generatedAt)].filter(Boolean).join(" · ");
-  return `<div class="shot-video-tile${selected ? " selected" : ""}">
-    <button class="shot-video-tile-open" type="button" data-preview-shot-video="${escape(url)}" data-preview-meta="${escape(full)}" data-preview-aspect="${escape(normalizeAnimationPlanAspectRatio(aspectRatio))}" aria-label="放大播放：${escape(full)}">
+  return `<div class="shot-video-tile${selected ? " selected" : ""}"${ratioStyle}>
+    <button class="shot-video-tile-open" type="button" data-preview-shot-video="${escape(url)}" data-preview-meta="${escape(full)}" data-preview-aspect="${escape(isMediaOutputAspectRatio(aspectRatio) ? aspectRatio : normalizeAnimationPlanAspectRatio(aspectRatio))}" aria-label="放大播放：${escape(full)}">
       <video src="${escape(url)}#t=0.1" muted playsinline preload="metadata" tabindex="-1" aria-hidden="true"></video>
       <span class="shot-video-tile-play" aria-hidden="true"></span>
       <span class="shot-video-tile-meta">${escape(short)}</span>
@@ -6086,9 +6150,11 @@ function shotVideoTileHtml({ url, aspectRatio, video = {}, result = {}, badge = 
 function openShotVideoPreview(trigger) {
   const url = trigger?.dataset?.previewShotVideo || "";
   if (!url) return;
-  elements.shotVideoPreviewCard.className = `video-preview-card ${trigger.dataset.previewAspect === "9:16" ? "portrait" : "landscape"}`;
+  const [width,height] = String(trigger.dataset.previewAspect || "16:9").split(":").map(Number);
+  elements.shotVideoPreviewCard.className = `video-preview-card ${width < height ? "portrait" : "landscape"}`;
   elements.shotVideoPreviewMeta.textContent = trigger.dataset.previewMeta || "";
   elements.shotVideoPreviewVideo.src = url;
+  elements.shotVideoPreviewVideo.load?.();
   elements.shotVideoPreview.classList.remove("hidden");
   elements.shotVideoPreview.setAttribute("aria-hidden", "false");
   Promise.resolve(elements.shotVideoPreviewVideo.play?.()).catch(() => {});
@@ -6965,10 +7031,15 @@ function shotVideoResolutionState(setting = shotVideoSetting()) {
   const model = setting.model || "";
   const options = shotVideoResolutionOptions(provider, model);
   const defaultInfo = state.providers?.[provider]?.resolutionDefaults?.[model] || null;
-  if (!options.length) return { setting, options, defaultInfo, defaultValue: "", selected: "", explicit: false, ready: true };
+  const ratios = ["16:9", "9:16"];
+  const plan = storyboardCanvas && shotFrameContext(state.shotVideoGeneration.shotId)?.plan;
+  const ratioUnsupported = Boolean(storyboardCanvas && !ratios.includes(canvasVideoRatio(plan)));
+  if (!options.length) return { setting, options, defaultInfo, ratios, ratioUnsupported, defaultValue: "", selected: "", explicit: false, ready:!ratioUnsupported };
   const defaultValue = defaultInfo && !defaultInfo.error ? defaultInfo.value || "" : "";
-  const remembered = readShotVideoResolutionChoices()[`${provider}:${model}`];
-  const explicit = isShotVideoResolutionOption(provider, model, remembered) && remembered !== defaultValue;
+  const key = provider + ":" + model;
+  const saved = state.shotVideoGeneration.canvasResolutions || {};
+  const remembered = storyboardCanvas && Object.hasOwn(saved,key) ? saved[key] : readShotVideoResolutionChoices()[key];
+  const explicit = options.includes(remembered) && remembered !== defaultValue;
   return {
     setting,
     options,
@@ -6976,7 +7047,8 @@ function shotVideoResolutionState(setting = shotVideoSetting()) {
     defaultValue,
     selected: explicit ? remembered : defaultValue,
     explicit,
-    ready: explicit || !defaultInfo?.error
+    ratios, ratioUnsupported,
+    ready: !ratioUnsupported && (explicit || !defaultInfo?.error)
   };
 }
 
@@ -6985,7 +7057,39 @@ function shotVideoResolutionRequestFields(resolution = shotVideoResolutionState(
 }
 
 function shotVideoResolutionNotReadyText(resolution) {
-  return `请先在镜头视频弹窗里选一个生成分辨率：服务端配置的默认值不能用于 ${modelName(resolution.setting.model) || "当前视频模型"}（${resolution.defaultInfo?.error || "默认值无效"}）。`;
+  if (resolution.ratioUnsupported) return "当前模型或模式不支持此画幅，请调整画幅或模型。";
+  return `请先在本镜的生成设置里选一个分辨率：服务端配置的默认值不能用于 ${modelName(resolution.setting.model) || "当前视频模型"}（${resolution.defaultInfo?.error || "默认值无效"}）。`;
+}
+
+function renderShotVideoMeta(shot, plan) {
+  elements.shotVideoMeta.textContent = `${shot.shotId || "镜头"} · ${shot.sourceSceneIds?.join("、") || "未标注场次"} · ${formatShotDurationSeconds(shot)} · ${storyboardCanvas ? canvasVideoRatio(plan) : normalizeAnimationPlanAspectRatio(plan.productionStrategy?.targetAspectRatio)} · 按当前模型单独编写本镜提示词 · 多模态参考生成，不锁定精确首尾帧`;
+}
+
+function canvasVideoRatio(plan) {
+  const ratio = state.shotVideoGeneration.outputAspectRatio;
+  return isMediaOutputAspectRatio(ratio) ? ratio : normalizeAnimationPlanAspectRatio(plan?.productionStrategy?.targetAspectRatio);
+}
+
+function videoCanvasParameterGroups(resolution = shotVideoResolutionState()) {
+  const plan = shotFrameContext(state.shotVideoGeneration.shotId)?.plan;
+  const ratio = canvasVideoRatio(plan);
+  const choices = resolution.options.map(value => ({ value, label: value.toUpperCase() }));
+  if (!resolution.defaultValue && !resolution.defaultInfo?.error) choices.unshift({value:"", label:"模型默认"});
+  return [
+    { key:"ratio", label:"画幅", value:ratio, choices:resolution.ratios.map(value => ({value,label:value})), note:resolution.ratioUnsupported ? shotVideoResolutionNotReadyText(resolution) : "" },
+    { key:"resolution", label:"分辨率", value:resolution.selected, choices,
+      note:!resolution.options.length ? elements.shotVideoResolutionHint.textContent : "" },
+    { key:"count", label:"生成数量", value:String(state.shotVideoGeneration.count || 1),
+      choices:Array.from(elements.shotVideoCount.options, option => ({value:option.value, label:option.textContent.trim()})) }
+  ];
+}
+
+function renderCanvasVideoParameters(resolution = shotVideoResolutionState()) {
+  if (!storyboardCanvas) return;
+  const trigger = $("#shotVideoCanvasParameters");
+  const [ratio, size, count] = videoCanvasParameterGroups(resolution);
+  trigger.innerHTML = canvasParameterSummary([ratio.value, size.value.toUpperCase() || (resolution.ready ? "默认" : "选分辨率"), count.value + " 条"], escape);
+  refreshCanvasParameterMenu(trigger);
 }
 
 function renderShotVideoResolutionControl(resolution = shotVideoResolutionState()) {
@@ -6996,19 +7100,20 @@ function renderShotVideoResolutionControl(resolution = shotVideoResolutionState(
       ? "请保持已连接的 Meta AI 标签页打开。参考图和 MP4、MOV 将随提示词发送，成片显示实测尺寸和时长。"
       : "当前视频模型没有分辨率参数，本次请求不发送分辨率。";
     hint.className = "shot-video-resolution-hint";
+    renderCanvasVideoParameters(resolution);
     return resolution;
   }
   elements.shotVideoResolutionField.classList.remove("hidden");
   const { options, defaultInfo, defaultValue, selected } = resolution;
   const placeholder = defaultInfo?.error
     ? `<option value="" disabled${selected ? "" : " selected"}>请选择分辨率</option>`
-    : defaultValue ? "" : `<option value=""${selected ? "" : " selected"}>默认（由服务端配置决定）</option>`;
+    : defaultValue ? "" : `<option value=""${selected ? "" : " selected"}>${storyboardCanvas ? "默认" : "默认（由服务端配置决定）"}</option>`;
   elements.shotVideoResolution.innerHTML = placeholder + options.map((value) =>
-    `<option value="${escape(value)}"${value === selected ? " selected" : ""}>${escape(value)}${value === defaultValue ? "（默认）" : ""}</option>`).join("");
+    `<option value="${escape(value)}"${value === selected ? " selected" : ""}>${escape(value)}${value === defaultValue && !storyboardCanvas ? "（默认）" : ""}</option>`).join("");
   elements.shotVideoResolution.value = selected;
   elements.shotVideoResolution.disabled = state.shotVideoGeneration.running;
   if (!resolution.ready) {
-    hint.textContent = `服务端配置的默认分辨率不能用于这个模型：${defaultInfo.error}。请先选一个分辨率。`;
+    hint.textContent = resolution.ratioUnsupported ? shotVideoResolutionNotReadyText(resolution) : `服务端配置的默认分辨率不能用于这个模型：${defaultInfo.error}。请先选一个分辨率。`;
     hint.className = "shot-video-resolution-hint warn";
   } else if (resolution.setting.provider === "LocalH3") {
     const turbo = localH3ModelPreset(resolution.setting.model)?.lora
@@ -7020,6 +7125,7 @@ function renderShotVideoResolutionControl(resolution = shotVideoResolutionState(
     hint.textContent = "分辨率越高，供应商收费越高、生成越慢。";
     hint.className = "shot-video-resolution-hint";
   }
+  renderCanvasVideoParameters(resolution);
   return resolution;
 }
 
@@ -7029,8 +7135,13 @@ function handleShotVideoResolutionChange() {
   if (!resolution.options.length) return;
   const provider = resolution.setting.provider;
   const value = elements.shotVideoResolution.value;
-  const valid = isShotVideoResolutionOption(provider, resolution.setting.model || "", value);
-  writeShotVideoResolutionChoice(resolution.setting, valid && value !== resolution.defaultValue ? value : "");
+  const valid = resolution.options.includes(value);
+  const choice = valid && value !== resolution.defaultValue ? value : "";
+  if (storyboardCanvas) {
+    const key = provider + ":" + resolution.setting.model;
+    state.shotVideoGeneration.canvasResolutions = {...state.shotVideoGeneration.canvasResolutions,[key]:choice};
+    markCanvasChanged();
+  } else writeShotVideoResolutionChoice(resolution.setting, choice);
   renderShotVideoResolutionControl();
   if (storyboardCanvas) syncCanvasGenerateButton();
 }
@@ -7068,6 +7179,55 @@ function shotVideoGeneratedAtText(value) {
   const pad = (number) => String(number).padStart(2, "0");
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
+function imageGenerationSetting() {
+  const setting = effectiveStageSetting("imageGeneration");
+  return {provider: "Jimeng", model: setting.model || state.imageModel};
+}
+
+function canvasModelName(stage, provider, model) {
+  if (provider === "Seedance" && MODEL_OPTION_CATALOG.Seedance.shotVideo.includes(model)) {
+    return "Seedance 2.0" + (model.includes("-fast-") ? " Fast" : model.includes("-mini-") ? " Mini" : "");
+  }
+  if (provider === "Jimeng" && MODEL_OPTION_CATALOG.Jimeng.imageGeneration.includes(model)) {
+    return model.includes("-lite-") ? "Seedream 5.0 Lite" : "Seedream 5.0";
+  }
+  if (provider === "LocalH3") return modelPickerText(model).split(" · ")[0];
+  return model || provider;
+}
+
+function canvasModelButtonContent(stage, { provider, model }) {
+  return mediaModelIcon(provider, model, stage) + '<span>' + escape(canvasModelName(stage, provider, model)) + '</span><i class="sc-model-caret" aria-hidden="true"></i>';
+}
+
+function canvasMediaModelOptions(stageKey) {
+  const stage = mediaModelStages.find(item => item.key === stageKey);
+  const current = stageKey === "shotVideo" ? shotVideoSetting() : imageGenerationSetting();
+  const sources = { Seedance: "火山方舟", Jimeng: "即梦", LocalH3: "本地 H3", MetaAI: "Meta AI" };
+  return modelRoutesForStages([stage])
+    .map(({ provider, model }) => ({
+      provider, model, name: canvasModelName(stageKey, provider, model), source: sources[provider] || provider,
+      icon: mediaModelIcon(provider, model, stageKey), current: provider === current.provider && model === current.model
+    }))
+    .sort((a, b) => Number(b.current) - Number(a.current) || Number(b.provider === current.provider) - Number(a.provider === current.provider));
+}
+
+function openCanvasMediaModels(stage, trigger) {
+  showCanvasModelMenu(trigger, {
+    label: stage === "shotVideo" ? "视频模型" : "图片模型",
+    options: () => canvasMediaModelOptions(stage),
+    select: item => applyCanvasMediaModel(stage, item),
+    escape
+  });
+}
+
+function applyCanvasMediaModel(stage, { provider, model }) {
+  const next = { ...state.modelOverrides };
+  const defaults = state.modelStages[stage];
+  if (defaults?.provider === provider && defaults.model === model) delete next[stage];
+  else next[stage] = { provider, model };
+  applyModelOverrides(next);
+}
+
 function openModelSettings() {
   setModelSettingsStatus("");
   renderModelSettings();
@@ -7082,7 +7242,7 @@ function closeModelSettings() {
 function renderModelSettings() {
   if (!elements.modelStageList) return;
   setBulkModelMode(false);
-  elements.modelStageList.innerHTML = MODEL_STAGE_DEFS.map((stage) => {
+  elements.modelStageList.innerHTML = globalModelStages.map((stage) => {
     const current = effectiveStageSetting(stage.key);
     const defaultSetting = state.modelStages[stage.key] || {};
     const providerOptions = stageProviderOptions(stage);
@@ -7239,7 +7399,7 @@ function openModelPicker(trigger) {
   const row = trigger.closest("[data-model-stage]");
   const select = row?.querySelector("[data-model-name]");
   const stage = MODEL_STAGE_DEFS.find((item) => item.key === row?.dataset.modelStage);
-  const routes = modelRoutesForStages(stage ? [stage] : MODEL_STAGE_DEFS);
+  const routes = modelRoutesForStages(stage ? [stage] : globalModelStages);
   const provider = row?.querySelector("[data-model-provider]")?.value;
   const groups = select ? modelSeriesGroups(provider, stage.key, [...select.options].map((option) => option.value)) : [];
   const cascade = modelSeriesNeedsCascade(groups);
@@ -7463,7 +7623,7 @@ function selectBulkModelTarget(target) {
   bulkModelTarget = target;
   $("#bulkModelTargetName").textContent = target.provider + " · " + modelPickerText(target.model);
   const sources = new Map();
-  $("#bulkModelStages").innerHTML = MODEL_STAGE_DEFS.map((stage) => {
+  $("#bulkModelStages").innerHTML = globalModelStages.map((stage) => {
     const current = effectiveStageSetting(stage.key);
     const reason = bulkStageDisposition(stage, target);
     const source = JSON.stringify([current.provider, current.model]);
@@ -7485,7 +7645,7 @@ function selectBulkModelSource() {
 }
 function selectedBulkStages() {
   const selected = new Set([...$("#bulkModelStages").querySelectorAll("input:checked:enabled")].map((input) => input.value));
-  return MODEL_STAGE_DEFS.filter((stage) => selected.has(stage.key) && bulkModelTarget && !bulkStageDisposition(stage, bulkModelTarget));
+  return globalModelStages.filter((stage) => selected.has(stage.key) && bulkModelTarget && !bulkStageDisposition(stage, bulkModelTarget));
 }
 function updateBulkModelCount() {
   const count = selectedBulkStages().length;
@@ -7506,7 +7666,7 @@ async function applyBulkModel() {
   await saveModelRows(stages, `已将 ${stages.length} 个阶段切换为 ${provider} · ${modelPickerText(model)}。`);
 }
 function saveModelSettings() {
-  return saveModelRows(MODEL_STAGE_DEFS, "已应用。之后所有生成请求都会使用当前模型路由。");
+  return saveModelRows(globalModelStages, "已应用模型设置。");
 }
 async function saveModelRows(stages, message) {
   const next = { ...state.modelOverrides };
@@ -7520,18 +7680,24 @@ async function saveModelRows(stages, message) {
       next[stage.key] = { provider, model };
     } else delete next[stage.key];
   }
+  applyModelOverrides(next);
+  setModelSettingsStatus(message, "ready");
+  await refreshOpenShotVideoPromptAfterModelChange();
+}
+function applyModelOverrides(next) {
   state.modelOverrides = next;
   sessionStorage.setItem("directorModelOverrides", JSON.stringify(next));
   applyEffectiveModelState();
   updateModelStateLabel();
   updateModelActionLabels();
   elements.storyModelName.textContent = modelDisplayLabel(state.storyProvider, state.storyModel);
-  setModelSettingsStatus(message, "ready");
-  await refreshOpenShotVideoPromptAfterModelChange();
 }
 async function resetModelSettings() {
-  state.modelOverrides = {};
-  sessionStorage.removeItem("directorModelOverrides");
+  const next = { ...state.modelOverrides };
+  for (const stage of globalModelStages) delete next[stage.key];
+  state.modelOverrides = next;
+  if (Object.keys(next).length) sessionStorage.setItem("directorModelOverrides", JSON.stringify(next));
+  else sessionStorage.removeItem("directorModelOverrides");
   applyEffectiveModelState();
   renderModelSettings();
   updateModelStateLabel();
@@ -7656,6 +7822,8 @@ function modelAllowedForStage(model, provider, stageKey) {
   return !isKnownQwenTextOnlyModel(model) && /(?:plus|vl|omni)/iu.test(model);
 }
 function providerAllowedForStage(provider, stageKey) {
+  const mediaStage = mediaModelStages.find(stage => stage.key === stageKey);
+  if (mediaStage) return mediaStage.providers.includes(provider);
   if (provider === "Gemini" && ["directorAgent", "imageGeneration", "shotVideo"].includes(stageKey)) return false;
   if (provider === "MetaAI") return stageKey === "shotVideo";
   if (stageKey === REFERENCE_REWRITE_STAGE) return REFERENCE_REWRITE_PROVIDERS.includes(provider);
@@ -7698,6 +7866,11 @@ function modelStateSummary() {
   return `${modelDisplayLabel(state.analysisProvider, state.analysisModel)} 解析 · 剧情 ${modelDisplayLabel(state.storyProvider, state.storyModel)} · 动画 ${modelDisplayLabel(state.animationProvider, state.animationModel)}`;
 }
 function updateModelActionLabels() {
+  const imageModelButton = storyboardCanvas?.root.querySelector("[data-material-model]");
+  if (imageModelButton) {
+    storyboardCanvas.refreshImageParameters();
+    imageModelButton.innerHTML = canvasModelButtonContent("imageGeneration", imageGenerationSetting());
+  }
   renderFullStoryControls();
   if (!state.animationRunning) elements.animationGenerate.textContent = "生成动画镜头生产包";
   updateShotVideoProviderUi();
@@ -7706,7 +7879,7 @@ function updateShotVideoProviderUi() {
   const setting = shotVideoSetting();
   const label = shotVideoProviderLabel(setting.provider);
   if (elements.shotVideoEyebrow) elements.shotVideoEyebrow.textContent = SHOT_VIDEO_PROVIDER_EYEBROWS[setting.provider] || String(setting.provider || "VIDEO").toUpperCase();
-  if (!state.shotVideoGeneration.running) elements.confirmGenerateShotVideo.querySelector("span").textContent = `用 ${label} 生成`;
+  if (!state.shotVideoGeneration.running) elements.confirmGenerateShotVideo.querySelector("span").textContent = storyboardCanvas ? "生成" : `用 ${label} 生成`;
   elements.animationPlan.querySelectorAll("[data-generate-shot-video]").forEach((button) => {
     button.textContent = `用 ${label} 生成此镜头视频`;
   });
