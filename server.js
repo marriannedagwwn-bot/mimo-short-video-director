@@ -83,6 +83,7 @@ import {
   normalizeStorySource
 } from "./public/story-entry.js";
 import { storyEntryDialogueFaithfulness } from "./src/story-entry-dialogue-check.js";
+import { createCanvasStore } from "./src/storyboard-canvas-store.js";
 import { ProductionStateStore } from "./src/production-state-store.js";
 import { createProductionPackageDownloadHandler } from "./src/production-package-download.js";
 import { BrowserWorkspaceStore, BrowserWorkspaceError } from "./src/browser-workspace-store.js";
@@ -287,6 +288,7 @@ const browserWorkspaceStore = new BrowserWorkspaceStore({
   rootDir: browserWorkspaceRoot,
   cleanupRun: (run) => browserWorkspaceCleanup.cleanup(run)
 });
+const canvasStore = createCanvasStore(productionStateStore, browserWorkspaceStore);
 const handleBrowserWorkspace = createBrowserWorkspaceHandler({ store: browserWorkspaceStore });
 
 async function browserWorkspaceDebugRoot(kind, fallback) {
@@ -2870,6 +2872,7 @@ function taskRequestBodyLimit(kind) {
 }
 
 async function handleProductionStateRequest(pathname, body = {}) {
+  if (pathname.startsWith("/api/production/canvas/")) return canvasStore.request(pathname.slice("/api/production/canvas/".length),body);
   if (pathname === "/api/production/run/start") {
     const workspace = body.workspaceId
       ? await browserWorkspaceStore.inspect(body.workspaceId, {

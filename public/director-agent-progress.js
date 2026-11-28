@@ -366,7 +366,7 @@ function openShotVideoAction(facts, variant, shot) {
   return action("openShotVideo", [variant.id, shot.shotId], {
     label: `生成镜头 ${shot.shotId} 的视频`,
     cost: { kind: "video", model: facts.models.video, textCalls, textModel: facts.models.plan,
-      note: "在弹窗里确认后生成，按供应商计费" },
+      note: "在画布下方确认后生成，按供应商计费" },
     guard: { ...commonGuard(facts), variantId: variant.id, planRevision: facts.plan.revision, shotId: shot.shotId, hasVideo: shot.hasVideo, model: facts.models.video },
     needsStoryPage: true,
     variantId: variant.id
@@ -427,7 +427,7 @@ function editShotPromptAction(facts, variant, shot) {
     modelLabel: `按用户的话只改镜头 ${shot.shotId} 的视频提示词（不改分镜）`,
     cost: editCost(facts),
     details: [
-      `改的是：镜头 ${shot.shotId} 的视频提示词，修改稿出在它的视频弹窗里。分镜不跟着改。`,
+      `改的是：镜头 ${shot.shotId} 的视频提示词，修改稿显示在画布的提示词下方。分镜不跟着改。`,
       ...oneSentenceEditInvalidationLines("shotPrompt")
     ],
     guard: { ...commonGuard(facts), variantId: variant.id, planRevision: facts.plan.revision, shotId: shot.shotId,

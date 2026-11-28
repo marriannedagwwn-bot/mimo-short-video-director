@@ -177,7 +177,7 @@ export class BrowserWorkspaceStore {
     return this.withLock("run-ownership", () => this.withLock(id, async () => {
       const session = await this.requireLive(id, expectedGeneration, pageId);
       if (session.pendingCleanup.length) throw new BrowserWorkspaceError("页面旧内容尚未清理完成，请稍后重试", "BROWSER_WORKSPACE_CLEANUP_PENDING");
-      if (session.run && !sameRun(session.run, run) && replaceExisting !== true) throw new BrowserWorkspaceError("页面已有生产 Run，请先更换视频或清空页面", "BROWSER_WORKSPACE_RUN_BUSY");
+      if (session.run && !sameRun(session.run, run) && (session.canvasSaved || replaceExisting !== true)) throw new BrowserWorkspaceError("页面已有生产 Run，请先更换视频或清空页面", "BROWSER_WORKSPACE_RUN_BUSY");
       for (const otherId of await this.ids()) {
         if (otherId === id) continue;
         let other;
@@ -202,9 +202,35 @@ export class BrowserWorkspaceStore {
     }));
   }
 
+  async keepCanvasRun(id, run, save) {
+    return this.withLock(id, async () => {
+      const session = await this.requireLive(id);
+      if (!sameRun(session.run, run)) throw new BrowserWorkspaceError("画布所属的项目已更换，请重新打开。", "BROWSER_WORKSPACE_RUN_MISMATCH");
+      // Mark the owning Run and its source durable before publishing the first draft.
+      return save(async () => {
+        if (session.canvasSaved) return;
+        session.canvasSaved = true;
+        await this.write(session);
+      });
+    });
+  }
+
+  async forkSavedSession(session, keepSource) {
+    const fresh = await this.create({pageId: session.pageId});
+    if (!keepSource || !session.source) return fresh;
+    // Reuse copy-on-write storage when supported. Each project owns its own source.
+    const fork = await this.read(fresh.id);
+    await fs.copyFile(path.join(this.directory(session.id), session.source.file),
+      path.join(this.directory(fork.id), session.source.file), fs.constants.COPYFILE_FICLONE);
+    fork.source = session.source;
+    await this.write(fork);
+    return publicSession(fork);
+  }
+
   async resetSource(id, { expectedGeneration, pageId } = {}) {
     return this.withLock(id, async () => {
       const session = await this.requireLive(id, expectedGeneration, pageId);
+      if (session.canvasSaved) return this.forkSavedSession(session, false);
       await this.resetUnlocked(session);
       return publicSession(session);
     });
@@ -213,6 +239,7 @@ export class BrowserWorkspaceStore {
   async resetRun(id, { expectedGeneration, pageId } = {}) {
     return this.withLock(id, async () => {
       const session = await this.requireLive(id, expectedGeneration, pageId);
+      if (session.canvasSaved) return this.forkSavedSession(session, true);
       if (session.run) session.pendingCleanup.push({ sourceFile: null, run: session.run });
       session.run = null;
       session.generation += 1;
@@ -230,6 +257,7 @@ export class BrowserWorkspaceStore {
         if (error.code === "BROWSER_WORKSPACE_NOT_FOUND") return { id, deleted: true };
         throw error;
       }
+      if (session.canvasSaved) return { id, deleted: false };
       await this.closeUnlocked(session);
       return { id, deleted: true };
     });
@@ -260,6 +288,7 @@ export class BrowserWorkspaceStore {
   }
 
   async resetUnlocked(session) {
+    if (session.canvasSaved) throw new BrowserWorkspaceError("请先为新项目创建工作区。", "BROWSER_WORKSPACE_RUN_BUSY");
     if (session.source || session.run) session.pendingCleanup.push({ sourceFile: session.source?.file || null, run: session.run });
     session.source = null;
     session.run = null;
@@ -309,6 +338,7 @@ export class BrowserWorkspaceStore {
   }
 
   expired(session) {
+    if (session.canvasSaved) return false;
     if (session.closingAt !== null) return this.now() >= session.closingAt;
     const connection = this.lifetimeConnections.get(session.id);
     if (connection && connection.pageId === session.pageId) return false;

@@ -45,8 +45,8 @@ export function directorAgentCostLines(action) {
     return [
       `视频 ${cost.model || "（未知模型）"} · ${cost.note}`,
       cost.textCalls
-        ? `打开弹窗时会先调用 ${cost.textCalls} 次文本模型（${cost.textModel || "未知模型"}）写这一镜的提示词`
-        : "这一镜的提示词已经写好，打开弹窗不花钱"
+        ? `确认此操作后会先调用 ${cost.textCalls} 次文本模型（${cost.textModel || "未知模型"}）写这一镜的提示词`
+        : "这一镜的提示词已经写好，可在画布下方查看"
     ];
   }
   return [];

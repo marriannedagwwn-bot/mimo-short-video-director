@@ -60,12 +60,12 @@ export function createBrowserWorkspaceClient({ storage, fetch: request, sendBeac
     else connectLifetime();
     return workspace;
   }
-  async function start() {
+  async function start(preferredId) {
     if (workspace) return workspace;
     if (!startup) {
-      startup = json("/api/browser-workspace/start", { workspaceId: storage.getItem(BROWSER_WORKSPACE_STORAGE_KEY) || undefined, pageId })
+      startup = json("/api/browser-workspace/start", { workspaceId: (preferredId === undefined ? storage.getItem(BROWSER_WORKSPACE_STORAGE_KEY) : preferredId) || undefined, pageId })
         .catch((error) => {
-          if (!expired(error)) throw error;
+          if (preferredId || !expired(error)) throw error;
           return json("/api/browser-workspace/start", { pageId });
         })
         .then((result) => adopt(result.workspace))

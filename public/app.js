@@ -2,6 +2,10 @@ import {
   isStoryboardPlan, legacyAnimationPlanMessage, legacyAnimationPlanVersion, shotPromptTarget, STORYBOARD_PLAN_VERSION,
   storyboardPromptArtifactId, storyboardPromptMatches, storyboardUsesPreviousFrames
 } from "./storyboard-plan.js";
+import { canvasRequest, canvasWriter, captureCanvas, restoreCanvas } from "./storyboard-canvas-draft.js";
+import { canvasDefaultNodes } from "./storyboard-canvas.js";
+import { composedShotPrompt, shotNodeInputs } from "./storyboard-material-nodes.js";
+import { storyboardCanvasHtml, mountStoryboardCanvas } from "./storyboard-canvas.js";
 import { renderStoryboard } from "./storyboard-render.js";
 import { dotList, factSheet } from "./fact-sheet.js";
 const storyboardPromptRequests = new Map();
@@ -292,6 +296,8 @@ const elements = {
   fullStoryControls: $("#fullStoryControls"), fullStoryStartArrow: $("#fullStoryStartArrow"),
   terminateFullStory: $("#terminateFullStory"), pauseFullStory: $("#pauseFullStory"), fullStoryControlHint: $("#fullStoryControlHint"),
   animationGenerate: $("#generateAnimationPlan"), animationStatus: $("#animationStatus"), animationPlan: $("#animationPlanResult"),
+  canvasPage: $("#storyboardCanvasPage"), canvasHost: $("#storyboardCanvasHost"),
+  openCanvas: $("#openStoryboardCanvas"), canvasNotice: $("#canvasNotice"),
   storyMusicControl: $("#storyMusicControl"),
   animationAspectRatio: $("#animationAspectRatio"),
   storyDurationTarget: $("#storyDurationTarget"),
@@ -445,9 +451,19 @@ let oneSentenceEditEvent = null;
 let oneSentenceEditLastUsage = null;
 let oneSentenceEditSequence = 0;
 
+const workspaceTitle = document.title;
+let storyboardCanvas = null;
+let canvasView = null;
+let canvasDrafts = new Map();
+const pendingCanvasWriters = new Set();
+
 init();
 
 async function init() {
+  if (/^\/story\/[^/]+\/canvas\/?$/.test(location.pathname)) {
+    showCanvasPageShell();
+    elements.canvasHost.innerHTML = '<p class="sc-loading" role="status">正在打开分镜画布…</p>';
+  }
   // Historical unscoped Runs are never silently adopted or deleted by this tab.
   localStorage.removeItem(ACTIVE_PRODUCTION_RUN_STORAGE_KEY);
   localStorage.removeItem("directorModelOverrides");
@@ -466,8 +482,21 @@ async function init() {
   validateReady();
   // Run/Task 恢复不依赖供应商健康检查。图片或视频 provider 的 /models
   // 即使很慢，也不能阻塞刷新后的 Durable Task 重新接管。
+  const savedList = document.querySelector("#savedCanvases");
+  savedList.addEventListener("toggle", () => { if (savedList.open) void listSavedCanvases(savedList); });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) for (const writer of pendingCanvasWriters) writer.flush(); });
+  window.addEventListener("beforeunload", event => {
+    if (pendingCanvasWriters.size) {
+      for (const writer of pendingCanvasWriters) writer.flush();
+      event.preventDefault();
+      event.returnValue = "";
+    }
+  });
   const restorePromise = restoreBrowserWorkspace();
-  window.addEventListener("pagehide", () => browserWorkspace.close());
+  window.addEventListener("pagehide", event => {
+    if (!event.persisted) for (const writer of pendingCanvasWriters) writer.finishOnUnload();
+    browserWorkspace.close();
+  });
   window.addEventListener("pageshow", (event) => {
     if (event.persisted) void resumeBrowserWorkspace();
   });
@@ -578,6 +607,30 @@ function bindEvents() {
     void controlFullStory(fullStoryControlView(selectedFullStoryTask()).pauseAction);
   });
   elements.animationGenerate.addEventListener("click", () => generateAnimationPlan({ force: true }));
+  elements.openCanvas.addEventListener("click", () => enterStoryboardCanvas(state.selectedVariantId));
+  elements.canvasHost.addEventListener("pointerdown", event => {
+    const settings = elements.shotVideoModal.querySelector(".sc-advanced[open]");
+    if (settings && !settings.contains(event.target)) settings.open = false;
+  });
+  elements.canvasHost.addEventListener("keydown", event => {
+    const settings = event.target.closest(".sc-advanced[open]");
+    if (event.key === "Escape" && settings) {
+      settings.open = false;
+      settings.querySelector("summary").focus();
+      event.stopPropagation();
+    }
+  });
+  elements.canvasHost.addEventListener("click", event => {
+    if (event.target.closest("[data-sc-back]")) {
+      if (history.state?.canvasFromStory) history.back();
+      else {
+        history.replaceState({ storyVariantId: state.selectedVariantId }, "", storyPath(state.selectedVariantId));
+        renderRoute();
+      }
+    } else if (event.target.closest("[data-sc-model]")) elements.openModelSettings.click();
+    else if (event.target.closest("[data-sc-agent]")) elements.directorAgentToggle.click();
+    else handleStoryboardMediaClick(event);
+  });
   elements.animationAspectRatio.addEventListener("change", () => handleDefaultAspectRatioChange(elements.animationAspectRatio.value));
   elements.storyDurationTarget.addEventListener("change", () => {
     state.storyDurationTarget = elements.storyDurationTarget.value;
@@ -608,13 +661,23 @@ function bindEvents() {
   });
   elements.closeShotVideoModal.addEventListener("click", closeShotVideoGenerator);
   elements.shotVideoModal.addEventListener("click", (event) => {
-    if (event.target === elements.shotVideoModal) closeShotVideoGenerator();
+    if (storyboardCanvas) event.stopPropagation();
+    else if (event.target === elements.shotVideoModal) closeShotVideoGenerator();
     const previewShotVideo = event.target.closest("[data-preview-shot-video]");
     if (previewShotVideo) return openShotVideoPreview(previewShotVideo);
     const useButton = event.target.closest("[data-use-shot-video]");
     if (useButton) return selectShotVideoCandidate(useButton.dataset.useShotVideo, useButton.dataset.candidateIndex);
     const removeButton = event.target.closest("[data-remove-shot-video-reference]");
     if (removeButton) return removeShotVideoReferenceAsset(removeButton.dataset.removeShotVideoReference);
+  });
+  $("#shotVideoUploadShortcut").addEventListener("click", () => elements.shotVideoReferenceInput.click());
+  $("#shotVideoCanvasModel").addEventListener("click", () => {
+    openModelSettings();
+    elements.modelStageList.querySelector('[data-model-stage="shotVideo"]')?.scrollIntoView({ block: "center" });
+  });
+  $("#shotVideoCanvasContext").addEventListener("click", () => storyboardCanvas?.inspector("beats"));
+  $("#shotVideoCanvasAssets").addEventListener("click", () => {
+    elements.shotVideoModal.querySelector(".sc-advanced").open = true;
   });
   elements.shotVideoCount.addEventListener("change", () => {
     state.shotVideoGeneration.count = Number(elements.shotVideoCount.value) || 1;
@@ -649,6 +712,10 @@ function bindEvents() {
     const files = [...(event.dataTransfer?.files || [])];
     if (files.length) await addShotVideoReferenceFiles(files);
   });
+  elements.shotVideoPromptPreview.addEventListener("input", () => {
+    storyboardCanvas?.refreshMaterials();
+    canvasPromptEdited();
+  });
   elements.confirmGenerateShotVideo.addEventListener("click", confirmGenerateShotVideo);
   $("#regenerateShotVideoPrompt").addEventListener("click", () => {
     if (oneSentenceEditBlocksShot(state.shotVideoGeneration.shotId)) {
@@ -669,7 +736,7 @@ function bindEvents() {
     if (event.key === "Escape" && !elements.shotVideoPreview.classList.contains("hidden")) closeShotVideoPreview();
     else if (event.key === "Escape" && !elements.generatedImagePreview.classList.contains("hidden")) closeGeneratedImagePreview();
     else if (event.key === "Escape" && !elements.modelSettingsModal.classList.contains("hidden")) closeModelSettings();
-    else if (event.key === "Escape" && !elements.shotVideoModal.classList.contains("hidden")) closeShotVideoGenerator();
+    else if (event.key === "Escape" && !storyboardCanvas && !elements.shotVideoModal.classList.contains("hidden")) closeShotVideoGenerator();
     else if (event.key === "Escape" && !elements.characterImageModal.classList.contains("hidden")) closeCharacterImageGenerator();
     else if (event.key === "Escape" && !elements.locationImageModal.classList.contains("hidden")) closeLocationImageGenerator();
   });
@@ -725,12 +792,9 @@ function bindEvents() {
     if (event.target.closest("[data-regenerate-storyboard]")) return generateAnimationPlan({ force: true });
     const button = event.target.closest("[data-generate-shot-video]");
     if (button) return openShotVideoGenerator(button.dataset.generateShotVideo);
-    const useShotVideoButton = event.target.closest("[data-use-shot-video]");
-    if (useShotVideoButton) return selectShotVideoCandidate(useShotVideoButton.dataset.useShotVideo, useShotVideoButton.dataset.candidateIndex);
-    const previewShotVideo = event.target.closest("[data-preview-shot-video]");
-    if (previewShotVideo) return openShotVideoPreview(previewShotVideo);
-    const restoreShotVideoButton = event.target.closest("[data-restore-shot-video]");
-    if (restoreShotVideoButton) return restoreShotVideoVersion(restoreShotVideoButton.dataset.restoreShotVideo, restoreShotVideoButton.dataset.revision);
+    const canvasShot = event.target.closest("[data-canvas-shot]");
+    if (canvasShot) return enterStoryboardCanvas(state.selectedVariantId, canvasShot.dataset.canvasShot);
+    if (handleStoryboardMediaClick(event)) return;
     if (event.target.closest("[data-location-reference-input]")) return;
     const locationGenerateButton = event.target.closest("[data-location-image-generate]");
     if (locationGenerateButton) return openLocationImageGenerator(locationGenerateButton.dataset.locationImageGenerate);
@@ -781,10 +845,12 @@ function bindEvents() {
     }
   });
   // 「之前生成的版本」折叠框重画后保持开合（toggle 不冒泡，用捕获）。
-  elements.animationPlan.addEventListener("toggle", (event) => {
+  function rememberHistoryPanel(event) {
     const details = event.target.closest?.("[data-shot-video-history]");
     if (details) state.shotVideoHistoryOpen[details.dataset.shotVideoHistory] = details.open;
-  }, true);
+  }
+  elements.animationPlan.addEventListener("toggle", rememberHistoryPanel, true);
+  elements.canvasHost.addEventListener("toggle", rememberHistoryPanel, true);
   elements.animationPlan.addEventListener("dragenter", handleCharacterReferenceDrag);
   elements.animationPlan.addEventListener("dragover", handleCharacterReferenceDrag);
   elements.animationPlan.addEventListener("dragleave", handleCharacterReferenceDragLeave);
@@ -822,9 +888,15 @@ async function touchBrowserWorkspace() {
 async function restoreBrowserWorkspace() {
   const epoch = browserWorkspace.epoch;
   try {
-    const workspace = await browserWorkspace.start();
+    const params = new URLSearchParams(location.search);
+    const canvasLink = /\/canvas\/?$/.test(location.pathname) && params.get("project") && params.get("run");
+    const workspace = await browserWorkspace.start(canvasLink ? params.get("workspace") : undefined);
+    const active = canvasLink ? {projectId:params.get("project"),runId:params.get("run")} : workspace.run;
+    if (canvasLink && params.get("workspace") && (workspace.run?.projectId !== active.projectId || workspace.run?.runId !== active.runId)) {
+      throw new Error("当前工作区与保存的画布不匹配。请从首页重新打开。");
+    }
     assertWorkspaceCurrent(epoch);
-    if (workspace.source) {
+    if (workspace.source && (!canvasLink || params.get("workspace"))) {
       const source = workspace.source;
       const response = await fetch(source.url, { cache: "no-store" });
       if (!response.ok) throw new Error("保存的原视频无法读取，请重新选择视频。");
@@ -836,8 +908,8 @@ async function restoreBrowserWorkspace() {
       await loadSourceVideo(file, epoch);
     }
     assertWorkspaceCurrent(epoch);
-    if (workspace.run) {
-      await restoreActiveProductionRun(workspace.run, epoch);
+    if (active) {
+      await restoreActiveProductionRun(active, epoch);
       assertWorkspaceCurrent(epoch);
       if (!workspace.source && !isStoryEntryMode()) showError("已恢复导入包的生成结果，但该包未包含原视频。重新选择视频会清除这些结果。", "notice");
     }
@@ -852,6 +924,7 @@ async function restoreBrowserWorkspace() {
 }
 
 function clearVideoWorkspaceUi({ keepSource = false } = {}) {
+  releaseStoryboardCanvas();
   resetDirectorClientState();
   if (!keepSource) {
     state.file = null;
@@ -1913,9 +1986,12 @@ function applyStaleProductionArtifacts(artifactIds = []) {
         state.characterReferenceStatuses = {};
         state.characterAudioStatuses = {};
         state.locationReferenceStatuses = {};
+        releaseStoryboardCanvas();
+        elements.openCanvas.classList.add("hidden");
+        if (onCanvasRoute(variantId)) renderRoute();
+        elements.animationPlan.innerHTML = "";
+        elements.animationPlan.classList.add("hidden");
       }
-      elements.animationPlan.innerHTML = "";
-      elements.animationPlan.classList.add("hidden");
     } else if (artifactId.startsWith("fullStory:")) {
       const variantId = artifactId.slice("fullStory:".length);
       delete state.fullStories[variantId];
@@ -1929,6 +2005,8 @@ function applyStaleProductionArtifacts(artifactIds = []) {
       }
     } else if (artifactId.startsWith("shotVideo:")) {
       dropStaleMediaResults(state, artifactId);
+      const [, variantId, shotId] = artifactId.split(":");
+      if (variantId === state.selectedVariantId) storyboardCanvas?.update(shotId);
     }
   }
   state.output.fullStories = state.fullStories;
@@ -3060,6 +3138,58 @@ function renderStoryMusicControl() {
     </label>`;
 }
 
+function handleStoryboardMediaClick(event) {
+  const button = event.target.closest("[data-use-shot-video],[data-preview-shot-video],[data-restore-shot-video]");
+  if (!button) return false;
+  const d = button.dataset;
+  if (d.useShotVideo) void selectShotVideoCandidate(d.useShotVideo, d.candidateIndex);
+  else if (d.previewShotVideo !== undefined) openShotVideoPreview(button);
+  else void restoreShotVideoVersion(d.restoreShotVideo, d.revision);
+  return true;
+}
+
+function storyPath(id) {
+  return `/story/${encodeURIComponent(id)}`;
+}
+
+function onCanvasRoute(id) {
+  return location.pathname.replace(/\/$/, "") === storyPath(id) + "/canvas";
+}
+
+function enterStoryboardCanvas(id, shotId) {
+  if (!id || !isStoryboardPlan(state.animationPlans[id])) return;
+  const path = storyPath(id);
+  if (!onCanvasRoute(id)) {
+    const sameCanvas = canvasView?.variantId === id && canvasView.runId === state.production.runId;
+    history.pushState({ storyVariantId:id, canvasFromStory:location.pathname.replace(/\/$/, "") === path,
+      focusCanvasShot:shotId, shotId }, "", (sameCanvas && canvasView.href) || path + "/canvas");
+  }
+  state.selectedVariantId = id;
+  renderAnimationPlan(state.animationPlans[id]);
+}
+
+function presentGeneratedStoryboard(id, plan, metadata) {
+  if (location.pathname.replace(/\/$/, "") === storyPath(id) && isStoryboardPlan(plan)) enterStoryboardCanvas(id);
+  else renderAnimationPlan(plan, metadata);
+}
+
+function showCanvasPageShell() {
+  elements.mainPage.classList.add("hidden");
+  elements.storyPage.classList.add("hidden");
+  elements.canvasPage.classList.remove("hidden");
+  document.body.classList.add("storyboard-canvas-mode");
+  document.title = "分镜画布 · 母题导演台";
+}
+
+function leaveStoryboardCanvas() {
+  document.title = workspaceTitle;
+  if (storyboardCanvas) releaseStoryboardCanvas({ keepView: true });
+  elements.canvasHost.innerHTML = "";
+  elements.canvasNotice.hidden = true;
+  elements.canvasPage.classList.add("hidden");
+  document.body.classList.remove("storyboard-canvas-mode");
+}
+
 function navigateToStory(variantId) {
   if (!variantId) return;
   state.selectedVariantId = variantId;
@@ -3076,9 +3206,14 @@ function backToMainResults() {
 }
 
 function renderRoute() {
-  const match = location.pathname.match(/^\/story\/([^/]+)/);
+  const match = location.pathname.match(/^\/story\/([^/]+)(\/canvas)?\/?$/);
   if (match) {
     state.selectedVariantId = decodeURIComponent(match[1]);
+    if (match[2]) {
+      const plan = state.animationPlans[state.selectedVariantId];
+      if (selectedVariant() && isStoryboardPlan(plan)) return renderAnimationPlan(plan);
+      history.replaceState({ storyVariantId: state.selectedVariantId }, "", storyPath(state.selectedVariantId));
+    }
     renderStoryPage({ autoGenerate: false });
   } else {
     renderMainPage();
@@ -3086,6 +3221,9 @@ function renderRoute() {
 }
 
 function renderMainPage() {
+  leaveStoryboardCanvas();
+  const saved = document.querySelector("#savedCanvases");
+  if (saved?.open) void listSavedCanvases(saved);
   document.body.classList.remove("script-variant-mode");
   resetStoryPackageStatus();
   elements.storyPage.classList.add("hidden");
@@ -3094,6 +3232,7 @@ function renderMainPage() {
 }
 
 function renderStoryPage({ autoGenerate = false } = {}) {
+  leaveStoryboardCanvas();
   syncStoryPackageStatusContext();
   elements.mainPage.classList.add("hidden");
   elements.storyPage.classList.remove("hidden");
@@ -3107,6 +3246,7 @@ function renderStoryPage({ autoGenerate = false } = {}) {
   syncFullStoryPrecheckVisibility();
   const existing = variant ? state.fullStories[variant.id] : null;
   const animationExisting = variant ? state.animationPlans[variant.id] : null;
+  elements.openCanvas.classList.toggle("hidden", !existing || !isStoryboardPlan(animationExisting));
   syncAnimationAspectRatioControls();
   if (existing) {
     renderFullStory(existing);
@@ -3122,6 +3262,7 @@ function renderStoryPage({ autoGenerate = false } = {}) {
       setAnimationStatus(`已生成${planShortLabel()} · ${animationModelLabel()}`, "ready");
     } else {
       elements.animationPlan.classList.add("hidden");
+      releaseStoryboardCanvas();
       elements.animationPlan.innerHTML = "";
       setAnimationStatus(`可以继续生成${planLabel()}。`, "");
     }
@@ -3129,6 +3270,7 @@ function renderStoryPage({ autoGenerate = false } = {}) {
     elements.fullStory.classList.add("hidden");
     elements.fullStory.innerHTML = "";
     elements.animationPlan.classList.add("hidden");
+    releaseStoryboardCanvas();
     elements.animationPlan.innerHTML = "";
     setAnimationStatus("", "");
     elements.animationGenerate.disabled = true;
@@ -4027,7 +4169,7 @@ async function generateAnimationPlan({ force = false } = {}) {
     state.animationAspectRatioDrafts[variant.id] = normalizeAnimationPlanAspectRatio(animationPlan.productionStrategy?.targetAspectRatio);
     assertSelectedVariant(variant.id);
     state.output.animationPlan = animationPlan;
-    renderAnimationPlan(animationPlan, metadata);
+    presentGeneratedStoryboard(variant.id, animationPlan, metadata);
     void refreshStoryDialogueCheck();
     setAnimationStatus(`${planShortLabel()}已生成 · ${state.animationAspectRatioDrafts[variant.id]} · ${persistedTaskModelLabel(`animationPlan:${variant.id}`, "animationPlan", animationModelLabel())}${formatStageUsageSuffix(endStageUsage())}`, "ready");
     updateStoryExportActions();
@@ -4192,6 +4334,8 @@ function renderAnimationPlan(data, metadata = selectedAnimationPlanMetadata()) {
   // 只说明版本并给出「重新生成分镜」——走的是生成 4.0 分镜的同一个入口。
   const legacyVersion = legacyAnimationPlanVersion(data);
   if (legacyVersion) {
+    elements.openCanvas.classList.add("hidden");
+    releaseStoryboardCanvas();
     elements.animationPlan.innerHTML = `${resultHeader("ANIMATION PLAN", "旧版分镜")}
       <div class="warning-box">${escape(legacyAnimationPlanMessage(legacyVersion))}</div>
       <div class="shot-action-row">
@@ -4202,16 +4346,267 @@ function renderAnimationPlan(data, metadata = selectedAnimationPlanMetadata()) {
     syncStoryTaskStatus();
     return;
   }
-  elements.animationPlan.innerHTML = renderStoryboard(data, { escape, block, cell, resultHeader,
-    renderCharacters: refs => renderCharacterReferencePrompts(refs) + `<button class="outline-button add-character-image-button" type="button" data-open-character-image-generator>＋ 生成角色参考图</button>`,
-    renderLocationReference: (location) => renderLocationReferenceControls(data, location),
-    // 服务端拦过一次就必须说出来：六个分镜阶段各自允许「第一次做错」，
-    // metadata.storyboard.calls 如实记着每个阶段的实际调用次数与被拦诊断。
-    renderVideo: renderShotVideoResult, videoLabel: shotVideoProviderLabel(), metadata });
+  const variantId = selectedVariant()?.id;
+  elements.openCanvas.classList.remove("hidden");
   syncAnimationAspectRatioControls();
-  reveal(elements.animationPlan);
+  if (onCanvasRoute(variantId)) {
+    renderStoryboardCanvasPage(data, variantId);
+  } else {
+    elements.animationPlan.innerHTML = renderStoryboard(data, { openInCanvas: true, escape, block, cell, resultHeader,
+      renderCharacters: refs => renderCharacterReferencePrompts(refs) + `<button class="outline-button add-character-image-button" type="button" data-open-character-image-generator>＋ 生成角色参考图</button>`,
+      renderLocationReference: (location) => renderLocationReferenceControls(data, location),
+      // 服务端拦过一次就必须说出来：六个分镜阶段各自允许「第一次做错」，
+      // metadata.storyboard.calls 如实记着每个阶段的实际调用次数与被拦诊断。
+      renderVideo: renderShotVideoResult, videoLabel: shotVideoProviderLabel(), metadata });
+    reveal(elements.animationPlan);
+  }
   syncStoryTaskStatus();
   scheduleShotVideoHistoryRefresh();
+}
+
+function canvasHref({projectId,runId,variantId,workspaceId}) {
+  const query = new URLSearchParams({project:projectId,run:runId});
+  if (workspaceId) query.set("workspace",workspaceId);
+  return storyPath(variantId) + "/canvas?" + query;
+}
+
+async function listSavedCanvases(details) {
+  const list = details.querySelector("div");
+  list.textContent = "正在读取…";
+  try {
+    const {canvases} = await canvasRequest("list",{});
+    list.innerHTML = canvases.map(c => `<a href="${escape(canvasHref(c))}"><strong>${escape(c.title)}</strong> · ${escape(c.variantId)} <time>${escape(new Date(c.updatedAt).toLocaleString())}</time></a>`).join("") || "还没有保存过的画布。";
+  } catch (error) { list.textContent = error.message; }
+}
+
+function markCanvasChanged() {
+  if (!canvasView?.writer || !storyboardCanvas) return;
+  rememberCanvasDraft();
+  pendingCanvasWriters.add(canvasView.writer);
+  const view = canvasView, prompts = canvasDrafts;
+  view.writer.stage(() => captureCanvas(view,prompts));
+}
+
+function paintCanvasSave(view) {
+  const el = storyboardCanvas?.root.querySelector(".sc-save-state");
+  if (!el || view !== canvasView) return;
+  el.textContent = view.saveState || "";
+  el.title = view.saveError || "";
+  const retry = storyboardCanvas.root.querySelector("[data-sc-retry]");
+  retry.hidden = !view.saveError;
+  retry.textContent = view.saveState === "版本冲突" ? "重新打开" : "重试保存";
+}
+
+function loadCanvasDraft(view, plan, scope) {
+  view.loading = true;
+  elements.canvasHost.innerHTML = '<p class="sc-loading" role="status">正在读取画布草稿…</p>';
+  canvasRequest("load",scope).then(loaded => {
+    if (view !== canvasView) return;
+    view.writer = canvasWriter(scope,loaded,(state,error) => {
+      if (!view.writer?.dirty) pendingCanvasWriters.delete(view.writer);
+      view.saveState = state; view.saveError = error; paintCanvasSave(view);
+    });
+    if (view.writer.draft) restoreCanvas(view,view.writer.draft,plan,canvasDrafts,(shot,refs) => canvasDefaultNodes(plan,shot,refs));
+    view.saveState = loaded.version ? "已保存" : "";
+    view.loading = false;
+    if (!onCanvasRoute(scope.variantId)) return;
+    const requested = history.state?.focusCanvasShot;
+    if (requested && plan.shotPlan.some(s => s.shotId === requested)) {
+      if (requested !== view.shotId || view.materialId || view.deselected) view.x = null;
+      view.shotId = requested; view.materialId = null; view.deselected = false;
+    }
+    view.href = canvasHref({...scope,workspaceId:loaded.workspaceId});
+    history.replaceState({...history.state,focusCanvasShot:null,shotId:view.shotId},"",view.href);
+    renderStoryboardCanvasPage(plan,scope.variantId);
+    if (!loaded.version || requested) markCanvasChanged();
+  }).catch(error => {
+    if (view !== canvasView || !onCanvasRoute(scope.variantId)) return;
+    elements.canvasHost.innerHTML = `<div class="sc-loading" role="alert">${escape(error.message)} <button type="button">重新读取</button></div>`;
+    elements.canvasHost.querySelector("button")?.addEventListener("click", () => loadCanvasDraft(view,plan,scope), {once:true});
+  });
+}
+
+function renderStoryboardCanvasPage(data, variantId) {
+  const entering = !storyboardCanvas;
+  if (entering) {
+    setDirectorAgentOpen(false);
+    elements.animationPlan.innerHTML = "";
+  }
+  showCanvasPageShell();
+  if (data.title) document.title = `${data.title} · 分镜画布`;
+  const key = JSON.stringify([state.production.runId, variantId, state.production.artifacts[animationPlanArtifactId(variantId)]?.revision]);
+  const previousId = canvasView?.variantId === variantId && canvasView.runId === state.production.runId ? canvasView.shotId : null;
+  const requestedId = history.state?.shotId;
+  if (canvasView?.key !== key) {
+    releaseStoryboardCanvas();
+    canvasView = { key, variantId, runId: state.production.runId,
+      shotId: data.shotPlan.find(s => s.shotId === (requestedId || previousId))?.shotId || data.shotPlan[0]?.shotId,
+      x: null, y: 0, scale: 0.9, tab: "prompt", deselected:!history.state?.focusCanvasShot };
+    const {projectId,runId} = state.production;
+    const revision = state.production.artifacts[animationPlanArtifactId(variantId)]?.revision;
+    if (projectId && runId && revision) return loadCanvasDraft(canvasView,data,{projectId,runId,variantId,revision});
+  } else if (canvasView.loading) return;
+  else if (!storyboardCanvas && requestedId && requestedId !== canvasView.shotId && data.shotPlan.some(s => s.shotId === requestedId)) {
+    canvasView.shotId = requestedId;
+    canvasView.materialId = null;
+    canvasView.deselected = false;
+    canvasView.x = null;
+  }
+  storyboardCanvas?.dispose();
+  elements.canvasHost.innerHTML = storyboardCanvasHtml(data, canvasView.shotId, shotVideoStateItem, escape);
+  const root = elements.canvasHost.querySelector(".sc-board");
+  if (!root) return;
+  if (entering) root.querySelector("h1").focus({ preventScroll: true });
+  root.querySelector("[data-sc-editor]").append(elements.shotVideoModal);
+  const materialView = canvasView;
+  storyboardCanvas = mountStoryboardCanvas(root, { plan: data, view: canvasView, getItem: shotVideoStateItem, changed:markCanvasChanged,
+    escape, renderResult: renderShotVideoResult, use: selectShotVideoCandidate,
+    restore: restoreShotVideoVersion, getHistory: shotVideoHistoryFor,
+    requestPreview: id => ({
+      settings: [shotVideoSetting().model || shotVideoProviderLabel(), data.productionStrategy.targetAspectRatio,
+        shotVideoResolutionState().selected, formatShotDurationSeconds(shotFrameContext(id)?.shot),
+        elements.shotVideoCount.value + " 条"].filter(Boolean).join(" · "),
+      assets: allReferenceAssetDescriptors(id).map(asset => asset.name),
+      prompt: currentShotInputPrompt()
+    }),
+    materialTools: {
+      locked: () => state.shotVideoGeneration.running,
+      nodeInputs: id => shotNodeInputs(materialView.nodes,id),
+      inputsChanged: kind => {
+        if (canvasView !== materialView || !storyboardCanvas) return;
+        if (kind === "text") return canvasPromptEdited();
+        markCanvasChanged();
+        if (kind !== "task") void updateShotVideoGeneratorPreview({ preservePrompt:true });
+      },
+      basePrompt: {
+        running: id => {
+          if (isActiveTask(taskForUi({kinds:["shotVideoPrompt"],artifactId:storyboardPromptArtifactId(variantId,id)}))) return true;
+          const context = storyboardPromptRequests.size && shotFrameContext(id);
+          return context && storyboardPromptRequests.has(currentStoryboardPromptKey(context));
+        },
+        read: id => state.shotVideoGeneration.open && state.shotVideoGeneration.shotId === id ? elements.shotVideoPromptPreview.value : undefined,
+        write: text => { elements.shotVideoPromptPreview.value = text; },
+        draft: async () => {
+          if (oneSentenceEditBlocksShot(state.shotVideoGeneration.shotId)) throw new Error("请先处理这一镜的提示词修改稿。");
+          if (!await updateShotVideoGeneratorPreview({regeneratePrompt:true})) throw new Error(elements.shotVideoStatus.textContent || "提示词起草失败。");
+        }
+      },
+      readImage: async file => {
+        if (!["image/jpeg","image/png","image/webp"].includes(file.type)) throw new Error("请选择 PNG、JPEG 或 WebP 图片。");
+        const asset = {id:"canvas-image",name:file.name,mediaType:"image",sizeBytes:file.size,source:"upload",durationSeconds:0};
+        const issue = validateAllReferenceAssetDescriptors([asset]);
+        if (issue) throw new Error(issue);
+        return {...asset,dataUrl:await readFileAsDataUrl(file)};
+      },
+      imageTools: canvasImageTools(data,variantId)
+    },
+    select: (id, locate) => openShotVideoGenerator(id, { passive: true, locate }),
+    getOverrides: id => {
+      if (state.shotVideoGeneration.shotId === id) return state.shotVideoGeneration.referenceAssets;
+      const context = shotFrameContext(id);
+      return context && planProductionContext(state.production,animationPlanArtifactId(variantId))
+        ? canvasDrafts.get(currentStoryboardPromptKey(context))?.referenceAssets || [] : [];
+    },
+    reference: (ref, action, file) => {
+      if (state.shotVideoGeneration.running) return setShotVideoStatus("镜头正在生成，完成后可调整参考图。", "active");
+      if (action === "local") return addShotVideoReferenceFiles([file], ref);
+      if (action === "reset") {
+        const node = materialView.nodes.get(ref.override.id);
+        if (node) {node.asset=null; markCanvasChanged(); return updateShotVideoGeneratorPreview({ preservePrompt:true });}
+        return removeShotVideoReferenceAsset(ref.override.id);
+      }
+      if (ref.type === "场景") return action === "upload" ? uploadLocationReferenceImage(ref.name, file) : openLocationImageGenerator(ref.name);
+      if (action === "upload") return refineCharacterReferenceWithImage(ref.index, file);
+      state.characterImageGeneration.selectedIndex = ref.index;
+      openCharacterImageGenerator();
+    }
+  });
+  storyboardCanvas.refreshJobs();
+  paintCanvasSave(materialView);
+  root.querySelector("[data-sc-retry]").onclick = () => {
+    if (materialView.saveState === "版本冲突") {
+      // Discard only when the user chooses the server version.
+      if (window.confirm("重新打开会使用项目中已保存的版本，放弃本页冲突的修改。")) {
+        pendingCanvasWriters.delete(canvasView.writer);
+        canvasView.writer = null;
+        location.reload();
+      }
+    } else materialView.writer?.flush();
+  };
+  root.addEventListener("click", event => {
+    if (event.target.closest("[data-new-material]")) markCanvasChanged();
+  });
+  root.addEventListener("input", event => {
+    if (event.target.matches("[data-material-image-prompt]")) markCanvasChanged();
+  });
+  root.addEventListener("change", event => {
+    if (event.target.matches("[data-material-subject]")) markCanvasChanged();
+  });
+  if (!state.shotVideoGeneration.open || state.shotVideoGeneration.shotId !== canvasView.shotId) {
+    void openShotVideoGenerator(canvasView.shotId, { passive: true, locate: false, preserveSelection: true });
+  }
+  if (history.state?.focusCanvasShot && canvasView.writer) {
+    history.replaceState({...history.state,focusCanvasShot:null,shotId:canvasView.shotId},"",canvasView.href);
+    markCanvasChanged();
+  }
+}
+
+function canvasImageTools(plan, variantId) {
+  const choices = [
+    ...plan.characterReferencePrompts.map((r,index) => ({ type:"角色", index, name:r.characterName, image:r.referenceImageDataUrl })),
+    ...locationImageContext().choices.map(({location,index}) => ({type:"场景",index,name:location.name,
+      image:planLocationReferences(plan).find(r=>r.locationName === location.name)?.referenceImageDataUrl}))
+  ];
+  async function imageResult(task) {
+    const productionContext = currentPlanProductionContext(variantId);
+    if (task.status !== "completed") throw new Error(taskErrorMessage(task,"图片生成未完成。"));
+    const image = task.progress?.results?.find(row => row.status !== "error" && row.url);
+    if (!image) throw new Error(task.progress?.results?.[0]?.error || "没有收到可用的图片。");
+    const dataUrl = await urlToDataUrl(image.url);
+    assertPlanProductionContextCurrent(productionContext);
+    return {source:"upload",mediaType:"image",name:image.filename || "参考图",dataUrl};
+  }
+  return {
+    choices,
+    result:imageResult,
+    task(node) {
+      const task = state.taskSnapshots[node.imageTaskId];
+      if (!task) return null;
+      const ref = node.slot || choices[node.choice || 0];
+      const subject = choices.find(r => r.type === ref?.type && r.name === ref.name);
+      if (!subject) return null;
+      const target = `${subject.type === "角色" ? "characterImages" : "locationImages"}:${variantId}:${subject.index}`;
+      const planRevision = state.production.artifacts[animationPlanArtifactId(variantId)]?.revision;
+      if (!task.targetArtifactIds?.includes(target) || !task.frozenDependencies?.some(d => d.artifactId === animationPlanArtifactId(variantId) && d.revision === planRevision)) return null;
+      return {task,active:isActiveTask(task)};
+    },
+    model: () => modelPickerText(state.imageModel),
+    prompt(ref, referenceImage) {
+      if (ref.type === "角色") return buildCharacterReferenceImagePrompt({
+        characterReference: plan.characterReferencePrompts[ref.index], count: 1,
+        withReferenceImage: Boolean(referenceImage), artStyle: plan.productionStrategy.artStyle
+      });
+      const location = plan.visualDesign.locations.find(row=>row.name===ref.name);
+      return location ? buildLocationReferenceImagePrompt({location, characterNames:plan.productionStrategy.characterNames,
+        artStyle:plan.productionStrategy.artStyle,count:1}) : "";
+    },
+    async generate(ref, prompt, referenceImage, referenceName, onCreated) {
+      const productionContext = currentPlanProductionContext(variantId);
+      const subject = choices.find(r=>r.type === ref.type && r.name === ref.name);
+      if (!subject) throw new Error("当前分镜中没有这个生图对象。");
+      const role = ref.type === "角色";
+      const input = role ? characterImageTaskInput({variant:selectedVariant(),roleIndex:subject.index,
+        item:plan.characterReferencePrompts[subject.index],count:1,prompt,productionContext,
+        referenceImageDataUrl:referenceImage, referenceImageName:referenceName}) :
+        {variantId,locationIndex:subject.index,count:1,prompt,productionContext};
+      const created = await createDurableTask(role ? "characterReferenceImages" : "locationReferenceImages",withModelOverrides(input));
+      assertPlanProductionContextCurrent(productionContext);
+      onCreated(created.task.taskId);
+      const task = await waitForDurableTask(created.task);
+      assertPlanProductionContextCurrent(productionContext);
+      return imageResult(task);
+    }
+  };
 }
 
 // 时长缺失是契约错误，不是可以静默补 4 秒的显示问题：如实显示缺失。
@@ -4648,6 +5043,13 @@ function resetCharacterImageReference() {
   elements.characterImageDropHint.textContent = "可以不上传，直接按文字设定出图；上传后即梦会参考这张图，只生成干净背景下的角色全身图。";
 }
 
+function characterImageTaskInput({variant,roleIndex,item,count,prompt,productionContext,referenceImageDataUrl,referenceImageName}) {
+  return {variantId:variant.id,roleIndex,count,prompt,
+    ...(referenceImageDataUrl ? {referenceImageDataUrl,referenceImageName} : {}),
+    characterReference:stripReferenceImageData(item),creatorProfile:profile(),...videoUpstreamCopies(),
+    visualGuardrails:state.output.visualGuardrails,...candidateCopy(variant,"selectedVariant"),productionContext};
+}
+
 async function generateCharacterReferenceImages() {
   const workspaceEpoch = browserWorkspace.epoch;
   if (state.characterImageGeneration.running) return;
@@ -4671,23 +5073,9 @@ async function generateCharacterReferenceImages() {
   setCharacterImageStatus(`正在用 ${state.imageProvider} ${modelName(state.imageModel)} 生成 ${count} 张参考图…`, "active");
   try {
     assertWorkspaceCurrent(workspaceEpoch);
-    const created = await createDurableTask("characterReferenceImages", withModelOverrides({
-      variantId: variant.id,
-      roleIndex,
-      count,
-      prompt,
-      // 上传是可选的：没上传就不带这两个键，服务端与即梦都按文字设定出图（不发 image 字段）。
-      ...(state.characterImageGeneration.referenceImageDataUrl ? {
-        referenceImageDataUrl: state.characterImageGeneration.referenceImageDataUrl,
-        referenceImageName: state.characterImageGeneration.referenceImageName
-      } : {}),
-      characterReference: stripReferenceImageData(item),
-      creatorProfile: profile(),
-      ...videoUpstreamCopies(),
-      visualGuardrails: state.output.visualGuardrails,
-      ...candidateCopy(variant, "selectedVariant"),
-      productionContext
-    }));
+    const created = await createDurableTask("characterReferenceImages", withModelOverrides(characterImageTaskInput({variant,roleIndex,item,count,prompt,productionContext,
+      referenceImageDataUrl:state.characterImageGeneration.referenceImageDataUrl,
+      referenceImageName:state.characterImageGeneration.referenceImageName})));
     const task = await waitForDurableTask(created.task, (current) => {
       assertPlanProductionContextCurrent(productionContext);
       applyCharacterImageTaskProgress(current);
@@ -4904,21 +5292,93 @@ function previousShotVideoReferenceContext(shotId) {
   };
 }
 
-async function openShotVideoGenerator(shotId) {
+function releaseStoryboardCanvas({ keepView = false } = {}) {
+  if (storyboardCanvas) {
+    canvasView?.writer?.flush();
+    storyboardCanvas.dispose();
+    if (keepView) rememberCanvasDraft();
+    state.shotVideoGeneration.validationRevision++;
+    state.shotVideoGeneration.open = false;
+    state.shotVideoGeneration.promptKey = null;
+    elements.shotVideoModal.classList.add("hidden");
+    elements.shotVideoModal.setAttribute("aria-hidden", "true");
+    storyboardCanvas.root.querySelector("dialog[open]")?.close();
+    document.body.append(elements.shotVideoModal);
+  }
+  storyboardCanvas = null;
+  if (!keepView) {
+    canvasView = null;
+    canvasDrafts = new Map();
+  }
+}
+
+function rememberCanvasDraft() {
+  const g = state.shotVideoGeneration;
+  if (!g.promptKey || !g.open) return;
+  canvasDrafts.set(g.promptKey, {
+    shotId:g.shotId, text: elements.shotVideoPromptPreview.value, signedText: state.shotVideoPrompts?.[storyboardPromptArtifactId(canvasView.variantId,g.shotId)]?.videoPrompt,
+    referenceAssets: g.referenceAssets,
+    includePreviousShotFrames: g.includePreviousShotFrames, includeCharacterReferences: g.includeCharacterReferences,
+    includeLocationReferences: g.includeLocationReferences
+  });
+}
+
+async function openShotVideoGenerator(shotId, { passive = false, locate = true, preserveSelection = false } = {}) {
   const openingContext = shotFrameContext(shotId);
   // 旧版（2.0/3.0）分镜已不再支持：不打开镜头弹窗，提示重新生成分镜。
   const legacyVersion = legacyAnimationPlanVersion(openingContext?.plan);
   if (legacyVersion) return setAnimationStatus(legacyAnimationPlanMessage(legacyVersion), "error");
+  if (!passive && !storyboardCanvas && openingContext && !onCanvasRoute(openingContext.variant.id)) {
+    enterStoryboardCanvas(openingContext.variant.id, shotId);
+    if (canvasView?.loading) {
+      syncShotVideoTaskStatus({shotId});
+      return;
+    }
+  }
+  let draft;
+  if (storyboardCanvas) {
+    if (!openingContext) return;
+    const g = state.shotVideoGeneration;
+    if (g.open && g.shotId !== shotId && (g.running || oneSentenceEditBlocksShot(g.shotId))) {
+      storyboardCanvas.inspector("prompt");
+      return setShotVideoStatus("请先完成当前镜头的生成或修改，再切换镜头。", "active");
+    }
+    if (g.open && g.shotId !== shotId) rememberCanvasDraft();
+    if (!preserveSelection || shotId !== canvasView.shotId) storyboardCanvas.showShot(shotId, locate);
+    if (history.state?.shotId !== shotId) history.replaceState({ ...history.state, shotId }, "", location.pathname + (location.search || ""));
+    if (!passive) {
+      storyboardCanvas.inspector("prompt");
+      storyboardCanvas.root.scrollIntoView({ block: "nearest" });
+    }
+    if (g.open && g.shotId === shotId) {
+      if (!passive && !elements.shotVideoPromptPreview.value.trim()) await updateShotVideoGeneratorPreview({ writePrompt: true });
+      return;
+    }
+    if (planProductionContext(state.production, animationPlanArtifactId(openingContext.variant?.id))) {
+      draft = canvasDrafts.get(currentStoryboardPromptKey(openingContext))
+        || [...canvasDrafts.values()].reverse().find(d => d.shotId === shotId && d.text !== d.signedText);
+    }
+  }
   state.shotVideoGeneration.promptKey = null;
-  elements.shotVideoPromptPreview.value = "";
+  elements.shotVideoPromptPreview.value = draft?.text || "";
   state.shotVideoGeneration.open = true;
   state.shotVideoGeneration.shotId = String(shotId);
   state.shotVideoGeneration.count = Number(elements.shotVideoCount.value) || 1;
-  state.shotVideoGeneration.referenceAssets = [];
+  state.shotVideoGeneration.referenceAssets = draft?.referenceAssets || [];
   state.shotVideoGeneration.includePreviousShotFrames = shouldIncludePreviousShotFrames({
     requested: storyboardUsesPreviousFrames(openingContext?.shot),
     available: previousShotVideoReferenceContext(shotId).available
   });
+  if (draft) {
+    const cached = cachedStoryboardPrompt(openingContext);
+    if (cached && draft.signedText !== cached.videoPrompt && (!draft.text || draft.text === draft.signedText)) {
+      elements.shotVideoPromptPreview.value = cached.videoPrompt;
+    }
+    state.shotVideoGeneration.promptKey = currentStoryboardPromptKey(openingContext);
+    state.shotVideoGeneration.includePreviousShotFrames = draft.includePreviousShotFrames && previousShotVideoReferenceContext(shotId).available;
+    state.shotVideoGeneration.includeCharacterReferences = draft.includeCharacterReferences;
+    state.shotVideoGeneration.includeLocationReferences = draft.includeLocationReferences;
+  }
   elements.shotVideoIncludePreviousShotFrames.checked = state.shotVideoGeneration.includePreviousShotFrames;
   elements.shotVideoIncludeCharacterReferences.checked = state.shotVideoGeneration.includeCharacterReferences;
   elements.shotVideoIncludeLocationReferences.checked = state.shotVideoGeneration.includeLocationReferences;
@@ -4927,12 +5387,13 @@ async function openShotVideoGenerator(shotId) {
   elements.shotVideoModal.setAttribute("aria-hidden", "false");
   renderOneSentenceEditHosts();
   setShotVideoStatus("正在校验视频参考素材…", "active");
-  if (!await updateShotVideoGeneratorPreview()) return;
-  renderShotVideoModalResults();
-  elements.shotVideoPromptPreview.focus();
+  if (!await updateShotVideoGeneratorPreview({ writePrompt: !passive })) return;
+  if (!storyboardCanvas) renderShotVideoModalResults();
+  if (!passive) elements.shotVideoPromptPreview.focus({ preventScroll: true });
 }
 
 async function updateShotVideoGeneratorPreview(options = {}) {
+  if (options.preservePrompt) markCanvasChanged();
   const workspaceEpoch = browserWorkspace.epoch;
   if (!state.shotVideoGeneration.open) return true;
   const validationRevision = ++state.shotVideoGeneration.validationRevision;
@@ -4955,24 +5416,54 @@ async function updateShotVideoGeneratorPreview(options = {}) {
   const count = Math.max(1, Math.min(4, Number(state.shotVideoGeneration.count) || Number(elements.shotVideoCount.value) || 1));
   elements.shotVideoCount.value = String(count);
   renderShotVideoResolutionControl();
+  if (storyboardCanvas) {
+    $("#shotVideoCanvasModel span").textContent = shotVideoProviderLabel();
+    $("#shotVideoCanvasModel").title = shotVideoSetting().model || shotVideoProviderLabel();
+    $("#shotVideoCanvasRatio").textContent = normalizeAnimationPlanAspectRatio(plan.productionStrategy?.targetAspectRatio);
+    const attachments = allReferenceAssetDescriptors(shotId);
+    const strip = $("#shotVideoCanvasAssets");
+    strip.hidden = !attachments.length;
+    strip.title = attachments.map(asset => asset.name).join("、");
+    strip.innerHTML = attachments.slice(0, 5).map(asset => {
+      const thumb = asset.mediaType === "image" && (asset.dataUrl || asset.url);
+      const label = ({ image: "图", audio: "音", video: "影" })[asset.mediaType];
+      return thumb ? `<img src="${escape(thumb)}" alt="${escape(asset.name)}">` : `<i>${escape(label)}</i>`;
+    }).join("") + (attachments.length > 5 ? `<small>+${attachments.length - 5}</small>` : "");
+  }
   elements.shotVideoModalTitle.textContent = `用 ${shotVideoProviderLabel()} 生成 ${shot.shotId || "镜头"} 视频`;
   elements.shotVideoMeta.textContent = `${shot.shotId || "镜头"} · ${shot.sourceSceneIds?.join("、") || "未标注场次"} · ${formatShotDurationSeconds(shot)} · ${normalizeAnimationPlanAspectRatio(plan.productionStrategy?.targetAspectRatio)} · 按当前模型单独编写本镜提示词 · 多模态参考生成，不锁定精确首尾帧`;
   elements.shotVideoReferenceList.innerHTML = renderShotVideoReferenceList(shotId);
   elements.confirmGenerateShotVideo.disabled = true;
+  if (canvasView) {
+    canvasView.ready = false;
+    canvasView.waitingForText = false;
+  }
   try {
     const key = currentStoryboardPromptKey(context);
-    if (options.regeneratePrompt || state.shotVideoGeneration.promptKey !== key || !elements.shotVideoPromptPreview.value.trim()) {
+    const changed = state.shotVideoGeneration.promptKey !== key;
+    const pending = storyboardPromptRequests.get(key);
+    if (storyboardCanvas && !pending && !options.regeneratePrompt && !options.writePrompt) {
+      if (changed || (options.restoredPrompt && !elements.shotVideoPromptPreview.value.trim())) {
+        elements.shotVideoPromptPreview.value = cachedStoryboardPrompt(context)?.videoPrompt || "";
+        state.shotVideoGeneration.promptKey = key;
+      }
+    } else if (pending || options.regeneratePrompt || changed || !elements.shotVideoPromptPreview.value.trim()) {
       setShotVideoStatus("AI 正在编写本镜视频提示词…", "active");
       elements.shotVideoPromptPreview.disabled = true;
       $("#regenerateShotVideoPrompt").disabled = true;
-      const result = await requestStoryboardShotPrompt(context, options.regeneratePrompt);
+      const result = await (pending || requestStoryboardShotPrompt(context, options.regeneratePrompt));
       if (!browserWorkspace.isCurrent(workspaceEpoch) || validationRevision !== state.shotVideoGeneration.validationRevision || !state.shotVideoGeneration.open) return false;
       if (key !== currentStoryboardPromptKey(shotFrameContext(shotId))) throw new Error("分镜或模型设置已变化，请重新生成本镜提示词。");
       elements.shotVideoPromptPreview.value = result.videoPrompt;
       state.shotVideoGeneration.promptKey = key;
+      storyboardCanvas?.refreshMaterials();
+      markCanvasChanged();
     }
   } catch (error) {
-    if (browserWorkspace.isCurrent(workspaceEpoch) && validationRevision === state.shotVideoGeneration.validationRevision) setShotVideoStatus(error.message || "提示词生成失败，请重试。", "error");
+    if (browserWorkspace.isCurrent(workspaceEpoch) && validationRevision === state.shotVideoGeneration.validationRevision) {
+      if (canvasView) canvasView.retryValidation = true;
+      setShotVideoStatus(error.message || "提示词生成失败，请重试。", "error");
+    }
     return false;
   } finally {
     if (browserWorkspace.isCurrent(workspaceEpoch) && validationRevision === state.shotVideoGeneration.validationRevision) {
@@ -4985,10 +5476,44 @@ async function updateShotVideoGeneratorPreview(options = {}) {
   if (!browserWorkspace.isCurrent(workspaceEpoch) || validationRevision !== state.shotVideoGeneration.validationRevision) return false;
   if (syncShotVideoTaskStatus()) return true;
   elements.shotVideoReferenceList.innerHTML = renderShotVideoReferenceList(shotId);
+  if (storyboardCanvas) storyboardCanvas.update(shotId);
+  if (storyboardCanvas) $("#regenerateShotVideoPrompt span").textContent = elements.shotVideoPromptPreview.value ? "重新起草" : "按分镜起草";
   setShotVideoStatus(validation.message, validation.ok ? "" : "error");
   syncShotVideoTaskStatus({ includeTerminal: true });
   elements.confirmGenerateShotVideo.disabled = !validation.ok || state.shotVideoGeneration.running;
+  if (storyboardCanvas) {
+    canvasView.ready = validation.ok;
+    const resolution = shotVideoResolutionState();
+    if (!resolution.ready) setShotVideoStatus(shotVideoResolutionNotReadyText(resolution), "error");
+    else if (validation.ok && !currentShotInputPrompt()) {
+      canvasView.waitingForText = true;
+      setShotVideoStatus("");
+    }
+    syncCanvasGenerateButton();
+  }
   return true;
+}
+
+function currentShotInputPrompt() {
+  return composedShotPrompt(elements.shotVideoPromptPreview.value, storyboardCanvas && canvasView?.nodes, state.shotVideoGeneration.shotId);
+}
+
+function canvasPromptEdited() {
+  if (!storyboardCanvas) return;
+  markCanvasChanged();
+  if (canvasView.retryValidation) {
+    canvasView.retryValidation = false;
+    void updateShotVideoGeneratorPreview({preservePrompt:true});
+  } else syncCanvasGenerateButton();
+}
+
+function syncCanvasGenerateButton() {
+  elements.confirmGenerateShotVideo.disabled = !canvasView?.ready || state.shotVideoGeneration.running
+    || !currentShotInputPrompt() || !shotVideoResolutionState().ready;
+  if (canvasView?.waitingForText && !elements.confirmGenerateShotVideo.disabled) {
+    canvasView.waitingForText = false;
+    setShotVideoStatus("");
+  }
 }
 
 function currentStoryboardPromptKey(context) {
@@ -4997,16 +5522,22 @@ function currentStoryboardPromptKey(context) {
     target: shotPromptTarget(shotVideoSetting()), writer: effectiveStageSetting("animationPlan") });
 }
 
+function cachedStoryboardPrompt(context) {
+  const productionContext = currentPlanProductionContext(context.variant.id);
+  const cached = state.shotVideoPrompts?.[storyboardPromptArtifactId(context.variant.id, context.shot.shotId)];
+  const target = shotPromptTarget(shotVideoSetting()), writer = effectiveStageSetting("animationPlan");
+  return storyboardPromptMatches(cached, { planDigest: productionContext.planDigest,
+    provider: target.provider, model: target.model, textProvider: writer.provider, textModel: writer.model }) ? cached : null;
+}
+
 async function requestStoryboardShotPrompt(context, regenerate = false) {
   const key = currentStoryboardPromptKey(context);
   if (storyboardPromptRequests.has(key)) return storyboardPromptRequests.get(key);
   const productionContext = currentPlanProductionContext(context.variant.id);
   const artifactId = storyboardPromptArtifactId(context.variant.id, context.shot.shotId);
-  const cached = state.shotVideoPrompts?.[artifactId];
-  // 本地 H3 与云端 H3 共用一份单镜提示词（shotPromptTarget）：在两者之间切换不触发重写。
-  const target = shotPromptTarget(shotVideoSetting()), writer = effectiveStageSetting("animationPlan");
-  if (!regenerate && storyboardPromptMatches(cached, { planDigest: productionContext.planDigest,
-    provider: target.provider, model: target.model, textProvider: writer.provider, textModel: writer.model })) return cached;
+  const cached = !regenerate && cachedStoryboardPrompt(context);
+  if (cached) return cached;
+  const target = shotPromptTarget(shotVideoSetting());
   const pending = (async () => {
     const created = await createDurableTask("shotVideoPrompt", withModelOverrides({
       variantId: context.variant.id, shotId: context.shot.shotId, productionContext,
@@ -5021,12 +5552,17 @@ async function requestStoryboardShotPrompt(context, regenerate = false) {
     return entry.content;
   })();
   storyboardPromptRequests.set(key, pending);
-  try { return await pending; } finally { storyboardPromptRequests.delete(key); }
+  storyboardCanvas?.refreshMaterials();
+  try { return await pending; }
+  finally { storyboardPromptRequests.delete(key); storyboardCanvas?.refreshMaterials(); }
 }
 
 async function evaluateAllReferenceAssets(shotId) {
   const context = shotFrameContext(shotId);
   if (!context) return { ok: false, message: "没有找到对应镜头。" };
+  if (storyboardCanvas?.imagePending(shotId)) {
+    return {ok:false,message:"本镜连接的图片正在准备中，完成后即可生成视频。"};
+  }
   const previousReference = previousShotVideoReferenceContext(shotId);
   if (state.shotVideoGeneration.includePreviousShotFrames && !previousReference.available) {
     return { ok: false, message: previousReference.reason };
@@ -5072,15 +5608,16 @@ async function confirmGenerateShotVideo() {
   if (oneSentenceEditBlocksShot(state.shotVideoGeneration.shotId)) {
     return setShotVideoStatus("这一镜的提示词修改稿还没处理：先采纳或放弃，再生成视频。", "error");
   }
-  const prompt = elements.shotVideoPromptPreview.value.trim();
+  const prompt = currentShotInputPrompt();
   if (!prompt) return setShotVideoStatus("视频提示词不能为空。", "error");
   const shotId = state.shotVideoGeneration.shotId;
   const context = shotFrameContext(shotId);
   if (!context) return setShotVideoStatus("没有找到对应镜头。", "error");
   if (state.shotVideoGeneration.promptKey !== currentStoryboardPromptKey(context)) return setShotVideoStatus("分镜或模型已变化，请先重新生成本镜提示词。", "error");
+  const promptKey = state.shotVideoGeneration.promptKey;
   const promptOverride = runtimePromptOverride(prompt);
   const validation = await evaluateAllReferenceAssets(shotId);
-  if (!browserWorkspace.isCurrent(workspaceEpoch)) return;
+  if (!browserWorkspace.isCurrent(workspaceEpoch) || state.shotVideoGeneration.running || promptKey !== state.shotVideoGeneration.promptKey) return;
   if (!validation.ok) return setShotVideoStatus(validation.message, "error");
   const resolution = shotVideoResolutionState();
   if (!resolution.ready) return setShotVideoStatus(shotVideoResolutionNotReadyText(resolution), "error");
@@ -5091,17 +5628,18 @@ async function confirmGenerateShotVideo() {
   try {
     await generateShotVideo(shotId, promptOverride, { count, throwOnError: true });
     assertWorkspaceCurrent(workspaceEpoch);
+    if (promptKey !== state.shotVideoGeneration.promptKey) return;
     const actualCount = shotVideoStateItem(shotId)?.result?.videos?.length || count;
     const boundaryWarning = shotVideoStateItem(shotId)?.boundaryWarning || "";
     setShotVideoStatus(`已生成 ${actualCount} 条视频候选，可选择一条设为当前镜头视频。${boundaryWarning}`, boundaryWarning ? "warn" : "ready");
   } catch (error) {
-    if (!browserWorkspace.isCurrent(workspaceEpoch)) return;
+    if (!browserWorkspace.isCurrent(workspaceEpoch) || promptKey !== state.shotVideoGeneration.promptKey) return;
     setShotVideoStatus(
       isTaskCapacityError(error) ? taskCapacityMessage(error) : error.message || "镜头视频生成失败",
       isTaskCapacityError(error) ? "warn" : "error"
     );
   } finally {
-    if (!browserWorkspace.isCurrent(workspaceEpoch)) return;
+    if (!browserWorkspace.isCurrent(workspaceEpoch) || promptKey !== state.shotVideoGeneration.promptKey) return;
     if (state.shotVideoGeneration.running) setShotVideoGeneratorRunning(false);
   }
 }
@@ -5117,9 +5655,10 @@ function setShotVideoGeneratorRunning(running) {
   elements.shotVideoReferenceInput.disabled = running;
   elements.shotVideoPromptPreview.disabled = running;
   elements.confirmGenerateShotVideo.disabled = running;
+  if (storyboardCanvas) syncCanvasGenerateButton();
   elements.closeShotVideoModal.disabled = running;
   elements.confirmGenerateShotVideo.classList.toggle("running", running);
-  elements.confirmGenerateShotVideo.querySelector("span").textContent = running ? `${shotVideoProviderLabel()} 生成中…` : `用 ${shotVideoProviderLabel()} 生成`;
+  elements.confirmGenerateShotVideo.querySelector("span").textContent = running ? "生成中…" : storyboardCanvas ? "生成" : `用 ${shotVideoProviderLabel()} 生成`;
 }
 
 function setShotVideoStatus(message, tone = "") {
@@ -5130,6 +5669,12 @@ function setShotVideoStatus(message, tone = "") {
 function allReferenceAssetDescriptors(shotId) {
   const context = shotFrameContext(shotId);
   if (!context) return [];
+  const {images,omitted} = shotNodeInputs(storyboardCanvas && canvasView?.nodes, shotId);
+  const matches = (type,name,slot) => slot.type === type && slot.name === name;
+  const excluded = (type,name) => omitted.some(slot=>matches(type,name,slot));
+  const uploads = [...state.shotVideoGeneration.referenceAssets.filter(a=> !excluded(a.slotType,a.slotName)
+    && !images.some(i=>i.slotType && i.slotType === a.slotType && i.slotName === a.slotName)), ...images];
+  const hasReplacement = (type, name) => excluded(type,name) || uploads.some(a => a.slotType === type && a.slotName === name);
   const assets = [];
   if (state.shotVideoGeneration.includePreviousShotFrames) {
     const previousReference = previousShotVideoReferenceContext(shotId);
@@ -5151,7 +5696,7 @@ function allReferenceAssetDescriptors(shotId) {
     const characterReferences = context.plan.characterReferencePrompts || [];
     const references = shotRelatedCharacterReferences(context.shot, characterReferences);
     for (const reference of references) {
-      if (reference?.referenceImageDataUrl) {
+      if (reference?.referenceImageDataUrl && !hasReplacement("角色", reference.characterName)) {
         assets.push({
           id: `character-${reference.characterName || assets.length}`,
           mediaType: "image",
@@ -5181,6 +5726,7 @@ function allReferenceAssetDescriptors(shotId) {
   // 场景参考图（2026-10-25）：按场次编号对上本镜的地点，排在角色图之后、用户上传之前。
   if (state.shotVideoGeneration.includeLocationReferences) {
     for (const reference of shotLocationReferences(context.plan, context.shot)) {
+      if (hasReplacement("场景", reference.locationName)) continue;
       assets.push({
         id: `location-${reference.locationName}`,
         mediaType: "image",
@@ -5194,7 +5740,8 @@ function allReferenceAssetDescriptors(shotId) {
       });
     }
   }
-  assets.push(...state.shotVideoGeneration.referenceAssets);
+  assets.push(...uploads.filter(a => (a.slotType !== "角色" || state.shotVideoGeneration.includeCharacterReferences)
+    && (a.slotType !== "场景" || state.shotVideoGeneration.includeLocationReferences)));
   const seen = new Set();
   return assets.filter((asset) => {
     const identity = asset.dataUrl || asset.url || `${asset.source}:${asset.name}:${asset.id}`;
@@ -5235,8 +5782,9 @@ function validateAllReferenceAssetDescriptors(assets) {
   return "";
 }
 
-async function addShotVideoReferenceFiles(files) {
+async function addShotVideoReferenceFiles(files, slot = null) {
   const workspaceEpoch = browserWorkspace.epoch;
+  const promptKey = state.shotVideoGeneration.promptKey;
   try {
     const added = [];
     for (const file of files) {
@@ -5250,14 +5798,23 @@ async function addShotVideoReferenceFiles(files) {
         dataUrl: await readFileAsDataUrl(file),
         sizeBytes: file.size,
         durationSeconds,
-        source: "upload"
+        source: "upload",
+        ...(slot ? { slotName: slot.name, slotType: slot.type } : {})
       });
     }
     assertWorkspaceCurrent(workspaceEpoch);
-    const candidateAssets = [...state.shotVideoGeneration.referenceAssets, ...added];
+    if (promptKey !== state.shotVideoGeneration.promptKey || !state.shotVideoGeneration.open) return;
+    const existing = state.shotVideoGeneration.referenceAssets.filter(a => !slot || a.slotType !== slot.type || a.slotName !== slot.name);
+    const candidateAssets = [...existing, ...added];
     const issue = validateAllReferenceAssetDescriptors(candidateAssets);
     if (issue && !/至少需要一张图片或一段视频/u.test(issue)) throw new Error(issue);
     state.shotVideoGeneration.referenceAssets = candidateAssets;
+    if (slot && storyboardCanvas) {
+      const node = [...canvasView.nodes.values()].find(n=>n.home===state.shotVideoGeneration.shotId && n.slot?.type===slot.type && n.slot.name===slot.name);
+      if (node) { node.asset=null; node.targets.add(node.home); }
+    }
+    if (slot?.type === "角色") state.shotVideoGeneration.includeCharacterReferences = elements.shotVideoIncludeCharacterReferences.checked = true;
+    if (slot?.type === "场景") state.shotVideoGeneration.includeLocationReferences = elements.shotVideoIncludeLocationReferences.checked = true;
     await updateShotVideoGeneratorPreview({ preservePrompt: true });
   } catch (error) {
     if (!browserWorkspace.isCurrent(workspaceEpoch)) return;
@@ -5266,6 +5823,12 @@ async function addShotVideoReferenceFiles(files) {
 }
 
 function removeShotVideoReferenceAsset(assetId) {
+  const node = storyboardCanvas && canvasView.nodes?.get(assetId);
+  if (node) { node.targets.delete(state.shotVideoGeneration.shotId); }
+
+  if (state.shotVideoGeneration.dialogueDriveAudio && String(state.shotVideoGeneration.dialogueDriveAudio.id) === String(assetId)) {
+    state.shotVideoGeneration.dialogueDriveAudio = null;
+  }
   state.shotVideoGeneration.referenceAssets = state.shotVideoGeneration.referenceAssets
     .filter((asset) => String(asset.id) !== String(assetId));
   updateShotVideoGeneratorPreview({ preservePrompt: true });
@@ -5393,7 +5956,7 @@ async function generateShotVideo(shotId, promptOverride = "", options = {}) {
       renderShotVideoModalResults();
     });
     assertPlanProductionContextCurrent(productionContext);
-    const run = await reloadActiveProductionRun();
+    const run = await reloadActiveProductionRun(productionContext, { preserveSelectedVariant: true });
     const readyResult = run.latestArtifacts?.[mediaArtifactId]?.content;
     if (!readyResult || readyResult.status !== "ready") throw new Error("视频任务完成后没有找到 ready shotVideo Artifact。");
     assertPlanProductionContextCurrent(productionContext);
@@ -5451,7 +6014,7 @@ async function collectAllReferenceAssets(shotId) {
 }
 
 function renderShotVideoModalResults() {
-  if (!state.shotVideoGeneration.open) return;
+  if (!state.shotVideoGeneration.open || storyboardCanvas) return;
   const shotId = state.shotVideoGeneration.shotId;
   const stateItem = shotVideoStateItem(shotId);
   elements.shotVideoResults.setAttribute("style", shotVideoAspectStyle(shotFrameContext(shotId)?.plan?.productionStrategy?.targetAspectRatio));
@@ -5933,6 +6496,7 @@ async function selectShotVideoCandidate(shotId, candidateIndexValue) {
 }
 
 function updateShotVideoResult(shotId) {
+  storyboardCanvas?.update(shotId);
   const resultBox = [...elements.animationPlan.querySelectorAll("[data-shot-video-result]")]
     .find((item) => String(item.dataset.shotVideoResult) === String(shotId));
   if (resultBox) resultBox.innerHTML = renderShotVideoResult(shotId);
@@ -6199,12 +6763,15 @@ function setStoryStatus(message, tone = "") {
 function setAnimationStatus(message, tone = "") {
   elements.animationStatus.textContent = message;
   elements.animationStatus.className = `story-status ${tone}`;
+  elements.canvasNotice.hidden = !message || !["error", "warn"].includes(tone);
+  elements.canvasNotice.textContent = elements.canvasNotice.hidden ? "" : message;
 }
 
 function updateTaskSnapshot(task, { render = true } = {}) {
   if (task?.projectId !== state.production.projectId || task?.runId !== state.production.runId) return;
   if (!rememberTaskSnapshot(state.taskSnapshots, task)) return;
   applyTaskMediaStatus(task, { render });
+  if (render && ["shotVideoPrompt","characterReferenceImages","locationReferenceImages"].includes(task.kind)) storyboardCanvas?.refreshJobs();
   if (render) {
     syncDirectorTaskStatus();
     syncStoryTaskStatus();
@@ -6332,9 +6899,9 @@ function syncCharacterImageTaskStatus({ includeTerminal = false } = {}) {
   return true;
 }
 
-function syncShotVideoTaskStatus({ includeTerminal = false } = {}) {
-  if (!state.shotVideoGeneration.open) return false;
-  const artifactId = `shotVideo:${state.selectedVariantId}:${state.shotVideoGeneration.shotId}`;
+function syncShotVideoTaskStatus({ includeTerminal = false, shotId } = {}) {
+  if (!state.shotVideoGeneration.open && !shotId) return false;
+  const artifactId = `shotVideo:${state.selectedVariantId}:${shotId || state.shotVideoGeneration.shotId}`;
   const task = taskForUi({ kinds: ["shotVideo"], artifactId });
   if (!task || (!isActiveTask(task) && !includeTerminal)) return false;
   const view = taskUiView(task);
@@ -6465,6 +7032,7 @@ function handleShotVideoResolutionChange() {
   const valid = isShotVideoResolutionOption(provider, resolution.setting.model || "", value);
   writeShotVideoResolutionChoice(resolution.setting, valid && value !== resolution.defaultValue ? value : "");
   renderShotVideoResolutionControl();
+  if (storyboardCanvas) syncCanvasGenerateButton();
 }
 
 // 候选视频的分辨率：请求的值与 ffprobe 实测宽高并列，对不上也只是并列显示。
@@ -7440,7 +8008,7 @@ async function attachRestoredStandaloneTask(task) {
     for (const artifactId of completed.targetArtifactIds || []) state.productionTasks[artifactId] = completed;
     // 分镜同完整剧情一样保留当前选中篇（2026-10-25），见 requestProductionArtifact。
     await reloadActiveProductionRun(state.production, {
-      preserveSelectedVariant: ["fullStory", "animationPlan", "characterReferenceRefine"].includes(task.kind)
+      preserveSelectedVariant: ["fullStory", "animationPlan", "characterReferenceRefine", "shotVideoPrompt", "shotVideo"].includes(task.kind)
     });
     const artifactId = completed.targetArtifactIds?.[0] || "";
     if (completed.kind === "variants") {
@@ -7457,18 +8025,26 @@ async function attachRestoredStandaloneTask(task) {
       const plan = state.animationPlans[variantId];
       // 只画到它自己那一篇的页面上；当前在看别的篇时，回到那一篇就能看到。
       if (variantId === state.selectedVariantId) {
-        if (plan) renderAnimationPlan(plan);
+        if (plan && completed.kind === "animationPlan") presentGeneratedStoryboard(variantId, plan);
+        else if (plan) renderAnimationPlan(plan);
         setAnimationStatus(`服务端任务已完成${formatStageUsageSuffix(completed.usage)}`, "ready");
       }
     } else if (completed.kind === "characterReferenceImages") {
       adoptCharacterImageTaskTarget(completed);
       applyCharacterImageTaskProgress(completed);
       setCharacterImageStatus(`角色参考图任务已完成${formatStageUsageSuffix(completed.usage)}`, "ready");
+    } else if (completed.kind === "shotVideoPrompt") {
+      const g = state.shotVideoGeneration;
+      if (storyboardCanvas && artifactId === storyboardPromptArtifactId(canvasView.variantId,g.shotId)) {
+        await updateShotVideoGeneratorPreview({ restoredPrompt: true });
+      }
     } else if (completed.kind === "shotVideo") {
       const variantId = artifactId.split(":")[1] || "";
       const plan = state.animationPlans[variantId];
-      if (plan) renderAnimationPlan(plan);
-      setAnimationStatus("镜头媒体任务已完成。", "ready");
+      if (plan && variantId === state.selectedVariantId) {
+        renderAnimationPlan(plan);
+        setAnimationStatus("镜头媒体任务已完成。", "ready");
+      }
     }
   } catch (error) {
     if (!browserWorkspace.isCurrent(workspaceEpoch)) return;
@@ -8016,7 +8592,7 @@ function directorAgentFacts() {
     entryMode: storyEntry ? "story" : "video",
     storyMode: state.storyMode,
     runId: state.production.runId || "",
-    route: elements.storyPage.classList.contains("hidden") ? "main" : "story",
+    route: elements.storyPage.classList.contains("hidden") && !onCanvasRoute(state.selectedVariantId) ? "main" : "story",
     storySlot,
     storySlotId: STORY_ENTRY_VARIANT_ID,
     selectedVariantId: state.selectedVariantId ? String(state.selectedVariantId) : "",
@@ -8075,7 +8651,7 @@ function directorAgentFacts() {
   return {
     ...base,
     chosenVariantId: variantId,
-    modalOpen: Boolean(state.characterImageGeneration.open || state.shotVideoGeneration.open)
+    modalOpen: Boolean(state.characterImageGeneration.open || state.locationImageGeneration.open || (!storyboardCanvas && state.shotVideoGeneration.open) || storyboardCanvas?.root.querySelector("dialog[open]"))
       || !elements.modelSettingsModal.classList.contains("hidden"),
     setup: setupReadiness(),
     storyContinuing,
@@ -8328,7 +8904,7 @@ function bindDirectorAgentEvents() {
 function startDirectorAgent() {
   if (directorAgentStarted) return;
   directorAgentStarted = true;
-  if ((window.innerWidth || 0) >= 1280) setDirectorAgentOpen(true);
+  if ((window.innerWidth || 0) >= 1280 && !onCanvasRoute(state.selectedVariantId)) setDirectorAgentOpen(true);
   refreshDirectorAgentNow();
   window.setInterval(() => scheduleDirectorAgentRefresh(), 1500);
 }
@@ -8467,10 +9043,10 @@ function executeDirectorAgentAction(action, card = {}) {
         ? started("已打开出图弹窗：选好张数后点生成；挑一张满意的点「设为人物参考图」。")
         : notStarted(elements.animationStatus);
     case "openShotVideo":
-      showDirectorAgentStoryPage(variantId);
+      if (!onCanvasRoute(variantId)) showDirectorAgentStoryPage(variantId);
       run(openShotVideoGenerator(second));
       return state.shotVideoGeneration.open
-        ? started("已打开镜头弹窗：看过提示词再点生成。")
+        ? started("已定位到这一镜，可在画布下方确认提示词并生成。")
         : notStarted(elements.animationStatus);
     case "editStory":
     case "editStoryboard":
@@ -8536,7 +9112,7 @@ function startOneSentenceEdit(action, instruction) {
   const artifactId = oneSentenceEditArtifactIdFor(target, variantId, shotId);
   const current = state.production.artifacts?.[artifactId];
   if (current?.status !== "current" || !current.revision) return { started: false, text: "没有开始：要改的东西现在没有当前版本。" };
-  showDirectorAgentStoryPage(variantId);
+  if (target !== "shotPrompt" || !onCanvasRoute(variantId)) showDirectorAgentStoryPage(variantId);
   const storySlot = isStorySourceRun();
   oneSentenceEdit = {
     id: `one-sentence-edit-${++oneSentenceEditSequence}`,

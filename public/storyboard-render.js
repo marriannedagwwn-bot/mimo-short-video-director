@@ -51,7 +51,7 @@ function scenesAndProps(data, e, renderLocationReference = null) {
 }
 
 // 节拍是时间轴上的一行：左列时间，右列地点与出镜人物 → 画面 → 动作 → 台词 → 声音。
-function beatRow(beat, e) {
+export function beatRow(beat, e) {
   const people = beat.characters.map(name => `<li class="chip chip-quiet">${e(name)}</li>`).join("");
   return `<li class="beat-row">
       <div class="beat-time">${beat.startSeconds}–${beat.endSeconds}<small>秒</small></div>
@@ -65,7 +65,7 @@ function beatRow(beat, e) {
     </li>`;
 }
 
-function shotCard(shot, { e, renderVideo, videoLabel }) {
+function shotCard(shot, { e, renderVideo, videoLabel, openInCanvas }) {
   return `<div class="shot-card">
     <div class="shot-card-head">
       <span class="badge badge-dark">${e(shot.shotId)}</span>
@@ -77,7 +77,7 @@ function shotCard(shot, { e, renderVideo, videoLabel }) {
     <dl class="kv shot-card-outcome"><dt>结束状态</dt><dd>${e(shot.continuityOut)}</dd>
       <dt>验收标准</dt><dd><ul class="check-list">${shot.acceptanceCriteria.map(text => `<li>${e(text)}</li>`).join("")}</ul></dd></dl>
     <div class="shot-video-action">
-      <div class="shot-action-row"><button class="outline-button shot-video-button" type="button" data-generate-shot-video="${e(shot.shotId)}">用 ${e(videoLabel)} 生成此镜头视频</button><span class="note">点击后单独生成本镜提示词，查看并确认后开始生成视频。</span></div>
+      <div class="shot-action-row">${openInCanvas ? `<button class="outline-button" type="button" data-canvas-shot="${e(shot.shotId)}">在画布中制作此镜 →</button>` : `<button class="outline-button shot-video-button" type="button" data-generate-shot-video="${e(shot.shotId)}">用 ${e(videoLabel)} 生成此镜头视频</button><span class="note">点击后单独生成本镜提示词，查看并确认后开始生成视频。</span>`}</div>
       <div class="shot-video-result" data-shot-video-result="${e(shot.shotId)}">${renderVideo(shot.shotId)}</div>
     </div>
   </div>`;
@@ -126,7 +126,7 @@ function editorial(data, e) {
   return sections.join("") || "<p>本轮没有额外修订说明。</p>";
 }
 
-export function renderStoryboard(data, { escape: e, block, resultHeader, renderCharacters, renderLocationReference = null, renderVideo, videoLabel, metadata = null }) {
+export function renderStoryboard(data, { escape: e, block, resultHeader, renderCharacters, renderLocationReference = null, renderVideo, videoLabel, metadata = null, openInCanvas = false }) {
   return `${resultHeader("ANIMATION PLAN", data.title, "自主分镜")}
     ${retryNote(metadata, e)}
     ${boundaryRestoreNote(metadata, e)}
@@ -134,7 +134,7 @@ export function renderStoryboard(data, { escape: e, block, resultHeader, renderC
     ${statRow(data, e)}
     ${block("角色设定与参考图", renderCharacters(data.characterReferencePrompts))}
     ${block("场景与道具", scenesAndProps(data, e, renderLocationReference))}
-    ${block("完整分镜", `<div class="shot-list">${data.shotPlan.map(shot => shotCard(shot, { e, renderVideo, videoLabel })).join("")}</div>`)}
+    ${block("完整分镜", `<div class="shot-list">${data.shotPlan.map(shot => shotCard(shot, { e, renderVideo, videoLabel, openInCanvas })).join("")}</div>`)}
     ${data.adaptations.length ? block("改编说明", adaptations(data.adaptations, e)) : ""}
     ${block("修订与引导说明", editorial(data, e))}`;
 }

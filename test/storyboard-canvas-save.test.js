@@ -1,0 +1,102 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+import { BrowserWorkspaceStore } from "../src/browser-workspace-store.js";
+import { ProductionStateStore } from "../src/production-state-store.js";
+import { createCanvasStore } from "../src/storyboard-canvas-store.js";
+import { canvasWriter } from "../public/storyboard-canvas-draft.js";
+import { minimalStoryboardPlan } from "./helpers/minimal-storyboard-plan.js";
+
+test("保存的项目经页面过期、重启和更换原视频仍可打开，旧草稿不能覆盖新版", async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(),"canvas-retention-"));
+  t.after(() => fs.rm(dir,{recursive:true,force:true}));
+  let now = 1;
+  const config = {rootDir:path.join(dir,"sessions"), clock:() => now, cleanupRun:() => assert.fail("已保存的 Run 被清理")};
+  const sessions = new BrowserWorkspaceStore(config);
+  const pageId = randomUUID();
+  const session = await sessions.create({pageId});
+  const source = await sessions.setSource(session.id,{buffer:Buffer.from("original"),name:"原片.mp4",type:"video/mp4",expectedGeneration:0,pageId});
+  const store = new ProductionStateStore({rootDir:path.join(dir,"runs")});
+  const run = await store.createRun({metadata:{browserWorkspaceId:session.id}});
+  const ids = {projectId:run.projectId,runId:run.runId};
+  await sessions.attachRun(session.id,{...ids,pageId,expectedGeneration:source.generation});
+  const plan = minimalStoryboardPlan();
+  const artifact = await store.commitArtifact({...ids,artifactType:"animationPlan",artifactId:"animationPlan:V1",
+    expectedCurrentRevision:null,requestId:"plan",dependencies:[],content:plan});
+  const scope = {...ids,variantId:"V1",revision:artifact.lineage.revision};
+  const api = createCanvasStore(store,sessions);
+  const shotId = plan.shotPlan[0].shotId;
+  const note={id:"note",home:shotId,type:"text",label:"动作",text:"回头",targets:[shotId]};
+  const draft = {schema:1,shotId,x:1,y:-2,scale:8,prompts:[],nodes:[note],offsets:[],groups:[[shotId,note.id]]};
+  const save = { ...scope, draft,version:0,requestId:randomUUID() };
+  await assert.rejects(api.request("save",{...save,draft:{...draft,shotId:"unknown"}}),e => e.httpStatus===400);
+  await assert.rejects(api.request("save",{...save,draft:{...draft,scale:8.01}}),e => e.httpStatus===400);
+  for (const groups of [[["unknown",note.id]],[[shotId,note.id],[note.id,shotId]],[[shotId]]])
+    await assert.rejects(api.request("save",{...save,draft:{...draft,groups}}),e => e.httpStatus===400);
+  assert.equal((await sessions.read(session.id)).canvasSaved,undefined);
+  assert.deepEqual(await api.request("save",save),{version:1});
+  assert.deepEqual(await api.request("save",save),{version:1});
+  await assert.rejects(api.request("save",{...save,requestId:randomUUID()}),e => e.httpStatus===409);
+  await assert.rejects(api.request("save",{...save,revision:"old"}),e => e.httpStatus===409);
+  const successor = {...save, requestId:randomUUID(), afterRequest:save.requestId};
+  assert.deepEqual(await api.request("save",successor),{version:2});
+  await assert.rejects(api.request("save",{...successor,requestId:randomUUID()}),e => e.httpStatus===409);
+  await sessions.markClosing(session.id,{pageId,expectedGeneration:source.generation});
+  now += 360000;
+  const reopened = new BrowserWorkspaceStore(config);
+  assert.deepEqual(await reopened.sweepExpired(),[]);
+  const api2 = createCanvasStore(new ProductionStateStore({rootDir:store.rootDir}),reopened);
+  assert.deepEqual((await api2.request("load",scope)).draft,draft);
+  assert.equal((await api2.request("list",{})).canvases[0].workspaceId,session.id);
+  const fresh = await reopened.resetRun(session.id,{pageId,expectedGeneration:source.generation});
+  assert.notEqual(fresh.id,session.id);
+  assert.equal(fresh.run,null);
+  assert.equal(fresh.source.digest,source.source.digest);
+  const nextSource = await reopened.resetSource(session.id,{pageId,expectedGeneration:source.generation});
+  assert.equal(nextSource.source,null);
+  assert.deepEqual((await reopened.inspect(session.id)).run,ids);
+  assert.equal((await fs.readFile((await reopened.getSource(session.id)).path)).toString(),"original");
+});
+
+test("保存响应丢失会复用请求标识，后续编辑排队，素材只传一次",async () => {
+  const calls = [];
+  let first = true, saved = null;
+  const writer = canvasWriter({}, {version:0}, () => {}, async (action,body) => {
+    calls.push({action,body});
+    if (action === "asset") return {key:"a".repeat(64)};
+    if (first) {first = false; throw new Error("response lost");}
+    saved = body.draft;
+    return {version:body.version+1};
+  });
+  const image = {dataUrl:"data:image/png;base64,YQ=="};
+  writer.stage({text:"一",image}); await writer.flush();
+  writer.stage({text:"二",image}); await writer.flush(); await writer.flush();
+  assert.equal(writer.dirty,false); assert.equal(saved.text,"二");
+  assert.deepEqual(saved.image.dataUrl,{canvasMedia:"a".repeat(64)});
+  assert.equal(calls.filter(c => c.action==="asset").length,1);
+  const saves = calls.filter(c => c.action==="save").map(c => c.body);
+  assert.equal(saves[0].requestId,saves[1].requestId);
+  assert.notEqual(saves[1].requestId,saves[2].requestId);
+  assert.deepEqual(saves.map(s => s.version),[0,0,1]);
+});
+
+test("确认刷新时在途写入后面仍有输入，会把最新草稿作为同一页面的后续写入发送",async () => {
+  let finish;
+  const calls=[];
+  const writer = canvasWriter({}, {version:3}, () => {}, async (action,body,keepalive) => {
+    calls.push({body,keepalive});
+    if (calls.length === 1) await new Promise(resolve => {finish=resolve;});
+    return {version:body.version+1};
+  });
+  writer.stage(() => ({text:"第一版"}));
+  const first = writer.flush();
+  writer.stage(() => ({text:"刷新前的最后一次输入"}));
+  writer.finishOnUnload();
+  assert.equal(calls[1].body.draft.text,"刷新前的最后一次输入");
+  assert.equal(calls[1].body.afterRequest,calls[0].body.requestId);
+  assert.equal(calls[1].keepalive,true);
+  finish(); await first; await writer.flush();
+});

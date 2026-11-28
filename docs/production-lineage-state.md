@@ -253,6 +253,12 @@ Node 启动 reconciliation 会检查 active Task：current Artifact 已由同一
 - 失败/中断时已经落盘但未提交的角色图仍是孤儿文件，等待 T04 quarantine；
 - 已完成的 Story、Plan 和已登记媒体可以恢复并继续下游操作。
 
+### 分镜画布草稿
+
+独立画布首次保存后，项目保留所属 Run、原视频和生成素材。首页的「已保存的分镜画布」及画布地址均可在新会话中打开。此后从该工作区更换视频或开始新 Run 时，服务端为新项目分配工作区；仅重置 Run 时带上原视频副本。
+
+草稿存放在生产 Run 的 `canvas/<variantId>.json`，包括节点、连线、位置、视口和单镜提示词。上传素材按摘要复用在同一 Run 的 `canvas/media/`。保存先核对当前分镜修订和草稿版本，再原子替换草稿；不同页面的过期写入返回 409。原始分镜与正式生成产物继续沿用现有签发流程。
+
 ### 浏览器工作区生命周期（2026-09-09）
 
 `BrowserWorkspaceStore` 与 Run/Task 分离，默认位于 `runtime/production-runs-browser-workspaces/<workspace UUID>/`（配置状态根目录时在其名称后追加 `-browser-workspaces`）。`session.json` 只保存时间、页面归属、generation、原视频元数据和 Run 引用，源文件以私有二进制文件原子保存，不进入 Task JSON。源上传上限 512 MB；`/api/browser-workspace/:id/source` 支持 GET/HEAD/Range，返回 `Cache-Control: no-store`。创建 Run 时服务端以已保存源文件的 SHA-256 和 URL 签入 Run metadata，拒绝旧代次或不同 digest；业务 Artifact wire shape 不变。

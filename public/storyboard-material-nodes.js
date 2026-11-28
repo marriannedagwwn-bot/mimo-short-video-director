@@ -1,0 +1,505 @@
+import { dockNodeEditor } from "./storyboard-canvas-navigation.js";
+
+// Project canvas inputs. The signed storyboard remains the source for reference slots.
+export function shotNodeInputs(nodes, shotId) {
+  const text = [], images = [], omitted = [];
+  for (const node of nodes?.values() || []) {
+    const nativeSlot = node.home === shotId && node.slot;
+    if (!node.targets.has(shotId)) {
+      if (nativeSlot) omitted.push(node.slot);
+      continue;
+    }
+    if (node.type === "text") {
+      if (!(node.primary && node.home === shotId) && node.text.trim()) text.push(node.text.trim());
+      continue;
+    }
+    // A slot's original image already enters its own shot through the Plan.
+    const asset = node.asset || (!nativeSlot && node.slotImage ? {
+      name: node.label, dataUrl: node.slotImage, source: "upload", mediaType: "image"
+    } : null);
+    if (asset) images.push({ ...asset, id: node.id, ...(nativeSlot ? {slotType: node.slot.type, slotName: node.slot.name} : {}) });
+  }
+  return {text, images, omitted};
+}
+
+export function composedShotPrompt(base, nodes, shotId) {
+  const primary = [...(nodes?.values() || [])].find(n => n.primary && n.home === shotId);
+  return [(!primary || primary.targets.has(shotId)) ? base.trim() : "", ...shotNodeInputs(nodes, shotId).text].filter(Boolean).join("\n\n");
+}
+
+export function materialNodesForShot(nodes, shot, refs) {
+  const home = shot.shotId;
+  const seed = (key, type, label, slot) => {
+    const id = JSON.stringify([home, key, slot?.name]);
+    let node = nodes.get(id);
+    if (!node) {
+      node = {id, home, type, label, slot, text:"", targets:new Set([home])};
+      nodes.set(id,node);
+    }
+    if (slot) {
+      node.slot = slot;
+      node.slotImage = slot.image || "";
+    }
+    return node;
+  };
+  const primary = seed("text","text","镜头提示词",null);
+  primary.primary = true;
+  return [primary, ...refs.map(ref => seed(ref.type,"image",ref.name,ref))];
+}
+
+export function beatText(shot) {
+  return shot.beats.map(b => [
+    b.startSeconds + "–" + b.endSeconds + " 秒", b.framing, b.camera, b.visibleAction,
+    ...(b.dialogue || []).map(line => line.speaker + "：" + line.text), b.soundDesign
+  ].filter(Boolean).join(" · ")).join("\n");
+}
+
+export function materialTitle(node) {
+  return node.slot?.name || node.asset?.name || node.label;
+}
+
+export function nodeSkeleton(label) {
+  return '<span class="sc-node-skeleton"><i aria-hidden="true"></i><i aria-hidden="true"></i><small>' + label + '</small></span>';
+}
+function materialIcon(type) {
+  const path = type === "text" ? "M4 5h16M4 10h16M4 15h16M4 20h9" : "M3 4h18v16H3zM4 18l5-6 4 4 3-5 4 6M15 8h1";
+  return '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="'+path+'"/></svg>';
+}
+
+export function mountMaterialNodes({root, plan, view, position, sourceOrigin, references, escape: e, selectShot, resizeLane, layoutChanged, redrawGraph, selectionChanged, inputsChanged, locked, readImage, basePrompt, imageTools}) {
+  const nodes = view.nodes ||= new Map();
+  const viewport = root.querySelector(".sc-viewport"), layer = root.querySelector(".sc-materials");
+  const panel = root.querySelector(".sc-material-editor"), menu = root.querySelector(".sc-add-menu");
+  const active = () => nodes.get(view.materialId);
+  const shot = () => plan.shotPlan.find(s => s.shotId === view.shotId);
+  let visible = [], connecting, newPosition, menuShot, linkNew, pickingFor, ignorePortClick, disposed = false;
+  let copied = null;
+  const placed = new Map(), groups = new Map();
+  const nodeName = n => n.type === "text" ? "文字节点" : "图片节点";
+  const imageOf = n => n.asset?.dataUrl || n.slotImage;
+  for (const shot of plan.shotPlan) materialNodesForShot(nodes,shot,references(shot));
+  function box(n) {
+    const p = sourceOrigin(n.home);
+    const peers = groups.get(n.home);
+    const order = peers.indexOf(n);
+    const rows = Math.ceil(peers.length/Math.ceil(peers.length/3));
+    const col = Math.floor(order/rows);
+    const count = Math.min(rows,peers.length-col*rows);
+    const width = n.type === "text" ? 118 : 170, height = n.type === "text" ? 118 : 96;
+    const dx = view.layoutPreview ? 0 : n.dx || 0, dy = view.layoutPreview ? 0 : n.dy || 0;
+    return {x:p.x - 260 - col*200 + (170-width)/2 + dx,
+      y:p.y+(p.height-height)/2+(order%rows-(count-1)/2)*142 + dy, width,height};
+  }
+  function path(x,y,x2,y2) {
+    const bend = Math.max(40, Math.min(125, Math.abs(x2-x)/2));
+    return 'M ' + x + ' ' + y + ' C ' + (x+bend) + ' ' + y + ' ' + (x2-bend) + ' ' + y2 + ' ' + x2 + ' ' + y2;
+  }
+  function layout() {
+    let lines = "";
+    for (const n of visible) {
+      const b = box(n), el = placed.get(n.id);
+      el.style.width=b.width+"px"; el.style.height=b.height+"px";
+      el.style.transform = 'translate('+b.x+'px,'+b.y+'px)';
+      for (const id of n.targets) {
+        const p = position(id);
+        lines += '<path class="sc-material-line'+(view.materialId === n.id ? ' sc-wire-active' : '')+'" d="'+path(b.x+b.width+8,b.y+b.height/2,p.x-8,p.y+p.height/2)+'"/>';
+      }
+    }
+    if (connecting?.inlet) {
+      const p=position(connecting.inlet);
+      lines += '<path class="sc-wire-active" d="'+path(connecting.x,connecting.y,p.x-8,p.y+p.height/2)+'"/>';
+    } else if (connecting) {
+      const b = box(connecting.node);
+      lines += '<path class="sc-wire-active" d="'+path(b.x+b.width+8,b.y+b.height/2,connecting.x,connecting.y)+'"/>';
+    }
+    root.querySelector(".sc-input-lines").innerHTML = lines;
+    dock();
+    layoutChanged();
+  }
+  function dock() {
+    const n = active();
+    if (!n || panel.hidden) return;
+    dockNodeEditor(panel,box(n),viewport,view);
+  }
+  function activity(n) {
+    if (n.busy) return n.type === "text" ? "正在起草" : n.busy;
+    if (n.imageTaskId && imageTools.task(n)?.active) return "正在生成图片";
+    if (n.primary && basePrompt.running(n.home)) return "正在起草";
+    return "";
+  }
+  function paintCard(n,el) {
+    const url = imageOf(n), loading = activity(n);
+    const markup = '<button type="button" class="sc-material-card" data-material="'+e(n.id)+'" aria-busy="'+Boolean(loading)+'" aria-pressed="'+(view.materialId === n.id)+'"><span class="sc-material-label"><i aria-hidden="true">'+(n.type === 'text'?'≡':'▧')+'</i>'+nodeName(n)+'<small>'+e(n.slot?.type || n.home)+'</small></span>'+
+      (n.type === 'image' && url ? '<img draggable="false" alt="'+e(n.label)+'" src="'+e(url)+'">' :
+        n.type === 'text' && n.text ? '<span class="sc-text-excerpt">'+e(n.text)+'</span>' :
+        '<span class="sc-material-placeholder" aria-hidden="true">'+materialIcon(n.type)+'</span>')+
+      '<strong>'+e(materialTitle(n))+'</strong>'+(loading ? nodeSkeleton(loading) : '')+'</button><button type="button" class="sc-port sc-out" data-output="'+e(n.id)+'" aria-label="连接'+e(n.label)+'到镜头" title="拖到镜头，或点选连接">＋</button>';
+    if (el._markup !== markup) { el.innerHTML = markup; el._markup = markup; }
+    el.classList.toggle("sc-selected",view.materialId === n.id);
+  }
+  function render() {
+    const defaults = materialNodesForShot(nodes,shot(),references(shot()));
+    const base = basePrompt.read(view.shotId);
+    if (base !== undefined) defaults[0].text = base;
+    groups.clear();
+    for (const node of nodes.values()) {
+      if (!groups.has(node.home)) groups.set(node.home,[]);
+      groups.get(node.home).push(node);
+    }
+    visible = [...nodes.values()];
+    const keep = new Set(visible.map(n=>n.id));
+    for (const [id,el] of placed) if (!keep.has(id)) {el.remove(); placed.delete(id);}
+    for (const n of visible) {
+      if (!placed.has(n.id)) {
+        const el = document.createElement("div");
+        el.className = "sc-material"; layer.append(el); placed.set(n.id,el);
+      }
+      paintCard(n,placed.get(n.id));
+    }
+    for (const [id,peers] of groups) resizeLane(id,peers.length);
+    layout();
+    const n = active(), text = panel.querySelector("[data-material-text]");
+    if (n && !panel.hidden && panel.dataset.activity !== activity(n)) editor();
+    else if(n && text && text.value !== n.text) text.value=n.text;
+  }
+  function close(selectVideo = false) {
+    const changed = Boolean(view.materialId) || Boolean(view.deselected) !== !selectVideo;
+    view.materialId = null;
+    view.deselected = !selectVideo;
+    panel.hidden = true;
+    hideMenu();
+    selectionChanged(changed);
+    render();
+  }
+  function selectNode(n,focus = false) {
+    if (!n) return;
+    if (n.home !== view.shotId) {
+      selectShot(n.home,false);
+      if(n.home !== view.shotId) return;
+    }
+    const changed = view.materialId !== n.id || view.deselected;
+    view.materialId = n.id; view.deselected = false; hideMenu(); selectionChanged(changed);
+    render(); editor();
+    if (focus) panel.querySelector("textarea")?.focus({preventScroll:true});
+  }
+  function imageEditor(n, disabled) {
+    const choices = imageTools.choices;
+    const choice = n.choice || 0;
+    const subject = n.slot || choices[choice];
+    const gallery = choices.map((ref,i) => ref.image
+      ? `<option value="${i}">${e(ref.name)}</option>` : "").join("");
+    const fileName = n.asset?.name || n.slot?.fileName;
+    const tools = `${fileName ? `<div class="sc-node-file"><span>当前图片</span><b>${e(fileName)}</b></div>` : ""}<div class="sc-node-actions">
+      <button type="button" data-material-upload${disabled}>＋ 上传图片</button>
+      <button type="button" data-sc-presets="prompt"${disabled}>预设提示词</button>
+      <input hidden type="file" accept="image/png,image/jpeg,image/webp" data-material-file>
+      ${!n.slot && gallery ? `<select aria-label="从分镜选图" data-material-gallery${disabled}><option value="">从分镜选图</option>${gallery}</select>` : ""}
+      ${n.slot && n.asset ? `<button type="button" data-material-reset${disabled}>恢复原图</button>` : ""}
+    </div>`;
+    if (!subject) return tools;
+    const subjects = choices.map((ref,i) =>
+      `<option value="${i}"${i === choice ? " selected" : ""}>${e(ref.type)} · ${e(ref.name)}</option>`).join("");
+    return `${tools}
+      <textarea aria-label="图片提示词" data-material-image-prompt placeholder="描述要生成的图片"${disabled}>${e(n.imagePrompt ?? imageTools.prompt(subject, imageOf(n)))}</textarea>
+      <div class="sc-node-generate"><span>${e(imageTools.model())}</span>
+        ${n.slot ? "" : `<select aria-label="生图对象" data-material-subject${disabled}>${subjects}</select>`}
+        <button type="button" class="sc-node-primary" data-material-generate${disabled}>${activity(n) || "生成图片"}</button>
+      </div>`;
+  }
+  function editor() {
+    const n = active();
+    panel.hidden = !n;
+    if (!n) return;
+    panel.dataset.activity = activity(n);
+    const disabled = locked() || panel.dataset.activity ? " disabled" : "";
+    const picked = n.linkChoice || view.shotId;
+    const targets = [...n.targets].join("、");
+    const flags = plan.shotPlan.map(s => `<option value="${e(s.shotId)}">${e(s.shotId)}${n.targets.has(s.shotId) ? " · 已连接" : ""}</option>`).join("");
+    const textEditor = `<div class="sc-node-actions">
+      <button type="button" data-material-script${disabled}>取用分镜文字</button>
+      <button type="button" data-sc-presets="prompt"${disabled}>预设提示词</button>
+      ${n.primary ? `<button type="button" data-material-draft${disabled}>${panel.dataset.activity || "按分镜起草"}</button>` : ""}
+      </div><textarea data-material-text aria-label="节点文字" placeholder="写下动作、对白或画面要求…"${disabled}>${e(n.text)}</textarea>`;
+    panel.innerHTML = `<header><div><small>${nodeName(n)}</small><strong>${e(materialTitle(n))}</strong></div>
+        <button type="button" data-material-close aria-label="取消选中节点">×</button></header>
+      ${n.type === "image" ? imageEditor(n,disabled) : textEditor}
+      <footer><span class="sc-linked" title="${e(targets)}">${targets ? "已连 "+e(targets) : "尚未连接"}</span>
+        <select data-material-target aria-label="目标镜头"${disabled}>${flags}</select>
+        <button type="button" data-material-link${disabled}>${n.targets.has(picked) ? "断开" : "连接"}</button>
+        ${n.custom ? `<button type="button" data-material-delete aria-label="删除节点"${disabled}>删除</button>` : ""}
+      </footer><p role="status" data-material-status>${e(n.error || "")}</p>`;
+    panel.querySelector("[data-material-target]").value = picked;
+    dock();
+  }
+  function openMenu(id, clientX, clientY, drop, linked = false) {
+    if (locked()) return;
+    if (id !== view.shotId) selectShot(id,false);
+    if (id !== view.shotId) return;
+    const r = viewport.getBoundingClientRect();
+    const x=clientX-r.left, y=clientY-r.top;
+    newPosition = drop ? {x:(x-view.x)/view.scale, y:(y-view.y)/view.scale} : null;
+    linkNew=linked; menuShot=id; menu.hidden=false;
+    menu.style.left=Math.max(6,Math.min(x,viewport.clientWidth-menu.offsetWidth-6))+"px";
+    menu.style.top=Math.max(6,Math.min(y+5,viewport.clientHeight-menu.offsetHeight-6))+"px";
+    root.querySelector("[data-sc-add]").setAttribute("aria-expanded","true");
+    menu.querySelector("button").focus({preventScroll:true});
+  }
+  function stopPicking() {
+    pickingFor=null;
+    viewport.classList.remove("sc-picking");
+    root.querySelector(".sc-pick-notice").hidden=true;
+  }
+  function hideMenu() {
+    menu.hidden=true;
+    root.querySelector("[data-sc-add]").setAttribute("aria-expanded","false");
+  }
+  // Adding a node can change the automatic spacing of a column. Keep existing nodes under the same world coordinates.
+  function editNodeSet(mutate) {
+    const previous = visible.map(n=>[n,box(n)]);
+    const columns = plan.shotPlan.map(s=>[s.shotId,position(s.shotId)]);
+    mutate(); render();
+    for (const [n,before] of previous) {
+      if (!nodes.has(n.id)) continue;
+      const after = box(n);
+      n.dx=(n.dx || 0)+before.x-after.x; n.dy=(n.dy || 0)+before.y-after.y;
+    }
+    for (const [id,before] of columns) {
+      const after=position(id);
+      if (before.x===after.x && before.y===after.y) continue;
+      const offset=view.offsets.get(id);
+      view.offsets.set(id,{x:(offset?.x || 0)+before.x-after.x,y:(offset?.y || 0)+before.y-after.y});
+    }
+    redrawGraph();
+  }
+  function insert(n,center) {
+    editNodeSet(()=>nodes.set(n.id,n));
+    if(center){
+      const b=box(n); n.dx=center.x-b.x-b.width/2; n.dy=center.y-b.y-b.height/2;
+    }
+    selectNode(n); inputsChanged("image");
+    return n;
+  }
+  function add(type) {
+    if (locked() || menuShot !== view.shotId) return;
+    const home = view.shotId;
+    const n = {id:crypto.randomUUID(),type,home,custom:true,text:"",label:type==="image"?"参考图片":"补充文字",targets:new Set(linkNew ? [home] : [])};
+    insert(n,newPosition);
+    if(type==="text")panel.querySelector("textarea")?.focus({preventScroll:true});
+    newPosition=null;
+  }
+  function copyOf(n) {
+    const b=box(n), ref=n.slot;
+    const choice=ref ? imageTools.choices.findIndex(r=>r.type===ref.type && r.name===ref.name) : n.choice;
+    const dataUrl=imageOf(n);
+    return {type:n.type,text:n.text,label:materialTitle(n),choice:choice>=0?choice:undefined,
+      asset:n.asset || (dataUrl ? {dataUrl,name:ref?.fileName || n.label,source:"upload",mediaType:"image"} : undefined),
+      imagePrompt:n.imagePrompt,center:{x:b.x+b.width/2,y:b.y+b.height/2}};
+  }
+  function paste(copy) {
+    const {center,...content}=copy;
+    center.x+=28/view.scale; center.y+=28/view.scale;
+    insert({...content,id:crypto.randomUUID(),home:view.shotId,custom:true,targets:new Set()},center);
+    viewport.focus({preventScroll:true});
+  }
+  function duplicateAt(n) {
+    if(locked() || activity(n))return null;
+    const {center,...content}=copyOf(n);
+    return insert({...content,id:crypto.randomUUID(),home:n.home,custom:true,targets:new Set()},center);
+  }
+  function remove(n) {
+    if(!n?.custom || locked() || activity(n))return;
+    close(); editNodeSet(()=>nodes.delete(n.id)); inputsChanged("image");
+  }
+  function changeLink(n,id,connected) {
+    if (locked() || activity(n)) return;
+    if (connected) n.targets.add(id); else n.targets.delete(id);
+    render(); editor(); inputsChanged("image");
+  }
+  async function replaceImage(n, makeAsset, label = "正在生成图片") {
+    if (n.busy) return;
+    n.busy = label; n.error = ""; render(); if (active() === n) editor(); inputsChanged("image");
+    try {
+      const asset = await makeAsset();
+      if (nodes.has(n.id)) n.asset = asset;
+    } catch(err) { n.error = err.message || "图片读取失败"; }
+    finally {
+      n.busy = false;
+      delete n.imageTaskId;
+      if (!disposed) { render(); if(active() === n) editor(); }
+      inputsChanged("image");
+    }
+  }
+  function refreshJobs() {
+    render();
+    for (const n of nodes.values()) {
+      if (!n.imageTaskId || n.busy) continue;
+      const job = imageTools.task(n);
+      if (job && !job.active) void replaceImage(n, () => imageTools.result(job.task), "正在读取结果");
+    }
+  }
+  root.addEventListener("click", ev => {
+    const b = ev.target.closest("button"); if (!b) return;
+    const d = b.dataset, n = active();
+    if ((d.input || d.output) && ignorePortClick) return;
+    if (d.scAdd !== undefined || d.input !== undefined) {
+      if (!menu.hidden) hideMenu();
+      else {
+        const r=b.getBoundingClientRect();
+        if(d.input) openMenu(d.input,r.right,r.bottom,false,true);
+        else {
+          const bounds=viewport.getBoundingClientRect();
+          openMenu(view.shotId,bounds.left+10,r.top,true);
+          newPosition={x:(viewport.clientWidth/2-view.x)/view.scale,y:(viewport.clientHeight/2-view.y)/view.scale};
+        }
+      }
+    } else if (d.newMaterial) add(d.newMaterial);
+    else if (d.material !== undefined || d.output !== undefined) {
+      const target=nodes.get(d.material || d.output);
+      if (pickingFor && target) {
+        const id=pickingFor;
+        stopPicking();
+        changeLink(target,id,true);
+        selectShot(id,false);
+      } else selectNode(target);
+    }
+    else if (d.materialClose !== undefined) close();
+    else if (n && d.materialUpload !== undefined) panel.querySelector("input[type=file]").click();
+    else if (n && d.materialLink !== undefined) {
+      const id = panel.querySelector("[data-material-target]").value;
+      changeLink(n,id,!n.targets.has(id));
+    } else if (n && !locked() && !activity(n)) {
+      if (d.materialDraft !== undefined) {
+        n.busy=true; n.error=""; render(); editor();
+        void basePrompt.draft().catch(err=>{n.error=err.message;}).finally(()=>{
+          n.busy=false;
+          if(!disposed) { render(); if(active()===n) editor(); }
+        });
+      }
+      if (d.materialScript !== undefined) {
+        const ta=panel.querySelector("[data-material-text]");
+        ta.setRangeText(beatText(plan.shotPlan.find(s=>s.shotId===n.home)),ta.selectionStart,ta.selectionEnd,"end");
+        ta.dispatchEvent(new Event("input",{bubbles:true})); ta.focus();
+      }
+      if (d.materialDelete !== undefined) remove(n);
+      if (d.materialReset !== undefined) { n.asset=null; render(); editor(); inputsChanged("image"); }
+      if (d.materialGenerate !== undefined) {
+        const p = panel.querySelector("[data-material-image-prompt]").value.trim();
+        if (!p) {panel.querySelector("[data-material-status]").textContent="请先填写图片提示词。";return;}
+        const ref = n.slot || imageTools.choices[n.choice || 0];
+        void replaceImage(n, () => imageTools.generate(ref, p, imageOf(n), n.asset?.name || n.label, taskId => {
+          n.imageTaskId = taskId;
+          inputsChanged("task");
+        }));
+      }
+    }
+    if (!b.closest(".sc-add-menu") && d.scAdd === undefined && d.input === undefined) hideMenu();
+  });
+  // The embedded production form owns bubbling clicks, so handle its canvas action on capture.
+  viewport.addEventListener("click",ev=>{
+    if(!ev.target.closest("[data-sc-pick]") || locked())return;
+    pickingFor=view.shotId;
+    close(); viewport.classList.add("sc-picking");
+    root.querySelector(".sc-pick-notice").hidden=false;
+    viewport.focus({preventScroll:true});
+  },true);
+  panel.addEventListener("input",ev=>{
+    const n=active(); if(!n || locked() || activity(n)) return;
+    if(ev.target.matches("[data-material-text]")) {
+      n.text=ev.target.value;
+      if (n.primary && n.home === view.shotId) basePrompt.write(n.text);
+      paintCard(n,placed.get(n.id)); inputsChanged("text");
+    }
+    if(ev.target.matches("[data-material-image-prompt]")) n.imagePrompt=ev.target.value;
+  });
+  panel.addEventListener("change",ev=>{
+    const n=active(), t=ev.target; if(!n || locked() || activity(n)) return;
+    if(t.matches("[data-material-target]")) {n.linkChoice=t.value; editor();}
+    if(t.matches("[data-material-subject]")) {n.choice=Number(t.value); n.imagePrompt=undefined; editor();}
+    if(t.matches("[data-material-file]") && t.files[0]) {const file=t.files[0]; void replaceImage(n,()=>readImage(file),"正在读取图片");}
+    if(t.matches("[data-material-gallery]") && t.value!=="") {
+      const nextChoice = Number(t.value);
+      if (nextChoice !== (n.choice || 0)) n.imagePrompt = undefined;
+      n.choice = nextChoice;
+      const ref = imageTools.choices[nextChoice];
+      n.asset={mediaType:"image",name:ref.name,dataUrl:ref.image,source:"upload"};
+      render();editor();inputsChanged("image");
+    }
+  });
+  viewport.addEventListener("pointerdown",ev=>{if(!menu.hidden && !ev.target.closest(".sc-add-menu,.sc-node-palette,[data-input]")) hideMenu();});
+  root.addEventListener("keydown",ev=>{
+    if(root.querySelector("dialog[open]"))return;
+    const n=active();
+    if(!ev.target.closest("input,select,textarea,[contenteditable=true]") && !locked() && !ev.repeat){
+      const key=ev.key.toLowerCase();
+      if(n?.custom && (key==="backspace" || key==="delete")){ev.preventDefault();remove(n);return;}
+      if((ev.metaKey || ev.ctrlKey) && !ev.shiftKey && !ev.altKey){
+        if(key==="c" && n){ev.preventDefault();copied=copyOf(n);return;}
+        if(key==="d" && n){ev.preventDefault();paste(copyOf(n));return;}
+        if(key==="v" && copied){ev.preventDefault();paste(copied);return;}
+      }
+    }
+    if(ev.key !== "Escape") return;
+    if(pickingFor) stopPicking();
+    else if(!menu.hidden) hideMenu();
+    else if (!view.deselected) { close(); viewport.focus({preventScroll:true}); }
+  });
+  // Consume port gestures before the canvas pan/drag handlers. Click remains a keyboard alternative.
+  viewport.addEventListener("pointerdown",ev=>{
+    const port=ev.target.closest("[data-output],[data-input]");
+    if(!port || ev.button!==0 || !ev.isPrimary || locked() || viewport.matches(".sc-hand,.sc-space")) return;
+    const inlet=port.dataset.input, node=nodes.get(port.dataset.output);
+    const b=inlet ? position(inlet) : box(node);
+    connecting={inlet,node,pointer:ev.pointerId,startX:ev.clientX,startY:ev.clientY,x:inlet ? b.x-8 : b.x+b.width+8,y:b.y+b.height/2};
+    port.setPointerCapture(ev.pointerId);
+  });
+  viewport.addEventListener("pointermove",ev=>{
+    if(connecting?.pointer!==ev.pointerId) return;
+    if(Math.hypot(ev.clientX-connecting.startX,ev.clientY-connecting.startY)>5) viewport.classList.add("sc-connecting");
+    const r=viewport.getBoundingClientRect();
+    connecting.x=(ev.clientX-r.left-view.x)/view.scale;
+    connecting.y=(ev.clientY-r.top-view.y)/view.scale;
+    layout();
+  });
+  viewport.addEventListener("pointerup",ev=>{
+    if(connecting?.pointer!==ev.pointerId) return;
+    const {node,inlet,startX,startY}=connecting;
+    connecting=null;
+    if(Math.hypot(ev.clientX-startX,ev.clientY-startY)>5) {
+      ignorePortClick=true;
+      setTimeout(()=>{ignorePortClick=false;},0);
+      const target=document.elementFromPoint(ev.clientX,ev.clientY);
+      const dest=target?.closest("[data-input],[data-sc-shot]");
+      const src=target?.closest("[data-output],[data-material]");
+      if(node && dest) changeLink(node,dest.dataset.input || dest.dataset.scShot,true);
+      else if(inlet && src) changeLink(nodes.get(src.dataset.output || src.dataset.material),inlet,true);
+      else if(inlet && target?.closest(".sc-viewport") && !target.closest("button,.sc-material-editor"))
+        openMenu(inlet,ev.clientX,ev.clientY,true,true);
+    }
+    viewport.classList.remove("sc-connecting");
+    layout();
+  });
+  viewport.addEventListener("lostpointercapture",ev=>{
+    if(connecting?.pointer!==ev.pointerId)return;
+    connecting=null; viewport.classList.remove("sc-connecting"); layout();
+  });
+  function menuAt(ev) {
+    if(!ev.target.matches(".sc-viewport,.sc-world,.sc-materials,.sc-column,.sc-link") || viewport.matches(".sc-hand,.sc-space"))return;
+    ev.preventDefault();
+    openMenu(view.shotId,ev.clientX,ev.clientY,true);
+  }
+  viewport.addEventListener("dblclick",menuAt);
+  viewport.addEventListener("contextmenu",menuAt);
+  return {render,layout,dock,close,editor,selectNode,duplicateAt,refreshJobs, box, stopPicking, active, nodes, panel,
+    useAsset(id){
+      const source=nodes.get(id);
+      if(!source || locked())return;
+      const sameSlot=visible.find(n=>n.home===view.shotId && n.type==="image" && imageOf(n)===imageOf(source));
+      const node=sameSlot || source;
+      if(!node.targets.has(view.shotId))changeLink(node,view.shotId,true);
+      selectShot(view.shotId,false);
+    },
+    boxes:id=>visible.filter(n=>!id || n.home===id || n.targets.has(id)).map(box),
+    imagePending:id=>[...nodes.values()].some(n=>n.type === "image" && n.targets.has(id) && activity(n)),
+    restore(){ if(active()) selectNode(active()); }, dispose(){disposed=true;},
+    clearOffsets(){for(const n of nodes.values()){delete n.dx;delete n.dy;}}};
+}

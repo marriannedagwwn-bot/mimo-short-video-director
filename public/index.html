@@ -6,6 +6,7 @@
   <meta name="description" content="让 MiMo 理解参考短视频的叙事价值，再为固定角色和垂直赛道生成受控改编方案。">
   <title>母题导演台 · AI 短视频工作流</title>
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/storyboard-canvas.css">
 </head>
 <body>
   <div class="ambient ambient-a"></div>
@@ -65,6 +66,7 @@
       </div>
     </section>
 
+    <details id="savedCanvases"><summary>已保存的分镜画布</summary><div></div></details>
     <section class="workspace-grid">
       <div class="card upload-card">
         <div class="entry-switch" role="radiogroup" aria-label="从哪里开始">
@@ -252,6 +254,7 @@
           <p class="story-status" id="animationStatus"></p>
           <div class="story-music-control" id="storyMusicControl"></div>
           <button class="outline-button animation-button" id="generateAnimationPlan" type="button" disabled>生成动画镜头生产包</button>
+          <button class="primary-button hidden" id="openStoryboardCanvas" type="button">进入分镜画布 →</button>
           <div class="story-export-actions">
             <button class="outline-button" id="exportStoryPackage" type="button" disabled>导出当前生产包 JSON</button>
           </div>
@@ -265,6 +268,11 @@
       <article class="result-card story-result hidden" id="storyboardEditPreview" aria-live="polite"></article>
       <article class="result-card story-result hidden" id="animationPlanResult"></article>
     </section>
+  </main>
+
+  <main id="storyboardCanvasPage" class="hidden" aria-label="分镜制作">
+    <div id="storyboardCanvasHost"></div>
+    <div id="canvasNotice" role="status" hidden></div>
   </main>
 
   <div class="modal-backdrop hidden" id="characterImageModal" aria-hidden="true">
@@ -365,7 +373,7 @@
   </div>
 
   <div class="modal-backdrop hidden" id="shotVideoModal" aria-hidden="true">
-    <div class="modal-card shot-video-modal" role="dialog" aria-modal="true" aria-labelledby="shotVideoModalTitle">
+    <div class="modal-card shot-video-modal" role="region" aria-labelledby="shotVideoModalTitle">
       <div class="modal-head">
         <div>
           <p class="eyebrow">VIDEO</p>
@@ -373,26 +381,46 @@
         </div>
         <button class="icon-button" id="closeShotVideoModal" type="button" aria-label="关闭">×</button>
       </div>
-      <div class="modal-grid">
-        <div class="modal-panel">
-          <p class="modal-meta" id="shotVideoMeta"></p>
-          <div class="field">
-            <span>生成模式</span>
-            <small class="field-hint">全能参考：图片、视频、音频只作参考，不锁定精确首尾帧。</small>
-          </div>
-          <label class="field">
+      <div class="modal-panel shot-video-output-panel">
+        <div class="sc-prompt-actions">
+          <button type="button" id="shotVideoUploadShortcut"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>上传素材</button>
+          <button type="button" data-sc-pick>画布参考</button>
+          <button type="button" data-sc-presets="camera">运镜</button>
+          <button type="button" data-sc-presets="prompt">预设提示词</button>
+          <button class="outline-button" id="regenerateShotVideoPrompt" type="button"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="m12 4 2.2 5.8L20 12l-5.8 2.2L12 20l-2.2-5.8L4 12l5.8-2.2L12 4Z"/></svg><span>按分镜起草</span></button>
+        </div>
+        <div class="sc-attachment-strip">
+          <button class="sc-shot-context" type="button" id="shotVideoCanvasContext" title="镜头详情 · 节拍、验收与样片"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M3 6h18v13H3z M3 10h18 M6 6l3 4m3-4 3 4m3-4 3 4"/></svg><span data-sc-shot-context></span></button>
+          <button type="button" id="shotVideoCanvasAssets" aria-label="查看本次生成使用的素材" hidden></button>
+        </div>
+        <textarea class="prompt-preview prompt-preview-editor shot-video-prompt-editor" id="shotVideoPromptPreview" aria-label="本镜视频提示词" placeholder="描述这一镜的画面、动作和声音…" rows="4"></textarea>
+        <div class="shot-prompt-edit-preview hidden" id="shotPromptEditPreview" aria-live="polite"></div>
+        <p class="story-status" id="shotVideoStatus" aria-live="polite"></p>
+        <div class="sc-compose-foot">
+          <div class="sc-parameters">
+            <button id="shotVideoCanvasModel" class="sc-model-choice" type="button" aria-label="选择视频模型"><i class="sc-model-mark" aria-hidden="true"></i><span>视频模型</span>⌄</button>
+            <span class="sc-ratio" id="shotVideoCanvasRatio" title="分镜画幅"></span>
+          <label class="sc-param" id="shotVideoResolutionField">
+            <span>生成分辨率</span>
+            <select id="shotVideoResolution" aria-label="生成分辨率"></select>
+          </label>
+          <label class="sc-param">
             <span>生成数量</span>
-            <select id="shotVideoCount">
+            <select id="shotVideoCount" aria-label="生成数量">
               <option value="1">1 条</option>
               <option value="2">2 条</option>
               <option value="3">3 条</option>
               <option value="4">4 条</option>
             </select>
           </label>
-          <label class="field" id="shotVideoResolutionField">
-            <span>生成分辨率</span>
-            <select id="shotVideoResolution"></select>
-          </label>
+          </div>
+          <details class="sc-advanced"><summary title="参考素材与生成设置" aria-label="参考素材与生成设置"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M3 7h6m4 0h8M3 17h10m4 0h4M13 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm4 10a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z"/></svg></summary>
+            <div class="sc-settings">
+          <p class="modal-meta" id="shotVideoMeta"></p>
+          <div class="field">
+            <span>生成模式</span>
+            <small class="field-hint">全能参考：图片、视频、音频只作参考，不锁定精确首尾帧。</small>
+          </div>
           <p class="shot-video-resolution-hint" id="shotVideoResolutionHint"></p>
           <div class="shot-video-all-reference-controls" id="shotVideoAllReferenceControls">
             <label class="shot-video-reference-toggle">
@@ -416,18 +444,12 @@
           </div>
           <div class="shot-video-reference-list" id="shotVideoReferenceList"></div>
         </div>
-        <div class="modal-panel shot-video-output-panel">
-          <span class="block-label">视频提示词预览 · 可编辑</span>
-          <textarea class="prompt-preview prompt-preview-editor shot-video-prompt-editor" id="shotVideoPromptPreview" rows="14"></textarea>
-          <div class="shot-prompt-edit-preview hidden" id="shotPromptEditPreview" aria-live="polite"></div>
-          <button class="outline-button" id="regenerateShotVideoPrompt" type="button">重新生成本镜提示词</button>
-          <p class="story-status" id="shotVideoStatus"></p>
-          <button class="primary-button" id="confirmGenerateShotVideo" type="button">
-            <span>生成镜头视频</span>
+          </details>
+          <button class="primary-button" id="confirmGenerateShotVideo" type="button" aria-label="生成当前镜头的视频"><span>生成视频</span>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-5-5 5 5-5 5"/></svg>
           </button>
-          <div class="generated-reference-results shot-video-results" id="shotVideoResults"></div>
         </div>
+        <div class="generated-reference-results shot-video-results" id="shotVideoResults"></div>
       </div>
     </div>
   </div>

@@ -1,0 +1,118 @@
+// Only authored data is serialized. Plan reference images are resolved again on mount.
+export function captureCanvas(view, prompts) {
+  const camera = view.layoutPreview || view;
+  return {schema:1, shotId:view.shotId, deselected:view.deselected === true, materialId:view.materialId || null, tab:view.tab,
+    x:camera.x, y:camera.y, scale:camera.scale, viewportWidth:view.viewportWidth, viewportHeight:view.viewportHeight,
+    offsets:[...(view.offsets || [])], groups:(view.groups || []).map(ids=>[...ids]), prompts:[...prompts],
+    nodes:[...(view.nodes?.values() || [])].map(n => ({
+      id:n.id, home:n.home, type:n.type, label:n.label, text:n.text, custom:n.custom,
+      choice:n.choice, asset:n.asset, imageTaskId:n.imageTaskId, imagePrompt:n.imagePrompt,
+      dx:n.dx, dy:n.dy, targets:[...n.targets]
+    }))};
+}
+
+export function restoreCanvas(view, draft, plan, prompts, seed) {
+  const shots = new Map(plan.shotPlan.map(s => [s.shotId,s]));
+  const nodes = new Map();
+  const defaults = new Map();
+  const refs = new Map(draft.prompts.map(([,d]) => [d.shotId,d.referenceAssets || []]));
+  for (const n of draft.nodes) {
+    if (!shots.has(n.home)) continue;
+    if (!defaults.has(n.home)) defaults.set(n.home,seed(shots.get(n.home),refs.get(n.home)));
+    const original = defaults.get(n.home).find(item => item.id === n.id);
+    if (!original && !n.custom) continue;
+    const node = original || {id:n.id,home:n.home,type:n.type,label:n.label,custom:true};
+    nodes.set(n.id,{...node,text:n.text,choice:n.choice,asset:n.asset,imageTaskId:n.imageTaskId,imagePrompt:n.imagePrompt,
+      dx:n.dx,dy:n.dy,targets:new Set(n.targets.filter(id => shots.has(id)))});
+
+  }
+  view.nodes = nodes;
+  const known = id=>nodes.has(id) || shots.has(id);
+  view.groups=(draft.groups || []).map(group=>group.filter(known)).filter(group=>group.length>1);
+  view.offsets = new Map(draft.offsets.filter(([id]) => shots.has(id)));
+  if (shots.has(draft.shotId)) {
+    view.shotId = draft.shotId;
+    Object.assign(view,{x:draft.x,y:draft.y,scale:draft.scale,tab:draft.tab,
+      viewportWidth:draft.viewportWidth,viewportHeight:draft.viewportHeight});
+    view.deselected = draft.deselected === true;
+    view.materialId = !view.deselected && nodes.has(draft.materialId) ? draft.materialId : null;
+  }
+  for (const [key,value] of draft.prompts) if (shots.has(value.shotId)) prompts.set(key,value);
+}
+
+export async function canvasRequest(action, input, keepalive = false) {
+  const response = await fetch("/api/production/canvas/" + action,{method:"POST",
+    headers:{"content-type":"application/json"}, body:JSON.stringify(input), keepalive});
+  const payload = await response.json();
+  if (!response.ok || !payload.ok) {
+    const message = typeof payload.error === "string" ? payload.error : payload.error?.message;
+    throw Object.assign(new Error(message || "画布请求失败。"),{status:response.status});
+  }
+  return payload.result;
+}
+
+// A retry reuses the same request id, including after a lost acknowledgement.
+// At most one snapshot is in flight. Edits made during that write become the next snapshot.
+export function canvasWriter(scope, loaded, status, request = canvasRequest) {
+  const known = new Map(Object.entries(loaded.media || {}).map(([id,url]) => [url,id]));
+  const unpacked = loaded.draft && JSON.parse(JSON.stringify(loaded.draft),(_,v) => v?.canvasMedia ? loaded.media[v.canvasMedia] : v);
+  let version = loaded.version, pending, inflight, attempt, timer, conflict = false, rejected = false, errors = 0;
+  function stage(draft) {
+    pending = draft;
+    if (conflict) return;
+    if (rejected) { attempt = null; rejected = false; errors = 0; }
+    if (!errors) status("等待保存");
+    clearTimeout(timer);
+    timer = setTimeout(flush,240);
+  }
+  const snapshotOf = draft => typeof draft === "function" ? draft() : draft;
+  function prepare(snapshot) {
+    const missing = new Set();
+    const json = JSON.stringify(snapshot,(key,value) => {
+      if (key !== "dataUrl" || typeof value !== "string" || !value.startsWith("data:")) return value;
+      if (!known.has(value)) missing.add(value);
+      return {canvasMedia:known.get(value)};
+    });
+    return {json,missing};
+  }
+  function flush() {
+    clearTimeout(timer);
+    if (inflight || conflict || (!pending && !attempt)) return inflight;
+    if (!attempt) {attempt = {snapshot:snapshotOf(pending),id:crypto.randomUUID()}; pending = null;}
+    status("正在保存");
+    inflight = (async () => {
+      let packed = prepare(attempt.snapshot);
+      if (packed.missing.size) {
+        for (const dataUrl of packed.missing) {
+          const {key} = await request("asset",{...scope,dataUrl});
+          known.set(dataUrl,key);
+        }
+        packed = prepare(attempt.snapshot);
+      }
+      const body = {...scope,version,requestId:attempt.id,draft:JSON.parse(packed.json)};
+      const result = await request("save",body,new Blob([JSON.stringify(body)]).size < 60000);
+      version = result.version; attempt = null; errors = 0;
+      if (!pending) status("已保存");
+    })().catch(error => {
+      conflict = error.status === 409;
+      rejected = [400,413,422].includes(error.status);
+      errors++;
+      status(conflict ? "版本冲突" : "保存失败",error.message);
+    }).finally(() => {
+      inflight = null;
+      if (!attempt && pending) void flush();
+      else if (attempt && !conflict && !rejected && errors < 4) timer = setTimeout(flush,1000 * 2 ** errors);
+    });
+    return inflight;
+  }
+  function finishOnUnload() {
+    if (!pending || !attempt || conflict) return flush();
+    // A confirmed reload can kill this document before the first acknowledgement.
+    // Send the newest small snapshot as a successor of our own in-flight write.
+    const packed = prepare(snapshotOf(pending));
+    if (packed.missing.size) return flush();
+    const body = {...scope,version,requestId:crypto.randomUUID(),afterRequest:attempt.id,draft:JSON.parse(packed.json)};
+    if (new Blob([JSON.stringify(body)]).size < 60000) void request("save",body,true).catch(() => {});
+  }
+  return {draft:unpacked,stage,flush,finishOnUnload,get dirty(){return Boolean(pending || attempt);}};
+}

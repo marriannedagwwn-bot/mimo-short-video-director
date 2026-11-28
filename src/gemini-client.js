@@ -14,6 +14,7 @@ const UNAVAILABLE_RETRY_DELAYS_MS = [2000, 4000, 8000];
 const FILTERED = new Set(["SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT"]);
 export const GEMINI_DEFAULT_MODEL = "gemini-3.8-flash";
 export const GEMINI_INLINE_VIDEO_BYTES = 12 * 1024 * 1024;
+export const GEMINI_FILE_API_MAX_BYTES = 2 * 1024 * 1024 * 1024;
 
 function geminiError(message, code, raw = "", status = 0) {
   return new ModelResponseError(message, raw, status, { provider: "Gemini", code });

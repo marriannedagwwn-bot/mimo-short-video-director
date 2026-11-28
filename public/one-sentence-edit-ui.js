@@ -1,6 +1,6 @@
 // 一句话修改（2026-10-11）的页面文字：修改稿预览、采纳前的确认、作废清单。纯函数，不碰 DOM。
 //
-// 修改稿显示在被改的东西所在的位置：剧情与分镜在分场页上，单镜提示词在那一镜的视频弹窗里。
+// 修改稿显示在被改的东西所在的位置：剧情与分镜在分场页上，单镜提示词在那一镜的画布提示词区。
 // 页面只把修改稿留在内存里：不进任何浏览器存储，刷新即丢（已经花的那次调用不退）。
 // 设计见 docs/one-sentence-edit-2026-10-11.md。
 
@@ -19,7 +19,7 @@ export function oneSentenceEditTargetLabel(target, shotId = "", { storySlot = fa
 export function oneSentenceEditWhere(target, shotId = "", { storySlot = false } = {}) {
   if (target === "story") return `分场页上${storySlot ? "可翻拍镜头" : "剧情"}的上方`;
   if (target === "storyboard") return "分场页上分镜的上方";
-  return `镜头 ${shotId} 的视频弹窗里`;
+  return `镜头 ${shotId} 的画布提示词区`;
 }
 
 /**
