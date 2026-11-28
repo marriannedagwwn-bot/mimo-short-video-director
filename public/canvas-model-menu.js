@@ -2,7 +2,10 @@
 let openMenu;
 
 const symbols = {
+  magi: "M6 3h12v3l-9 6 9 6v3H6v-3l3-2m6-8 3-2M6 4v2l12 12",
   seedance: "M4 6v12m5-10v8m5-12v16m5-14v12",
+  wan: "m7 4 10 0 5 8-5 8H7l-5-8z M7 4l5 8 5-8 M2 12h10l-5 8m5-8 5 8",
+  kling: "M9 14a5 5 0 0 1 0-7l2-2a5 5 0 0 1 7 7l-2 2 M15 10a5 5 0 0 1 0 7l-2 2a5 5 0 0 1-7-7l2-2",
   image: "M4 5h16v14H4z M5 17l5-5 3 3 3-4 4 5 M8 9h.1",
   video: "M4 5h16v14H4z M10 9l5 3-5 3z",
   local: "M5 5h14v14H5z M9 9h6v6H9z M8 2v3m8-3v3M8 19v3m8-3v3M2 8h3m-3 8h3m14-8h3m-3 8h3"
@@ -10,7 +13,10 @@ const symbols = {
 
 export function mediaModelIcon(provider, model, stage) {
   let symbol = stage === "imageGeneration" ? symbols.image : symbols.video;
-  if (provider === "Seedance") symbol = symbols.seedance;
+  if (/^magi-/i.test(model)) symbol = symbols.magi;
+  else if (provider === "Seedance" || /^star-video/i.test(model)) symbol = symbols.seedance;
+  else if (/^wanx/i.test(model)) symbol = symbols.wan;
+  else if (/^kling-/i.test(model)) symbol = symbols.kling;
   else if (provider === "LocalH3") symbol = symbols.local;
   return '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' + symbol + '"/></svg>';
 }
@@ -73,24 +79,37 @@ function mountPopover(trigger, menu) {
   return { close, position, focusFirst, signal };
 }
 
-export function showCanvasModelMenu(trigger, { label, options, select, escape }) {
+export function showCanvasModelMenu(trigger, { label, options, select, connect, escape }) {
   const menu = document.createElement("div");
   menu.className = "sc-model-menu";
   menu.id = "canvasModelMenu";
   menu.setAttribute("role", "menu");
   menu.setAttribute("aria-label", label);
-  const items = options();
-  menu.innerHTML = items.map((item, index) =>
+  let items;
+  function render() {
+    items = options();
+    menu.innerHTML = items.map((item, index) =>
       '<button type="button" role="menuitemradio" aria-checked="' + item.current + '" tabindex="-1" data-choice="' + index + '" title="' + escape(item.model) + '">' +
       '<span class="sc-model-icon">' + item.icon + '</span><span class="sc-model-name">' + escape(item.name) +
       (item.current ? '<small>当前模型</small>' : '') + '</span><span class="sc-model-source">' + escape(item.source) + '</span></button>'
-  ).join("");
+    ).join("") + (connect && !items.some(item => item.provider === "LibTV")
+      ? '<button type="button" role="menuitem" tabindex="-1" data-connect>连接 LibTV 账户</button>' : '');
+  }
+  render();
   const mounted = mountPopover(trigger, menu);
   if (!mounted) return;
-  const { close } = mounted;
-  menu.addEventListener("click", event => {
+  const { close, position, focusFirst, signal } = mounted;
+  menu.addEventListener("click", async event => {
     const button = event.target.closest("button");
     if (!button) return;
+    if (button.hasAttribute("data-connect")) {
+      button.disabled = true;
+      await connect(message => { button.textContent = message; });
+      if (signal.aborted) return;
+      button.disabled = false;
+      if (options().some(item => item.provider === "LibTV")) { render(); position(); focusFirst(); }
+      return;
+    }
     const item = items[Number(button.dataset.choice)];
     close(true);
     if (!item.current) select(item);

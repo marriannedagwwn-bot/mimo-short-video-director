@@ -30,8 +30,8 @@ export const MINIMAX_H3_ENDPOINT = "https://api.minimaxi.com/v2/video_generation
 
 // 镜头视频供应商包括云端 API、本地 ComfyUI 和用户选定的 Meta AI 标签页。
 // 2026-10-11 删除的可灵与自定义 VideoHTTP 不在其中；本地 H3 不读自由格式的请求体模板，不是 VideoHTTP 的翻版。
-export const SHOT_VIDEO_PROVIDERS = Object.freeze(["Seedance", "MiniMax", "LocalH3", "MetaAI"]);
-export const SHOT_VIDEO_PROVIDER_NAMES_TEXT = "Seedance、MiniMax、LocalH3（本地 H3）或 Meta AI";
+export const SHOT_VIDEO_PROVIDERS = Object.freeze(["Seedance", "MiniMax", "LocalH3", "MetaAI", "LibTV"]);
+export const SHOT_VIDEO_PROVIDER_NAMES_TEXT = "Seedance、MiniMax、LocalH3（本地 H3）、Meta AI 或 LibTV";
 
 // 本地 H3 出片前先调 MiniMax 托管的 Context-IR 改写提示词（与云端 H3 同一个预处理），
 // 默认等它 10 分钟；ComfyUI 出片默认等 30 分钟（A100 40G 上 20 步实测 5 秒约 7 分钟、9 秒约 20 分钟，
@@ -67,6 +67,7 @@ export function isShotVideoGenerationModeSupported(provider, mode) {
 
 export function normalizeShotVideoProvider(value = "") {
   const normalized = String(value || "").trim().toLowerCase();
+  if (normalized === "libtv") return "LibTV";
   if (["metaai", "meta ai"].includes(normalized)) return "MetaAI";
   if (["seedance", "volcengine", "ark", "modelark", "dreamina"].includes(normalized)) return "Seedance";
   // 「h3」仍指云端 MiniMax H3；本地 H3 只认带 local 的写法，免得两者混成一家。
@@ -136,6 +137,7 @@ export function resolveShotVideoSetting(input = {}, env = process.env) {
 
 export function shotVideoRuntimeConfig(provider, env = process.env, requestedModel = "") {
   const normalized = normalizeShotVideoProvider(provider);
+  if (normalized === "LibTV") return { provider: normalized, model: clean(requestedModel) || "star-video2-mini", endpoint: "https://mcp.liblib.tv/mcp", pollTimeoutMs: 20 * 60000 };
   if (normalized === "MetaAI") {
     return { provider: normalized, model: clean(requestedModel) || META_VIDEO_MODEL, endpoint: META_VIDEO_ENDPOINT, localKeyConfigured: existsSync(META_VIDEO_KEY_FILE), pollTimeoutMs: 17 * 60000 };
   }
@@ -290,6 +292,11 @@ export function resolveShotVideoRequestResolution({
   };
   if (input && Object.hasOwn(input, "resolution")) {
     const requested = input.resolution;
+    if (normalized === "LibTV") {
+      if (typeof requested !== "string" || !/^[0-9a-zA-Z._-]{1,20}$/u.test(requested)) fail("LibTV 分辨率无效。", "SHOT_VIDEO_RESOLUTION_INVALID");
+      // 具体模型和参考模式的枚举在提交前用官方 get_model 二次核对。
+      return { value: requested, explicit: true, source: "request" };
+    }
     if (!options.length) {
       fail(`${clean(model) || normalized || "当前视频模型"} 没有分辨率参数，请求里不能带 resolution（收到「${String(requested)}」）。`, "SHOT_VIDEO_RESOLUTION_UNSUPPORTED");
     }
@@ -306,6 +313,7 @@ export function resolveShotVideoRequestResolution({
 }
 
 const SHOT_VIDEO_MODELS_BY_PROVIDER = Object.freeze({
+  LibTV: [],
   Seedance: SEEDANCE_VIDEO_MODELS,
   MiniMax: MINIMAX_VIDEO_MODELS,
   MetaAI: [META_VIDEO_MODEL],
@@ -383,6 +391,7 @@ export function assertShotVideoDurationSupported(provider, model, durationSecond
 export function isShotVideoModelAllowed(provider, model) {
   const normalized = normalizeShotVideoProvider(provider);
   const modelName = clean(model);
+  if (normalized === "LibTV") return Boolean(modelName) && modelName.length <= 150;
   if (normalized === "MetaAI") return modelName === META_VIDEO_MODEL;
   if (normalized === "Seedance") return /^doubao-seedance-2-0(?:-(?:fast|mini))?-\d{6}$/iu.test(modelName);
   if (normalized === "MiniMax") return modelName === "MiniMax-H3";

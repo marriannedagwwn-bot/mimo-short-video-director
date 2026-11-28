@@ -233,7 +233,10 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
       <div class="sc-node-generate"><button type="button" class="sc-model-choice" data-material-model aria-label="选择图片模型" aria-haspopup="menu" aria-expanded="false"${disabled}>${imageTools.modelButtonContent()}</button>
         <button type="button" class="sc-model-choice sc-parameter-choice" data-material-parameters aria-label="图片生成参数" aria-haspopup="dialog" aria-expanded="false"${disabled}>${canvasParameterSummary(params.summary,e)}</button>
         ${n.slot ? "" : `<select aria-label="生图对象" data-material-subject${disabled}>${subjects}</select>`}
-        <button type="button" class="sc-node-primary" data-material-generate${disabled}>${activity(n) || "生成图片"}</button>
+        <span class="sc-generate-control">
+          <button type="button" class="sc-node-primary" data-material-generate aria-label="生成图片" aria-describedby="materialImageCreditTip"${disabled}><span>${activity(n) || "生成"}</span><span class="sc-credit-price" hidden></span></button>
+          <span class="sc-credit-tip" id="materialImageCreditTip" role="tooltip"></span>
+        </span>
       </div>`;
   }
   function refreshParameters() {
@@ -241,6 +244,7 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
     if (!node || !trigger) return;
     trigger.innerHTML = canvasParameterSummary(imageTools.parameters(node).summary,e);
     refreshCanvasParameterMenu(trigger);
+    imageTools.refreshCredits?.();
   }
   function openParameters(node, trigger) {
     showCanvasParameterMenu(trigger, {
@@ -284,6 +288,7 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
         ${n.custom ? `<button type="button" data-material-delete aria-label="删除节点"${disabled}>删除</button>` : ""}
       </footer><p role="status" data-material-status>${e(n.error || "")}</p>`;
     panel.querySelector("[data-material-target]").value = picked;
+    imageTools.refreshCredits?.();
     dock();
   }
   function openMenu(id, clientX, clientY, drop, linked = false) {

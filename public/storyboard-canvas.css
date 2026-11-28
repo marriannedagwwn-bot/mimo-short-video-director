@@ -454,8 +454,22 @@ body:not(.storyboard-canvas-mode) :is([data-sc-pick],[data-sc-presets]) { displa
   .sc-board .sc-parameter-choice { gap:4px; }
 }
 .sc-node-generate [data-material-model] { margin-right:0; }
-.sc-node-generate .sc-node-primary { margin-left:auto; }
+.sc-node-generate .sc-generate-control { margin-left:auto; }
 .sc-image-candidates { display:flex; gap:6px; flex-wrap:wrap; }
 .sc-image-candidates button { width:52px; height:44px; padding:2px; background:transparent; border:1px solid #515151; border-radius:var(--sc-control-radius); }
 .sc-image-candidates button[aria-pressed=true] { border-color:var(--accent); }
 .sc-image-candidates img { width:100%; height:100%; border-radius:7px; object-fit:cover; }
+
+.sc-actions [data-sc-credits] { color:#eac5a4; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.sc-generate-control { display:contents; }
+.sc-board .sc-generate-control { position:relative; display:inline-flex; justify-content:flex-end; border-radius:13px; }
+.sc-board .sc-generate-control > button { justify-content:center; min-width:48px; }
+.sc-inspector #confirmGenerateShotVideo > svg { display:none; }
+.sc-credit-price:not([hidden]) { display:inline-flex; align-items:center; gap:5px; font-variant-numeric:tabular-nums; }
+.sc-credit-price::before { content:""; width:11px; height:14px; background:currentColor; clip-path:polygon(55% 0,98% 0,67% 38%,96% 38%,26% 100%,43% 56%,7% 56%); }
+.sc-generate-control button:not(.running):has(.sc-credit-price:not([hidden])) > span:first-child,
+.sc-generate-control button.running .sc-credit-price { display:none; }
+.sc-generate-control > button:disabled { pointer-events:none; }
+.sc-generate-control[tabindex]:focus-visible { outline:2px solid currentColor; outline-offset:2px; }
+.sc-credit-tip { display:none; position:absolute; z-index:3; bottom:calc(100% + 7px); right:0; width:max-content; max-width:min(250px,65vw); padding:6px 9px; border-radius:7px; background:#111; color:#eee; font-size:12px; line-height:1.45; font-weight:400; pointer-events:none; }
+.sc-generate-control:is(:hover,:focus-within) > .sc-credit-tip:not(:empty) { display:block; }

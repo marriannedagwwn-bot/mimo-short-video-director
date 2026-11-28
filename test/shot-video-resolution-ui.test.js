@@ -165,3 +165,19 @@ test("候选与任务状态显示分辨率：请求的值与实测宽高并列",
     modelSnapshot: { shotVideo: { ...SEEDANCE, resolution: "1080p" } }, createdAt: "2026-10-10T00:00:00Z", updatedAt: "2026-10-10T00:00:01Z" });
   assert.match(view.message, /· 1080p/u);
 });
+
+test("LibTV 模型分辨率从账户读取；选择 480p 后在本镜请求中保留", async () => {
+  const requested = [];
+  const { app } = await resolutionApp({ fetch: async url => {
+    requested.push(String(url));
+    return { ok: true, json: async () => ({ generate: ["480p", "720p"], reference: ["480p", "720p"] }) };
+  } });
+  app.state.modelOverrides.shotVideo = { provider: "LibTV", model: "star-video2-mini" };
+  app.renderShotVideoResolutionControl();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requested.filter(url => url.startsWith("/api/libtv/video-resolutions")).length, 1);
+  assert.deepEqual(plain(app.shotVideoResolutionState().options), ["480p", "720p"]);
+  app.elements.shotVideoResolution.value = "480p";
+  app.handleShotVideoResolutionChange();
+  assert.deepEqual(plain(app.shotVideoResolutionRequestFields()), { resolution: "480p" });
+});

@@ -1,3 +1,4 @@
+import { isMediaOutputAspectRatio } from "../public/animation-plan-settings.js";
 import { metaVideoReferenceIssue } from "../public/meta-video.js";
 import fs from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
@@ -39,6 +40,7 @@ import {
 } from "./shot-video-providers.js";
 import { ProductionStateError } from "./production-lineage.js";
 import { afterDurableProviderCall, beforeDurableProviderCall } from "./durable-task-context.js";
+import { generateLibTvVideo } from "./libtv-media.js";
 import { assertWorkspaceMediaLifetime, requireWorkspaceMediaDirectory } from "./workspace-media-lifetime.js";
 
 const execFileAsync = promisify(execFile);
@@ -95,7 +97,8 @@ export async function generateShotVideo(options = {}) {
   const providerRuntime = shotVideoRuntimeConfig(videoProvider, process.env, videoModel);
   const generationMode = normalizeShotVideoGenerationMode(options.generationMode);
   const continuityReferenceMode = normalizeShotVideoContinuityReferenceMode(options.continuityReferenceMode);
-  const aspectRatio = normalizeShotVideoAspectRatio(options.aspectRatio);
+  const aspectRatio = videoProvider === "LibTV" && isMediaOutputAspectRatio(options.aspectRatio)
+    ? options.aspectRatio : normalizeShotVideoAspectRatio(options.aspectRatio);
   const miniMaxH3Runtime = videoProvider === "MiniMax" && videoModel === "MiniMax-H3";
   // 本地 H3 与云端 H3 是同一个模型：混合参考素材总数同样最多 12 项（Context-IR 也按这个收）。
   const localH3Runtime = videoProvider === "LocalH3";
@@ -133,7 +136,7 @@ export async function generateShotVideo(options = {}) {
     const issue = metaVideoReferenceIssue(options.referenceAssets || []);
     if (issue) throw new ShotVideoConfigError(issue);
     if (!providerRuntime.localKeyConfigured) throw new ShotVideoConfigError("请先启动 Mac 上的 Meta AI 本地视频接口。");
-  } else if (!providerAuthConfigured(config, providerRuntime)) {
+  } else if (videoProvider !== "LibTV" && !providerAuthConfigured(config, providerRuntime)) {
     throw new ShotVideoConfigError(localH3Runtime
       ? "未配置 MINIMAX_API_KEY：本地 H3 出片前要先调 MiniMax 的 Context-IR 预处理提示词。"
       : `未配置 ${videoProvider} API Key。请设置对应 provider API Key，或在 provider config 中提供认证信息。`);
@@ -223,6 +226,7 @@ export async function generateShotVideo(options = {}) {
     // 本地 H3：第一条候选的 worker 调过 Context-IR 后，后面几条复用同一份扩写稿（同一提示词、同一组素材），
     // 不再每条多花一次钱。worker 会核对摘要再用。
     let localH3ContextIr = null;
+    const libTvUploads = new Map();
     for (let index = 0; index < count; index += 1) {
       // ② 提交这一条候选给供应商之前：过期就不再产生新的付费调用。
       await assertCurrentOrDiscard();
@@ -245,7 +249,9 @@ export async function generateShotVideo(options = {}) {
       if (localH3Runtime && localH3ContextIr) request.contextIr = localH3ContextIr;
       const providerTimeoutMs = Number(providerRuntime.pollTimeoutMs || config.pollTimeoutMs || 900_000);
       await beforeDurableProviderCall(`video_provider_candidate_${index + 1}`, providerTimeoutMs);
-      const receipt = await runGenericWorker({ request, outputPath, workDir, configPath, workerRunner: options.workerRunner, lifetimeFile: options.lifetimeFile });
+      const receipt = videoProvider === "LibTV"
+        ? await generateLibTvVideo(request, options.libTvRunId, libTvUploads, assertCurrentOrDiscard)
+        : await runGenericWorker({ request, outputPath, workDir, configPath, workerRunner: options.workerRunner, lifetimeFile: options.lifetimeFile });
       if (localH3Runtime && !localH3ContextIr && typeof receipt?.contextIr?.expandedPrompt === "string") {
         const { taskId, endpoint, usage, expandedPrompt, expandedPromptSha256 } = receipt.contextIr;
         localH3ContextIr = { taskId, endpoint, usage, expandedPrompt, expandedPromptSha256 };

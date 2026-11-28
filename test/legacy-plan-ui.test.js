@@ -156,12 +156,14 @@ test("镜头视频供应商是 Seedance / MiniMax / 本地 H3，没选过时兜�
   app.state.modelStages = {};
   app.state.modelOverrides = {};
   assert.equal(app.shotVideoSetting().provider, "Seedance");
+  app.state.providers.LibTV = { connected:true, videos:[{id:"magi-2",name:"MAGI-2"}] };
   const choices = app.canvasMediaModelOptions("shotVideo");
-  assert.deepEqual([...new Set(choices.map(row => row.provider))], ["Seedance", "MiniMax", "LocalH3", "MetaAI"]);
-  const alternate = choices.find(row => row.provider === "MiniMax");
-  await app.applyCanvasMediaModel("shotVideo", alternate);
+  assert.deepEqual([...new Set(choices.map(row => row.provider))], ["Seedance", "MiniMax", "LocalH3", "MetaAI", "LibTV"]);
+  const magi = choices.find(row => row.provider === "LibTV");
+  assert.equal(magi.name, "MAGI-2");
+  await app.applyCanvasMediaModel("shotVideo", magi);
   assert.equal(app.canvasMediaModelOptions("shotVideo")[0].current, true);
-  assert.equal(app.withModelOverrides({}).modelOverrides.shotVideo.model, alternate.model);
+  assert.equal(app.withModelOverrides({}).modelOverrides.shotVideo.model, "magi-2");
 });
 
 test("模型设置里没有静态帧编译器、分镜终审、定向修订阶段；这些阶段的旧覆盖不随请求发出", async () => {

@@ -446,9 +446,13 @@
           <div class="shot-video-reference-list" id="shotVideoReferenceList"></div>
         </div>
           </details>
-          <button class="primary-button" id="confirmGenerateShotVideo" type="button" aria-label="生成当前镜头的视频"><span>生成视频</span>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-5-5 5 5-5 5"/></svg>
-          </button>
+          <span class="sc-generate-control">
+            <button class="primary-button" id="confirmGenerateShotVideo" type="button" aria-label="生成当前镜头的视频" aria-describedby="shotVideoCreditTip">
+              <span>生成视频</span><span class="sc-credit-price" hidden></span>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-5-5 5 5-5 5"/></svg>
+            </button>
+            <span class="sc-credit-tip" id="shotVideoCreditTip" role="tooltip"></span>
+          </span>
         </div>
         <div class="generated-reference-results shot-video-results" id="shotVideoResults"></div>
       </div>

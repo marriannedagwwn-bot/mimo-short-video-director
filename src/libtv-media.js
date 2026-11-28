@@ -1,0 +1,170 @@
+import { isMediaOutputAspectRatio } from "../public/animation-plan-settings.js";
+import fs from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { currentDurableTaskContext, beforeDurableProviderCall } from "./durable-task-context.js";
+import { withLibTv } from "./libtv-connection.js";
+import { geminiImageAspectRatioFromSize } from "../public/gemini-image-models.js";
+
+const digest = value => createHash("sha256").update(value).digest("hex");
+const timeoutMs = 20 * 60000;
+const partSize = 5 * 1024 * 1024;
+function remoteUrl(raw, upload = false) {
+  const url = new URL(raw);
+  const allowed = upload ? /\.aliyuncs\.com$/iu : /\.(?:liblib\.art|liblib\.cloud|liblib\.tv|aliyuncs\.com)$/iu;
+  if (url.protocol !== "https:" || url.username || url.password || !allowed.test(url.hostname)) throw new Error("LibTV 返回了不受支持的素材地址。");
+  return url;
+}
+async function projectFor(call, runId) {
+  const identity = await call("doctor");
+  if (!identity.executionAdmission?.canvasRun) throw new Error("当前 LibTV 账户连接暂不接受画布生成，请稍后再试。");
+  const project = await call("create_project", { name: "MiMo 导演 · " + runId, idempotencyKey: "mimo-project-" + digest(identity.identity.userUuid + "/" + runId) });
+  await call("target_project", { projectId: project.projectId });
+  return project.projectId;
+}
+export async function attachLibTvMedia(call, projectId, bytes, filename, mediaType, key, signal) {
+  const sha1 = createHash("sha1").update(bytes).digest("hex");
+  const ticket = await call("upload_ticket", { projectId, file_name: filename, file_size: bytes.length, sha1_hex: sha1, part_size: partSize });
+  if (!ticket.originAllowed || ticket.parts?.length !== Math.ceil(bytes.length / partSize)) throw new Error("LibTV 没有签发完整的素材上传地址。");
+  for (const [i, part] of ticket.parts.entries()) {
+    if (part.method !== "PUT" || part.partNumber !== i + 1) throw new Error("LibTV 返回的素材上传分片无效。");
+    const response = await fetch(remoteUrl(part.url, true), { method: "PUT", redirect: "error", signal,
+      body: bytes.subarray(i * partSize, (i + 1) * partSize) });
+    if (!response.ok) throw new Error("LibTV 素材上传失败（HTTP " + response.status + "）。");
+    await response.arrayBuffer();
+  }
+  const done = await call("upload_complete", { path: ticket.path, upload_id: ticket.uploadId });
+  const args = { projectId, name: filename, fileRef: done.file_ref, mediaType, idempotencyKey: key + "-" + sha1 };
+  for (;;) {
+    signal.throwIfAborted();
+    const receipt = await call("upload_media", args);
+    if (receipt.status === "completed" && receipt.nodeId) return receipt.nodeId;
+    if (!/audit_pending|pending|processing|reviewing|auditing|unknown|submitted/i.test(receipt.status || "")) {
+      throw new Error("LibTV 无法挂载参考素材 · " + (receipt.message || receipt.status));
+    }
+    await delay(3000, undefined, { signal });
+  }
+}
+function execution() {
+  const context = currentDurableTaskContext();
+  return { key: "mimo-" + (context?.taskId || randomUUID()), signal: context?.signal
+    ? AbortSignal.any([context.signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs) };
+}
+export async function readLibTvGeneration(call, projectId, receipt, signal) {
+  const taskId = receipt.task_id;
+  const node = receipt.nodeId || receipt.operationResult?.subjectNodeId;
+  if (!taskId || !node || taskId.startsWith("cop_")) throw new Error("LibTV 尚未确认生成任务。");
+  for (;;) {
+    signal.throwIfAborted();
+    const task = await call("task_status", { project_id: projectId, task_id: taskId });
+    if (task.outcome === "SUCCEEDED") break;
+    if (task.error || task.outcome || task.readiness === "TERMINAL_READY") {
+      throw new Error("LibTV 生成失败 · " + (task.error?.message || task.result || task.outcome || "未知原因"));
+    }
+    await delay(2500, undefined, { signal });
+  }
+  const data = (await call("read_node", { projectId, node })).node?.data;
+  if (String(data?.taskInfo?.taskId) !== String(taskId)) throw new Error("LibTV 节点已换成另一笔任务，无法绑定到本次生成。");
+  const raw = data.originalUrl?.find(Boolean) || data.url?.find(Boolean);
+  if (!raw) throw new Error("LibTV 任务已完成，尚未返回媒体文件。");
+  const result = await fetch(remoteUrl(raw), { redirect: "error", signal });
+  if (!result.ok) throw new Error("下载 LibTV 结果失败（HTTP " + result.status + "）。");
+  return result;
+}
+function controls(schema, requested) {
+  if (schema?.anyOf) {
+    let lastError;
+    for (const variant of schema.anyOf) {
+      try { return controls(variant, requested); }
+      catch (error) { lastError = error; }
+    }
+    throw lastError || new Error("LibTV 未公布可用的模型参数。");
+  }
+  const out = {};
+  for (const [name, value] of Object.entries(requested)) {
+    if (value === undefined) continue;
+    const field = name === "ratio" && !schema?.properties?.ratio && schema?.properties?.ratio_t2v ? "ratio_t2v" : name;
+    const prop = schema?.properties?.[field];
+    if (!prop) {
+      if (name === "count" && value === 1) continue;
+      throw new Error("当前 LibTV 模型的此模式不支持参数 " + name);
+    }
+    if ((prop.enum && !prop.enum.includes(value)) || value < prop.minimum || value > prop.maximum) {
+      throw new Error("当前 LibTV 模型不支持 " + name + "=" + value);
+    }
+    out[field] = value;
+  }
+  return out;
+}
+export const libTvImageClient = {
+  async generateImagesStream(request, onEvent) {
+    const { key, signal } = execution();
+    return withLibTv(async callTool => {
+      const call = (name, args) => callTool(name, args, { signal });
+      const projectId = await projectFor(call, request.libTvRunId || key);
+      const { inputContract: contract } = await call("get_model", { model: request.model });
+      if (contract?.modality !== "image") throw new Error("所选模型不支持 LibTV 生图。");
+      const refs = [];
+      if (request.referenceImageDataUrl) {
+        const match = /^data:image\/(png|jpeg|webp);base64,(.+)$/isu.exec(request.referenceImageDataUrl);
+        if (!match) throw new Error("LibTV 参考图需要 PNG、JPEG 或 WebP。");
+        refs.push(await attachLibTvMedia(call, projectId, Buffer.from(match[2], "base64"), "参考图." + match[1], "image", key + "-ref", signal));
+      }
+      const schema = contract.parameterSchemas[refs.length && contract.parameterSchemas.edit ? "edit" : "generate"];
+      const ratio = isMediaOutputAspectRatio(request.size) ? request.size : geminiImageAspectRatioFromSize(request.size);
+      const preset = contract.model === "lib-image-2" ? { quality: "low", resolution: "1K" } : {};
+      const params = controls(schema, { count: 1, ratio, ...preset, ...(request.imageSize ? { resolution: request.imageSize } : {}) });
+      const prompt = (refs.length ? "参考图：{{Node " + refs[0] + "}}\n" : "") + request.prompt;
+      for (let i = 0; i < request.count; i++) {
+        await beforeDurableProviderCall("libtv_image_" + i, timeoutMs);
+        currentDurableTaskContext()?.providerRequestStarted?.();
+        const receipt = await call("create_node", { projectId, name: "参考图 " + (i + 1), nodeType: "image", model: contract.model, prompt, params,
+          left: refs, run: true, idempotencyKey: key + "-image-" + i });
+        const res = await readLibTvGeneration(call, projectId, receipt, signal);
+        const bytes = Buffer.from(await res.arrayBuffer());
+        const mime = bytes.subarray(0,4).equals(Buffer.from([137,80,78,71])) ? "image/png" : bytes[0] === 255 && bytes[1] === 216 ? "image/jpeg"
+          : bytes.toString("ascii",8,12) === "WEBP" ? "image/webp" : "";
+        if (!mime) throw new Error("LibTV 返回的图片格式无法识别。");
+        await onEvent({ type: "image_generation.partial_succeeded", provider: "LibTV", model: request.model, image_index: i,
+          b64_json: bytes.toString("base64"), mime_type: mime });
+      }
+      await onEvent({ type: "image_generation.completed", provider: "LibTV", model: request.model });
+    });
+  }
+};
+export async function generateLibTvVideo(request, runId, uploaded = new Map(), assertCurrent = async () => {}) {
+  const { key, signal } = execution();
+  return withLibTv(async callTool => {
+    const call = (name, args) => callTool(name, args, { signal });
+    const projectId = await projectFor(call, runId || key);
+    const { inputContract: contract } = await call("get_model", { model: request.model });
+    const intent = request.inputArtifacts.length ? "reference" : "generate";
+    const schema = contract?.parameterSchemas?.[intent];
+    if (contract?.modality !== "video" || !schema) throw new Error("该 LibTV 模型不支持本镜要求的" + (intent === "reference" ? "全能参考" : "文生视频") + "模式。");
+    const params = controls(schema, { duration: request.parameters.durationSeconds, ratio: request.parameters.aspectRatio, count: 1, resolution: request.parameters.resolution });
+    const refs = { image: [], video: [], audio: [] };
+    const lines = [];
+    for (const [i, asset] of request.inputArtifacts.entries()) {
+      const cacheKey = projectId + "/" + i + "/" + asset.path;
+      let node = uploaded.get(cacheKey);
+      if (!node) {
+        const bytes = await fs.readFile(asset.path);
+        node = await attachLibTvMedia(call, projectId, bytes, asset.filename || "参考图.png", asset.mediaType, key + "-ref-" + i, signal);
+        uploaded.set(cacheKey, node);
+      }
+      refs[asset.mediaType].push(node);
+      const kind = { image: "图片", video: "视频", audio: "音频" }[asset.mediaType];
+      lines.push(kind + refs[asset.mediaType].length + " = {{Node " + node + "}}");
+    }
+    await assertCurrent();
+    await beforeDurableProviderCall("libtv_video_submit", timeoutMs);
+    currentDurableTaskContext()?.providerRequestStarted?.();
+    const receipt = await call("generate_video", { projectId, name: request.parameters.shotId, model: contract.model,
+      prompt: [...lines, request.prompt].join("\n"), params, run: true, intent, referenceImageNodes: refs.image, referenceVideoNodes: refs.video,
+      referenceAudioNodes: refs.audio, idempotencyKey: key + "-video-" + request.parameters.candidateIndex });
+    const response = await readLibTvGeneration(call, projectId, receipt, signal);
+    await assertCurrent();
+    await fs.writeFile(request.outputPath, response.body, { signal });
+    return { provider: "LibTV", taskId: receipt.task_id, projectId, nodeId: receipt.nodeId, resolution: receipt.plan?.preflight?.effectiveParameters?.resolution || "" };
+  });
+}

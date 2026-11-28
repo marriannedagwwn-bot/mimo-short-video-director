@@ -1,3 +1,4 @@
+import { canvasCreditCheck } from "./libtv-credits.js";
 import { CANVAS_IMAGE_RATIOS, canvasImageRatioFromSize, jimengCanvasDimensions } from "./canvas-image-dimensions.js";
 import { canvasParameterSummary, closeCanvasModelMenu, mediaModelIcon, refreshCanvasParameterMenu, showCanvasModelMenu, showCanvasParameterMenu } from "./canvas-model-menu.js";
 import {
@@ -376,8 +377,8 @@ const MODEL_STAGE_DEFS = [
   // 标 optional 只是不让「从剧情开始」的用户因为没配 Claude 看到模型未就绪；AI 导演开跑前服务端会查。
   { key: REFERENCE_REWRITE_STAGE, label: "主题变体", hint: "看抽帧图和去配乐后的台词，写原片拆解和几篇完整剧本", capability: "看图写稿", capabilityKind: "vision", optional: true },
   { key: "characterReference", label: "人物图修正", hint: "根据上传图片修正角色描述", capability: "视觉模型", capabilityKind: "vision" },
-  { key: "imageGeneration", label: "图片生成", hint: "角色参考图、场景空景图", capability: "图片生成", capabilityKind: "image", providers: ["Jimeng"], optional: true },
-  { key: "shotVideo", label: "镜头视频", hint: "全能参考单镜头视频候选", capability: "视频生成", capabilityKind: "video", providers: ["Seedance", "MiniMax", "LocalH3", "MetaAI"], optional: true }
+  { key: "imageGeneration", label: "图片生成", hint: "角色参考图、场景空景图", capability: "图片生成", capabilityKind: "image", providers: ["Jimeng", "LibTV"], optional: true },
+  { key: "shotVideo", label: "镜头视频", hint: "全能参考单镜头视频候选", capability: "视频生成", capabilityKind: "video", providers: ["Seedance", "MiniMax", "LocalH3", "MetaAI", "LibTV"], optional: true }
 ];
 const mediaModelStages = MODEL_STAGE_DEFS.filter(stage => ["imageGeneration", "shotVideo"].includes(stage.key));
 const globalModelStages = MODEL_STAGE_DEFS.filter(stage => !mediaModelStages.includes(stage));
@@ -456,6 +457,8 @@ let oneSentenceEditSequence = 0;
 
 const workspaceTitle = document.title;
 let storyboardCanvas = null;
+let canvasBilling = null;
+let disposeCanvasBilling = () => {};
 let canvasView = null;
 let canvasDrafts = new Map();
 const pendingCanvasWriters = new Set();
@@ -513,10 +516,10 @@ async function init() {
     state.providers = health.providers || {};
     state.sourceTranscriptHealth = health.sourceTranscript || { available: false, reason: "服务端没有报告去配乐与转写的状态，请重启服务。" };
     state.modelOverrides = readModelOverrides();
-    applyEffectiveModelState();
     state.imageModel = health.imageModel || state.imageModel;
     state.imageProvider = health.imageProvider || state.imageProvider;
     state.imageProviderConfigured = Boolean(health.imageProviderConfigured);
+    applyEffectiveModelState();
     state.nativeVideoMaxBytes = health.nativeVideoMaxBytes || 0;
     elements.storyModelName.textContent = modelDisplayLabel(state.storyProvider, state.storyModel);
     updateModelActionLabels();
@@ -4475,6 +4478,7 @@ function renderStoryboardCanvasPage(data, variantId) {
     canvasView.deselected = false;
     canvasView.x = null;
   }
+  disposeCanvasBilling();
   storyboardCanvas?.dispose();
   elements.canvasHost.innerHTML = storyboardCanvasHtml(data, canvasView.shotId, shotVideoStateItem, escape);
   const root = elements.canvasHost.querySelector(".sc-board");
@@ -4482,6 +4486,7 @@ function renderStoryboardCanvasPage(data, variantId) {
   if (entering) root.querySelector("h1").focus({ preventScroll: true });
   root.querySelector("[data-sc-editor]").append(elements.shotVideoModal);
   const materialView = canvasView;
+  const imageTools = canvasImageTools(data,variantId);
   storyboardCanvas = mountStoryboardCanvas(root, { plan: data, view: canvasView, getItem: shotVideoStateItem, changed:markCanvasChanged,
     escape, renderResult: renderShotVideoResult, use: selectShotVideoCandidate,
     restore: restoreShotVideoVersion, getHistory: shotVideoHistoryFor,
@@ -4521,7 +4526,7 @@ function renderStoryboardCanvasPage(data, variantId) {
         if (issue) throw new Error(issue);
         return {...asset,dataUrl:await readFileAsDataUrl(file)};
       },
-      imageTools: canvasImageTools(data,variantId)
+      imageTools
     },
     select: (id, locate) => openShotVideoGenerator(id, { passive: true, locate }),
     getOverrides: id => {
@@ -4544,6 +4549,7 @@ function renderStoryboardCanvasPage(data, variantId) {
       openCharacterImageGenerator();
     }
   });
+  mountCanvasBilling(root, imageTools);
   storyboardCanvas.refreshJobs();
   paintCanvasSave(materialView);
   root.querySelector("[data-sc-retry]").onclick = () => {
@@ -4574,13 +4580,89 @@ function renderStoryboardCanvasPage(data, variantId) {
   }
 }
 
+function paintCanvasCreditButton(button, result, label) {
+  if (!button) return;
+  const control = button.parentElement;
+  const amount = button.querySelector(".sc-credit-price");
+  const tip = control.querySelector(".sc-credit-tip");
+  const quoted = Number.isFinite(result?.cost);
+  amount.hidden = !quoted;
+  amount.textContent = quoted ? String(result.cost) : "";
+  button.setAttribute("aria-label", quoted ? label + "，预计 " + result.cost + " 积分" : label);
+  tip.textContent = result?.error || (result?.pending ? "正在查询报价" : quoted && !result.allowed ? "积分不足" : "");
+  if (tip.textContent && button.disabled) {
+    control.tabIndex = 0;
+    control.setAttribute("role", "group");
+    control.setAttribute("aria-label", button.getAttribute("aria-label"));
+    control.setAttribute("aria-describedby", tip.id);
+  } else {
+    for (const attribute of ["tabindex", "role", "aria-label", "aria-describedby"]) control.removeAttribute(attribute);
+  }
+}
+
+function mountCanvasBilling(root, imageTools) {
+  const badge = root.querySelector("[data-sc-credits]");
+  const inputs = () => {
+    const account = state.providers?.LibTV?.billingAccount;
+    const video = shotVideoSetting(), image = imageGenerationSetting();
+    if (!account && video.provider !== "LibTV" && image.provider !== "LibTV") return null;
+    const node = canvasView?.nodes?.get(canvasView.materialId);
+    let spec = null;
+    if (!canvasView.deselected && node?.type === "image") spec = imageTools.billingSpec(node);
+    else if (!canvasView.deselected && !node && video.provider === "LibTV") {
+      const id = canvasView.shotId, context = shotFrameContext(id);
+      if (context && state.shotVideoGeneration.shotId === id) {
+        const assets = allReferenceAssetDescriptors(id);
+        const resolution = shotVideoResolutionState();
+        spec = {type:"video",model:video.model,ratio:canvasVideoRatio(context.plan),
+          resolution:resolution.explicit ? resolution.selected : "",duration:context.shot.durationSeconds,
+          count:Number(elements.shotVideoCount.value) || 1,reference:assets.length > 0,
+          imageCount:referenceAssetCounts(assets).image,
+          videoDurations:assets.filter(a=>a.mediaType==="video").map(a=>a.durationSeconds),
+          audioDurations:assets.filter(a=>a.mediaType==="audio").map(a=>a.durationSeconds)};
+      }
+    }
+    return {account,spec,selection:canvasView.materialId || canvasView.shotId};
+  };
+  const billing = canvasCreditCheck(inputs,(result,input) => {
+    badge.hidden = !input;
+    const balance = result?.balance;
+    badge.textContent = balance != null ? String(balance) : result?.pending ? "…" : "—";
+    const balanceLabel = balance != null ? `LibTV 剩余 ${balance} 积分` : result?.pending ? "正在查询 LibTV 余额" : "LibTV 余额暂不可用";
+    badge.setAttribute("aria-label", balanceLabel + "，点击刷新");
+    badge.title = result?.error || badge.getAttribute("aria-label");
+    if (input?.spec?.type === "video") syncCanvasGenerateButton();
+    const imageButton = root.querySelector("[data-material-generate]");
+    const imageBusy = !!root.querySelector(".sc-material-editor")?.dataset.activity;
+    if (imageButton && input?.spec?.type === "image") imageButton.disabled = !result?.allowed || state.shotVideoGeneration.running || imageBusy;
+    paintCanvasCreditButton(elements.confirmGenerateShotVideo, input?.spec?.type === "video" && !state.shotVideoGeneration.running ? result : null, "生成当前镜头的视频");
+    paintCanvasCreditButton(imageButton, input?.spec?.type === "image" && !imageBusy ? result : null, "生成图片");
+  });
+  canvasBilling = billing;
+  const refresh = () => { if (!document.hidden) void billing.refresh(true); };
+  badge.onclick = refresh;
+  window.addEventListener("focus",refresh);
+  document.addEventListener("visibilitychange",refresh);
+  const interval = window.setInterval(refresh,60000);
+  disposeCanvasBilling = () => {
+    billing.dispose(); canvasBilling = null;
+    window.clearInterval(interval);
+    window.removeEventListener("focus",refresh);
+    document.removeEventListener("visibilitychange",refresh);
+    paintCanvasCreditButton(elements.confirmGenerateShotVideo, null, "生成当前镜头的视频");
+    disposeCanvasBilling = () => {};
+  };
+  void billing.refresh();
+}
+
 function canvasImageTools(plan, variantId) {
   const choices = [
     ...plan.characterReferencePrompts.map((r,index) => ({ type:"角色", index, name:r.characterName, image:r.referenceImageDataUrl })),
     ...locationImageContext().choices.map(({location,index}) => ({type:"场景",index,name:location.name,
       image:planLocationReferences(plan).find(r=>r.locationName === location.name)?.referenceImageDataUrl}))
   ];
-  function parameters(node) {
+  const libTvSizes = new Map();
+  function parameters(node, load = false) {
     const ref = node.slot || choices[node.choice || 0];
     const { provider, model } = imageGenerationSetting();
     const defaults = state.providers?.[provider] || {};
@@ -4589,17 +4671,31 @@ function canvasImageTools(plan, variantId) {
     const settings = node.imageParameters || {};
     const baseRatio = canvasImageRatioFromSize(pixels);
     const ratio = isMediaOutputAspectRatio(settings.ratio) ? settings.ratio : baseRatio;
-    const sizes = ["2K", "3K"];
-    const supported = CANVAS_IMAGE_RATIOS.includes(ratio);
-    const defaultSize = settings.ratio || pixels === jimengCanvasDimensions(ratio, "2K") ? "2K" : pixels;
-    const size = settings.model === provider + "/" + model && sizes.includes(settings.size) && settings.size !== defaultSize ? settings.size : "";
+    const reference = !location && Boolean(node.asset?.dataUrl || node.slotImage);
+    const key = new URLSearchParams({model, reference:reference ? "1" : "0"}).toString();
+    if (provider === "LibTV" && (load || settings.ratio || settings.size) && !libTvSizes.has(key)) {
+      libTvSizes.set(key, {pending:true});
+      void fetch("/api/libtv/image-formats?" + key).then(async response => {
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error?.message || data.error || "读取模型参数失败");
+        libTvSizes.set(key, {formats:data});
+      }).catch(error => libTvSizes.set(key, {error:error.message})).finally(() => storyboardCanvas?.refreshImageParameters());
+    }
+    const catalog = libTvSizes.get(key);
+    const ratios = CANVAS_IMAGE_RATIOS;
+    const platform = canvasFormatOptions(ratios, catalog?.formats, ratio);
+    const supported = provider === "LibTV" && !catalog?.formats || platform.supported;
+    const sizes = provider === "Jimeng" ? ["2K","3K"] : platform.sizes;
+    const defaultSize = provider === "Jimeng" ? (settings.ratio || pixels === jimengCanvasDimensions(ratio,"2K") ? "2K" : pixels) : "模型默认";
+    const size = settings.model === provider + "/" + model && settings.size && settings.size !== defaultSize &&
+      (sizes.includes(settings.size) || (provider === "LibTV" && !catalog?.formats)) ? settings.size : "";
     const sizeChoices = sizes.map(value => ({value:value === defaultSize ? "" : value, label:value}));
-    if (!sizes.includes(defaultSize)) sizeChoices.unshift({value:"", label:defaultSize});
+    if (!sizes.includes(defaultSize)) sizeChoices.unshift({value:"",label:defaultSize,disabled:!sizes.length});
     const max = Math.min(4, defaults.maxImages || 4);
     const count = Math.min(max, Math.max(1, Number(settings.count) || 1));
     const groups = [
-      {key:"ratio", label:"画幅", value:ratio, choices:CANVAS_IMAGE_RATIOS.map(value => ({value,label:value})), note:supported ? "" : "当前模型或模式不支持此画幅，请调整画幅或模型。"},
-      {key:"resolution", label:"分辨率", value:size, choices:sizeChoices},
+      {key:"ratio", label:"画幅", value:ratio, choices:platform.ratios.map(value => ({value,label:value})), note:supported ? "" : "当前模型或模式不支持此画幅，请调整画幅或模型。"},
+      {key:"resolution", label:"分辨率", value:size, choices:sizeChoices, note:catalog?.pending ? "正在读取模型参数…" : catalog?.error || ""},
       {key:"count",label:"生成数量",value:String(count),choices:Array.from({length:max},(_,i) => ({value:String(i+1),label:(i+1)+" 张"}))}
     ];
     return {groups, summary:[ratio,size || defaultSize,count+" 张"], supported, count, size, outputAspectRatio:settings.ratio ? ratio : undefined, model:provider + "/" + model};
@@ -4618,6 +4714,15 @@ function canvasImageTools(plan, variantId) {
   return {
     choices,
     result:imageResult, parameters,
+    refreshCredits: () => { if (canvasBilling) void canvasBilling.refresh(); },
+    billingSpec(node) {
+      const { provider, model } = imageGenerationSetting();
+      if (provider !== "LibTV") return null;
+      const p = parameters(node);
+      const ref = node.slot || choices[node.choice || 0];
+      return {type:"image",model,ratio:p.groups[0].value,resolution:p.size,count:p.count,
+        reference:ref?.type === "角色" && Boolean(node.asset?.dataUrl || node.slotImage)};
+    },
     task(node) {
       const task = state.taskSnapshots[node.imageTaskId];
       if (!task) return null;
@@ -4653,12 +4758,20 @@ function canvasImageTools(plan, variantId) {
         {variantId,locationIndex:subject.index,count,prompt,productionContext};
       if (size) input.imageSize = size;
       if (outputAspectRatio) input.outputAspectRatio = outputAspectRatio;
+      if (imageGenerationSetting().provider === "LibTV") {
+        await canvasBilling.verify(node.id, "image", count);
+        assertPlanProductionContextCurrent(productionContext);
+      }
       const created = await createDurableTask(role ? "characterReferenceImages" : "locationReferenceImages",withModelOverrides(input));
       assertPlanProductionContextCurrent(productionContext);
       onCreated(created.task.taskId);
-      const task = await waitForDurableTask(created.task);
-      assertPlanProductionContextCurrent(productionContext);
-      return imageResult(task);
+      try {
+        const task = await waitForDurableTask(created.task);
+        assertPlanProductionContextCurrent(productionContext);
+        return imageResult(task);
+      } finally {
+        if (imageGenerationSetting().provider === "LibTV") void canvasBilling?.refresh(true);
+      }
     }
   };
 }
@@ -5346,6 +5459,7 @@ function previousShotVideoReferenceContext(shotId) {
 }
 
 function releaseStoryboardCanvas({ keepView = false } = {}) {
+  disposeCanvasBilling();
   closeCanvasModelMenu();
   if (storyboardCanvas) {
     canvasView?.writer?.flush();
@@ -5548,6 +5662,7 @@ async function updateShotVideoGeneratorPreview(options = {}) {
       canvasView.waitingForText = true;
       setShotVideoStatus("");
     }
+    if (canvasBilling) void canvasBilling.refresh();
     syncCanvasGenerateButton();
   }
   return true;
@@ -5568,6 +5683,7 @@ function canvasPromptEdited() {
 
 function syncCanvasGenerateButton() {
   elements.confirmGenerateShotVideo.disabled = !canvasView?.ready || state.shotVideoGeneration.running
+    || (shotVideoSetting().provider === "LibTV" && !canvasBilling?.allowed)
     || !currentShotInputPrompt() || !shotVideoResolutionState().ready;
   if (canvasView?.waitingForText && !elements.confirmGenerateShotVideo.disabled) {
     canvasView.waitingForText = false;
@@ -5685,7 +5801,7 @@ async function confirmGenerateShotVideo() {
   setShotVideoGeneratorRunning(true);
   setShotVideoStatus(`${shotVideoProviderLabel()} 正在生成 ${count} 条视频候选…`, "active");
   try {
-    await generateShotVideo(shotId, promptOverride, { count, throwOnError: true });
+    await generateShotVideo(shotId, promptOverride, { count, promptKey, throwOnError: true });
     assertWorkspaceCurrent(workspaceEpoch);
     if (promptKey !== state.shotVideoGeneration.promptKey) return;
     const actualCount = shotVideoStateItem(shotId)?.result?.videos?.length || count;
@@ -5700,6 +5816,7 @@ async function confirmGenerateShotVideo() {
   } finally {
     if (!browserWorkspace.isCurrent(workspaceEpoch) || promptKey !== state.shotVideoGeneration.promptKey) return;
     if (state.shotVideoGeneration.running) setShotVideoGeneratorRunning(false);
+    if (canvasBilling) void canvasBilling.refresh(true);
   }
 }
 
@@ -5976,6 +6093,7 @@ async function generateShotVideo(shotId, promptOverride = "", options = {}) {
   const productionContext = currentPlanProductionContext(variant.id);
   const mediaArtifactId = shotVideoArtifactId(variant.id, shotId);
   const count = Math.max(1, Math.min(4, Number(options.count) || 1));
+  const billing = storyboardCanvas && shotVideoSetting().provider === "LibTV" ? canvasBilling : null;
   setShotVideoStateItem(shotId, { status: "running", message: `正在调用 ${shotVideoProviderLabel()} · ${count} 条…`, expectedCount: count }, variant.id);
   updateShotVideoResult(shotId);
   renderShotVideoModalResults();
@@ -5988,6 +6106,11 @@ async function generateShotVideo(shotId, promptOverride = "", options = {}) {
     if (!referenceValidation.ok) throw new Error(referenceValidation.message);
     const referenceAssets = await collectAllReferenceAssets(shotId);
     assertWorkspaceCurrent(workspaceEpoch);
+    if (billing || (storyboardCanvas && shotVideoSetting().provider === "LibTV")) {
+      if (!billing || billing !== canvasBilling || options.promptKey !== state.shotVideoGeneration.promptKey) throw Error("本镜模型已变化，请核对新的积分报价。");
+      await billing.verify(shotId, "video", count);
+      assertWorkspaceCurrent(workspaceEpoch);
+    }
     const created = await createDurableTask("shotVideo", withModelOverrides({
       ...globalCharacterBoundaryContext(),
       variantId: variant.id,
@@ -7026,15 +7149,45 @@ function writeShotVideoResolutionChoice(setting, value) {
 
 // 当前视频模型的分辨率：能选哪些、服务端默认值（来自 /api/health）、这个标签页选了什么、能不能直接生成。
 // 服务端配的默认值不适用于这个模型时不替换成别的值，要求先明确选一个（ready=false）。
+const libTvResolutions = new Map();
+function loadLibTvResolutions(model) {
+  if (!model || libTvResolutions.has(model)) return;
+  libTvResolutions.set(model, {});
+  void fetch("/api/libtv/video-resolutions?model=" + encodeURIComponent(model)).then(async response => {
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "无法读取 LibTV 分辨率。");
+    libTvResolutions.set(model, data);
+  }).catch(error => {
+    libTvResolutions.set(model, { error: error.message });
+  }).finally(() => {
+    const current = shotVideoSetting();
+    if (current.provider === "LibTV" && current.model === model) {
+      renderShotVideoResolutionControl();
+      if (storyboardCanvas) syncCanvasGenerateButton();
+    }
+  });
+}
+function canvasFormatOptions(ratios, formats, ratio) {
+  if (!formats) return {ratios, sizes:[], supported:ratios.includes(ratio)};
+  const supports = (format, value) => !format.ratios || format.ratios.includes(value);
+  const declared = formats.flatMap(format => format.ratios || ratios).filter(isMediaOutputAspectRatio);
+  const allowed = [...new Set(declared)];
+  const sizes = [...new Set(formats.filter(format => supports(format,ratio)).flatMap(format => format.sizes))];
+  return {ratios:allowed, sizes, supported:allowed.includes(ratio)};
+}
+
 function shotVideoResolutionState(setting = shotVideoSetting()) {
   const provider = setting.provider;
   const model = setting.model || "";
-  const options = shotVideoResolutionOptions(provider, model);
-  const defaultInfo = state.providers?.[provider]?.resolutionDefaults?.[model] || null;
-  const ratios = ["16:9", "9:16"];
+  const intent = provider === "LibTV" && allReferenceAssetDescriptors(state.shotVideoGeneration.shotId).length ? "reference" : "generate";
+  const catalog = provider === "LibTV" && libTvResolutions.get(model);
+  const formats = catalog?.formats?.[intent];
   const plan = storyboardCanvas && shotFrameContext(state.shotVideoGeneration.shotId)?.plan;
-  const ratioUnsupported = Boolean(storyboardCanvas && !ratios.includes(canvasVideoRatio(plan)));
-  if (!options.length) return { setting, options, defaultInfo, ratios, ratioUnsupported, defaultValue: "", selected: "", explicit: false, ready:!ratioUnsupported };
+  const platform = canvasFormatOptions(["16:9","9:16"], formats, canvasVideoRatio(plan));
+  const options = provider === "LibTV" ? formats && storyboardCanvas ? platform.sizes : catalog?.[intent] || [] : shotVideoResolutionOptions(provider, model);
+  const ratioUnsupported = Boolean(storyboardCanvas && !platform.supported && !(provider === "LibTV" && !formats));
+  const defaultInfo = state.providers?.[provider]?.resolutionDefaults?.[model] || null;
+  if (!options.length) return { setting, options, defaultInfo, ratios:platform.ratios, ratioUnsupported, defaultValue: "", selected: "", explicit: false, ready:!ratioUnsupported };
   const defaultValue = defaultInfo && !defaultInfo.error ? defaultInfo.value || "" : "";
   const key = provider + ":" + model;
   const saved = state.shotVideoGeneration.canvasResolutions || {};
@@ -7047,7 +7200,7 @@ function shotVideoResolutionState(setting = shotVideoSetting()) {
     defaultValue,
     selected: explicit ? remembered : defaultValue,
     explicit,
-    ratios, ratioUnsupported,
+    ratios:platform.ratios, ratioUnsupported,
     ready: !ratioUnsupported && (explicit || !defaultInfo?.error)
   };
 }
@@ -7090,13 +7243,17 @@ function renderCanvasVideoParameters(resolution = shotVideoResolutionState()) {
   const [ratio, size, count] = videoCanvasParameterGroups(resolution);
   trigger.innerHTML = canvasParameterSummary([ratio.value, size.value.toUpperCase() || (resolution.ready ? "默认" : "选分辨率"), count.value + " 条"], escape);
   refreshCanvasParameterMenu(trigger);
+  void canvasBilling?.refresh();
 }
 
 function renderShotVideoResolutionControl(resolution = shotVideoResolutionState()) {
   const hint = elements.shotVideoResolutionHint;
+  if (resolution.setting.provider === "LibTV") loadLibTvResolutions(resolution.setting.model);
   if (!resolution.options.length) {
     elements.shotVideoResolutionField.classList.add("hidden");
-    hint.textContent = resolution.setting.provider === "MetaAI"
+    hint.textContent = resolution.setting.provider === "LibTV"
+      ? (libTvResolutions.get(resolution.setting.model)?.error || "使用 LibTV 当前模型和模式的默认分辨率，消耗已连接账户的积分。")
+      : resolution.setting.provider === "MetaAI"
       ? "请保持已连接的 Meta AI 标签页打开。参考图和 MP4、MOV 将随提示词发送，成片显示实测尺寸和时长。"
       : "当前视频模型没有分辨率参数，本次请求不发送分辨率。";
     hint.className = "shot-video-resolution-hint";
@@ -7115,6 +7272,9 @@ function renderShotVideoResolutionControl(resolution = shotVideoResolutionState(
   if (!resolution.ready) {
     hint.textContent = resolution.ratioUnsupported ? shotVideoResolutionNotReadyText(resolution) : `服务端配置的默认分辨率不能用于这个模型：${defaultInfo.error}。请先选一个分辨率。`;
     hint.className = "shot-video-resolution-hint warn";
+  } else if (resolution.setting.provider === "LibTV") {
+    hint.textContent = "分辨率取自 LibTV 当前模型。留空使用平台默认值，生成消耗已连接账户的积分。";
+    hint.className = "shot-video-resolution-hint";
   } else if (resolution.setting.provider === "LocalH3") {
     const turbo = localH3ModelPreset(resolution.setting.model)?.lora
       ? `现在选的是加速档（LoRA ${localH3ModelPreset(resolution.setting.model).steps} 步）：约快 2.5 倍，只实测过一镜，画面可能和 20 步有出入。`
@@ -7180,11 +7340,27 @@ function shotVideoGeneratedAtText(value) {
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 function imageGenerationSetting() {
-  const setting = effectiveStageSetting("imageGeneration");
-  return {provider: "Jimeng", model: setting.model || state.imageModel};
+  const effective = effectiveStageSetting("imageGeneration");
+  const provider = effective.provider || state.imageProvider || "Jimeng";
+  const fallbackModel = provider === "LibTV" ? "lib-image-2" : "doubao-seedream-5-0-260128";
+  const model = effective.model
+    || (provider === state.imageProvider ? state.imageModel : "")
+    || state.providers?.[provider]?.defaultModel
+    || fallbackModel;
+  return { provider, model };
 }
-
+function imageGenerationProviderConfigured(provider = imageGenerationSetting().provider) {
+  if (Object.hasOwn(state.providers || {}, provider)) {
+    return Boolean(state.providers[provider]?.configured);
+  }
+  const serverDefaultProvider = state.modelStages?.imageGeneration?.provider || state.imageProvider;
+  return provider === serverDefaultProvider ? Boolean(state.imageProviderConfigured) : false;
+}
 function canvasModelName(stage, provider, model) {
+  if (provider === "LibTV") {
+    const catalog = stage === "imageGeneration" ? state.providers.LibTV?.images : state.providers.LibTV?.videos;
+    return catalog?.find(item => item.id === model)?.name || model;
+  }
   if (provider === "Seedance" && MODEL_OPTION_CATALOG.Seedance.shotVideo.includes(model)) {
     return "Seedance 2.0" + (model.includes("-fast-") ? " Fast" : model.includes("-mini-") ? " Mini" : "");
   }
@@ -7203,7 +7379,9 @@ function canvasMediaModelOptions(stageKey) {
   const stage = mediaModelStages.find(item => item.key === stageKey);
   const current = stageKey === "shotVideo" ? shotVideoSetting() : imageGenerationSetting();
   const sources = { Seedance: "火山方舟", Jimeng: "即梦", LocalH3: "本地 H3", MetaAI: "Meta AI" };
+  const catalog = modelCatalogFor("LibTV", stageKey);
   return modelRoutesForStages([stage])
+    .filter(({ provider, model }) => provider !== "LibTV" || (state.providers.LibTV?.connected && catalog.includes(model)))
     .map(({ provider, model }) => ({
       provider, model, name: canvasModelName(stageKey, provider, model), source: sources[provider] || provider,
       icon: mediaModelIcon(provider, model, stageKey), current: provider === current.provider && model === current.model
@@ -7216,6 +7394,7 @@ function openCanvasMediaModels(stage, trigger) {
     label: stage === "shotVideo" ? "视频模型" : "图片模型",
     options: () => canvasMediaModelOptions(stage),
     select: item => applyCanvasMediaModel(stage, item),
+    connect: state.providers.LibTV?.connected ? null : connectLibTvAccount,
     escape
   });
 }
@@ -7228,6 +7407,37 @@ function applyCanvasMediaModel(stage, { provider, model }) {
   applyModelOverrides(next);
 }
 
+let libTvConnecting = false;
+async function connectLibTvAccount(report) {
+  if (libTvConnecting) return;
+  const popup = window.open("about:blank", "_blank", "popup,width=640,height=780");
+  if (!popup) { report("请允许弹出窗口，再点击连接 LibTV 账户。"); return; }
+  popup.opener = null;
+  libTvConnecting = true;
+  try {
+    const response = await fetch("/api/libtv/connect", { method: "POST" });
+    const result = await response.json();
+    if (!response.ok || !result.url) throw new Error(result.error || "无法发起 LibTV 登录。");
+    popup.location.replace(result.url);
+    report("请在 LibTV 窗口中完成授权…");
+    const deadline = Date.now() + 600000;
+    while (Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 1600));
+      const status = await fetch("/api/libtv/status");
+      const catalog = await status.json();
+      if (!status.ok) throw new Error(catalog.error || "读取 LibTV 账户失败。");
+      if (catalog.connected) {
+        state.providers.LibTV = { ...catalog, configured: true, reachable: true };
+        popup.close();
+        report("已连接 LibTV");
+        return;
+      }
+      if (popup.closed) break;
+    }
+    throw new Error("LibTV 授权尚未完成，请重新选择 LibTV。");
+  } catch (error) { report(error.message); }
+  finally { libTvConnecting = false; }
+}
 function openModelSettings() {
   setModelSettingsStatus("");
   renderModelSettings();
@@ -7756,12 +7966,16 @@ function applyEffectiveModelState() {
   const analysis = effectiveStageSetting("analysis");
   const story = effectiveStageSetting("fullStory");
   const animation = effectiveStageSetting("animationPlan");
+  const image = imageGenerationSetting();
   state.analysisProvider = analysis.provider || "MiMo";
   state.analysisModel = analysis.model || "mimo-v2.5";
   state.storyProvider = story.provider || state.analysisProvider;
   state.storyModel = story.model || state.analysisModel;
   state.animationProvider = animation.provider || state.storyProvider;
   state.animationModel = animation.model || state.storyModel;
+  state.imageProvider = image.provider;
+  state.imageModel = image.model;
+  state.imageProviderConfigured = imageGenerationProviderConfigured(image.provider);
   const media = analysisMediaSettings();
   state.mediaMode = media.mediaMode;
   state.nativeVideoMaxBytes = media.nativeVideoMaxBytes;
@@ -7791,6 +8005,7 @@ function modelOptionsForStage(stage, provider, selectedModel = "", defaultSettin
   const key = typeof stage === "string" ? stage : stage.key;
   if (!providerAllowedForStage(provider, key)) return [];
   const catalog = modelCatalogFor(provider, key);
+  if (provider === "LibTV") return uniqueModels([selectedModel, ...catalog]);
   const providerModels = Array.isArray(state.providers?.[provider]?.modelIds) ? state.providers[provider].modelIds : [];
   const candidates = [
     selectedModel,
@@ -7805,6 +8020,10 @@ function modelOptionsForStage(stage, provider, selectedModel = "", defaultSettin
   return filtered.length ? filtered : uniqueModels(catalog);
 }
 function modelCatalogFor(provider, stageKey) {
+  if (provider === "LibTV") {
+    const list = stageKey === "imageGeneration" ? state.providers?.LibTV?.images : state.providers?.LibTV?.videos;
+    return (list || []).map(item => item.id);
+  }
   const catalog = MODEL_OPTION_CATALOG[provider] || {};
   if (catalog[stageKey]) return catalog[stageKey];
   if (MEDIA_INPUT_MODEL_STAGES.has(stageKey)) return catalog.media || catalog.text || [];
@@ -7812,16 +8031,22 @@ function modelCatalogFor(provider, stageKey) {
 }
 function providerDefaultModel(provider, stageKey) {
   const catalog = modelCatalogFor(provider, stageKey);
+  if (provider === "LibTV") {
+    const tested = stageKey === "imageGeneration" ? "lib-image-2" : "star-video2-mini";
+    return catalog.includes(tested) ? tested : catalog[0] || "";
+  }
   return catalog[0] || state.providers?.[provider]?.defaultModel || "";
 }
 function modelAllowedForStage(model, provider, stageKey) {
   if (!model) return false;
   if (!providerAllowedForStage(provider, stageKey)) return false;
+  if (provider === "LibTV") return typeof model === "string" && model.length <= 150;
   if (stageKey === "shotVideo") return modelCatalogFor(provider, stageKey).includes(model);
   if (provider !== "Qwen" || !MEDIA_INPUT_MODEL_STAGES.has(stageKey)) return true;
   return !isKnownQwenTextOnlyModel(model) && /(?:plus|vl|omni)/iu.test(model);
 }
 function providerAllowedForStage(provider, stageKey) {
+  if (provider === "LibTV") return ["imageGeneration","shotVideo"].includes(stageKey);
   const mediaStage = mediaModelStages.find(stage => stage.key === stageKey);
   if (mediaStage) return mediaStage.providers.includes(provider);
   if (provider === "Gemini" && ["directorAgent", "imageGeneration", "shotVideo"].includes(stageKey)) return false;

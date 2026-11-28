@@ -402,6 +402,8 @@ Node 重启仍是明确边界：Prompt、Data URL、Base64 和完整请求体不
 
 分镜里的每个镜头可以生成 1–4 个候选视频。页面“模型设置”中的“镜头视频”阶段可在 Seedance 2.0、MiniMax H3、本地 H3（ComfyUI）与 Meta AI（本机标签页）之间切换，默认 Seedance。生成模式只有 `all_reference`（全能参考）：图片、视频和音频只是人物、场景、动作、运镜、节奏或声音参考，不被解释为精确首尾帧；Seedance 2.0 与 MiniMax H3 使用官方 R2V 角色 `reference_image`、`reference_video`、`reference_audio`，不得与 `first_frame` / `last_frame` 混用。请求中的 `generationMode` 是模式权威字段，只接受 `all_reference`，其他值明确失败，不会根据缺失字段、provider、模型名或素材存在性推断或改写。分镜是旧 2.0/3.0 时视频请求以 409 拒绝。
 
+**LibTV 账户积分生图与视频**可在分镜画布的图片或视频节点模型菜单中选择。首次使用在官方页面授权，模型目录从当前账户读取。人物图、场景图和带参考素材的镜头视频可直接取回项目。本机分镜画布可通过 Chrome 积分扩展显示官网余额及本次预计消耗，余额不足时禁用生成按钮。用法、实测扣分和适用模式见 [LibTV 接入说明](docs/libtv-media.md)。
+
 **Meta AI 网页视频**使用已登录的 Chrome 标签页。在 Mac 启动本地 Muse 接口，在目标 Meta AI 页点击 M 扩展，看到 ON 后，在「模型设置 → 镜头视频」选「Meta AI（本机标签页）」并应用。打开一个分镜，确认参考素材和提示词，点击「用 Meta AI 生成」。具体能力和连接方式见 [Meta AI 镜头视频](docs/meta-ai-shot-video.md)。
 
 **升级注意**：可灵（Kling）与自定义 VideoHTTP 已于 2026-10-11 删除，`.env` 里 `SHOT_VIDEO_PROVIDER` 还写着 `Kling` / `VideoHTTP`、或者还配着 `VIDEO_HTTP_CONFIG` 时服务启动会明确失败（不会悄悄改用 Seedance），请把 `SHOT_VIDEO_PROVIDER` 改成 `Seedance`、`MiniMax` 或 `LocalH3`，并删掉 `VIDEO_HTTP_CONFIG`（Seedance / MiniMax 的配置文件写在 `SEEDANCE_VIDEO_CONFIG` / `MINIMAX_VIDEO_CONFIG`）。

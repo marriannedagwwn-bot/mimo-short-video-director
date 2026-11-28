@@ -145,6 +145,14 @@ async function executeRequest(request, options, config) {
   if (config.bodyTemplates?.[request.capability] || config.bodyTemplate) {
     throw new Error("供应商配置里的 bodyTemplate / bodyTemplates 只用于已删除的自定义 VideoHTTP 供应商，Seedance / MiniMax / 本地 H3 不支持自定义请求体模板。");
   }
+  if (config.videoProvider === "LibTV") {
+    const { generateLibTvVideo } = await import("../src/libtv-media.js");
+    const directory = path.dirname(path.resolve(options.output));
+    if (options.lifetimeFile) await requireWorkspaceMediaDirectory(directory, options.lifetimeFile);
+    else await fs.mkdir(directory, { recursive: true });
+    return generateLibTvVideo({ ...request, outputPath: options.output }, request.libTvRunId, new Map(),
+      () => assertWorkspaceMediaLifetime(options.lifetimeFile));
+  }
   if (config.videoProvider === "MetaAI") return executeMetaVideo(request, options);
   if (config.videoProvider === "LocalH3") return executeLocalH3Request(request, options, config);
   const endpoint = endpointFor(request.capability, config);

@@ -48,7 +48,7 @@ test("镜头视频：分辨率不合法时在建任务之前就 400；合法值�
     const removedProvider = await post(runtime, shotInput({ modelOverrides: { shotVideo: { provider: "Kling", model: "kling-v2-1" } }, resolution: "720p" }));
     assert.equal(removedProvider.status, 400);
     assert.equal(removedProvider.json.code, "SHOT_VIDEO_CONFIG_INVALID");
-    assert.match(removedProvider.json.error, /不支持镜头视频供应商“Kling”：只支持 Seedance、MiniMax、LocalH3（本地 H3）或 Meta AI/u);
+    assert.match(removedProvider.json.error, /不支持镜头视频供应商“Kling”：只支持 Seedance、MiniMax、LocalH3（本地 H3）、Meta AI 或 LibTV/u);
     // 本地 H3（2026-10-25）：只有 768P；第一版不接参考视频。两者都在建任务之前 400。
     const localH3 = { provider: "LocalH3", model: "minimax_h3_ref2va_pruned_int8_convrot" };
     const local2K = await post(runtime, shotInput({ modelOverrides: { shotVideo: localH3 }, resolution: "2K" }));

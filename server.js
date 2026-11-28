@@ -1,6 +1,9 @@
 import http from "node:http";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { finishLibTvLogin, libTvCatalog, libTvImageFormats, libTvVideoResolutions, localLibTvRequest, startLibTvLogin } from "./src/libtv-connection.js";
+import { libTvImageClient } from "./src/libtv-media.js";
+import { isMediaOutputAspectRatio } from "./public/animation-plan-settings.js";
 import { CANVAS_IMAGE_RATIOS, canvasImageRatioFromSize, jimengCanvasDimensions } from "./public/canvas-image-dimensions.js";
 import { pipeline } from "node:stream/promises";
 import { metaVideoReferenceIssue } from "./public/meta-video.js";
@@ -213,6 +216,8 @@ const qwenClient = config.qwen.enabled ? new QwenClient(config.qwen) : null;
 const deepseekClient = config.deepseek.enabled ? new DeepSeekClient(config.deepseek) : null;
 // 构造时校验 CLAUDE_API_EFFORT，写错就在这里启动失败，不回退。
 const claudeClient = config.claude.enabled ? new ClaudeClient(config.claude) : null;
+const defaultImageProvider = "Jimeng";
+const defaultImageModel = config.jimeng.model;
 const jimengClient = config.jimeng.enabled ? new JimengImageClient(config.jimeng) : null;
 const stageDefaults = buildStageDefaults(config, { mimoClient, qwenClient });
 const modelStages = buildModelStages(stageDefaults, config);
@@ -478,12 +483,11 @@ const routes = {
     const generated = await generateShotVideo({
       ...request,
       visualGuardrails,
-      aspectRatio: body.outputAspectRatio === undefined
-        ? productionMedia?.planAspectRatio || requireAnimationPlanAspectRatio(body.aspectRatio || "9:16", "aspectRatio")
-        : requireAnimationPlanAspectRatio(body.outputAspectRatio, "outputAspectRatio"),
+      aspectRatio: body.outputAspectRatio === undefined ? productionMedia.planAspectRatio : requiredVideoOutputRatio(body.outputAspectRatio, setting),
       videoProvider: setting.provider,
       videoModel: setting.model,
       ...(productionMedia ? {
+        libTvRunId: productionMedia.runId,
         outputRoot: productionMedia.videoOutputRoot,
         publicBasePath: productionMedia.videoPublicBasePath,
         filenamePrefix: productionMedia.filenamePrefix,
@@ -1462,24 +1466,13 @@ function characterReferenceRefineTaskDefinition({ projectId, runId, input }) {
   });
 }
 
-function canvasImageOutput(input, defaultPixels) {
-  const { outputAspectRatio: ratio, imageSize: tier } = input;
-  if (ratio === undefined && tier === undefined) return {};
-  if (ratio !== undefined && !CANVAS_IMAGE_RATIOS.includes(ratio)) {
-    throw new ProductionStateError("图片输出画幅无效。", { code: "IMAGE_RATIO_INVALID", httpStatus: 400 });
-  }
-  const size = jimengCanvasDimensions(ratio || canvasImageRatioFromSize(defaultPixels), tier ?? "2K");
-  if (!size) throw new ProductionStateError("所选生图模型不支持这个分辨率。", { code: "IMAGE_SIZE_INVALID", httpStatus: 400 });
-  return { size };
-}
-
 function characterReferenceImagesTaskDefinition({ projectId, runId, input }) {
-  const sizeOverride = canvasImageOutput(input, config.jimeng.size);
   const variantId = safeIdentifier(input.variantId || input.selectedVariantId, "variantId");
   const roleIndex = requireNonNegativeInteger(input.roleIndex, "roleIndex");
   const artifactId = `characterImages:${variantId}:${roleIndex}`;
   const planArtifactId = `animationPlan:${variantId}`;
-  const imageModel = modelOverrideFor(input, "imageGeneration") || config.jimeng.model;
+  const imageSetting = resolveImageGenerationSetting(input);
+  const sizeOverride = canvasImageOutput(input, imageSetting, config.jimeng.size);
   return {
     projectId,
     runId,
@@ -1487,7 +1480,7 @@ function characterReferenceImagesTaskDefinition({ projectId, runId, input }) {
     pool: "media",
     targetArtifactIds: [artifactId],
     dependencyIds: [planArtifactId],
-    modelSnapshot: { imageGeneration: { provider: "Jimeng", model: imageModel } },
+    modelSnapshot: { imageGeneration: { provider: imageSetting.provider, model: imageSetting.model } },
     prepare: async ({ run }) => {
       const entry = isStoryEntryRun(run) ? trustedStoryEntryContext(run) : null;
       if (entry) assertNoVideoUpstreamCopies(input);
@@ -1516,7 +1509,7 @@ function characterReferenceImagesTaskDefinition({ projectId, runId, input }) {
         );
       }
       assertCompatibleProductionContext(input.productionContext, { projectId, runId, entry: planEntry });
-      const count = Math.max(1, Math.min(config.jimeng.maxImages, Math.round(Number(input.count) || 1)));
+      const count = Math.max(1, Math.min(imageSetting.maxImages, Math.round(Number(input.count) || 1)));
       const prompt = String(input.prompt || "").trim()
         || buildCharacterReferenceImagePrompt(characterReference, count, {
           withReferenceImage: Boolean(input.referenceImageDataUrl),
@@ -1542,7 +1535,8 @@ function characterReferenceImagesTaskDefinition({ projectId, runId, input }) {
             selectedVariant: requireCurrentArtifact(run, `variant:${variantId}`).content
           }),
           productionContext: productionContextForLineage(projectId, runId, planEntry.lineage),
-          imageModel,
+          imageProvider: imageSetting.provider,
+          imageModel: imageSetting.model,
           artifactId,
           roleIndex
         },
@@ -1551,11 +1545,12 @@ function characterReferenceImagesTaskDefinition({ projectId, runId, input }) {
           count,
           promptDigest: contentDigest(prompt),
           referenceImageDigest: contentDigest(String(input.referenceImageDataUrl || "")),
-          model: imageModel
+          provider: imageSetting.provider,
+          model: imageSetting.model
         },
         targetArtifactIds: [artifactId],
         dependencyIds: [planArtifactId],
-        modelSnapshot: { imageGeneration: { provider: "Jimeng", model: imageModel } },
+        modelSnapshot: { imageGeneration: { provider: imageSetting.provider, model: imageSetting.model } },
         progress: { expectedCount: count, readyCount: 0, results: [], promptDigest: contentDigest(prompt) }
       };
     },
@@ -1566,7 +1561,7 @@ function characterReferenceImagesTaskDefinition({ projectId, runId, input }) {
 // 场景参考图（空景）任务：照 characterReferenceImages 的规格。地点按序号从冻结的分镜里取，同名地点拒绝；
 // 提示词由页面传来（预览框可编辑），没传就用 public/location-reference-prompt.js 那一份；不带角色。
 // 可选的 referenceLocationIndex（2026-10-26）指定另一个已设场景参考图的地点，那张图由这里从冻结的分镜里取、
-// 随请求发给即梦；页面只传序号、不传图。不传时与原来一样不带参考图。
+// 随请求发给生图模型；页面只传序号、不传图。不传时与原来一样不带参考图。
 function locationReferenceImagesTaskDefinition({ projectId, runId, input }) {
   const variantId = safeIdentifier(input.variantId || input.selectedVariantId, "variantId");
   const locationIndex = requireNonNegativeInteger(input.locationIndex, "locationIndex");
@@ -1575,7 +1570,7 @@ function locationReferenceImagesTaskDefinition({ projectId, runId, input }) {
     : requireNonNegativeInteger(input.referenceLocationIndex, "referenceLocationIndex");
   const artifactId = `locationImages:${variantId}:${locationIndex}`;
   const planArtifactId = `animationPlan:${variantId}`;
-  const imageModel = modelOverrideFor(input, "imageGeneration") || config.jimeng.model;
+  const imageSetting = resolveImageGenerationSetting(input);
   return {
     projectId,
     runId,
@@ -1583,7 +1578,7 @@ function locationReferenceImagesTaskDefinition({ projectId, runId, input }) {
     pool: "media",
     targetArtifactIds: [artifactId],
     dependencyIds: [planArtifactId],
-    modelSnapshot: { imageGeneration: { provider: "Jimeng", model: imageModel } },
+    modelSnapshot: { imageGeneration: { provider: imageSetting.provider, model: imageSetting.model } },
     prepare: async ({ run }) => {
       const planEntry = requireCurrentArtifact(run, planArtifactId);
       assertSupportedAnimationPlan(planEntry.content);
@@ -1599,14 +1594,14 @@ function locationReferenceImagesTaskDefinition({ projectId, runId, input }) {
           httpStatus: 409
         });
       }
-      const defaultSize = locationImageSize(plan.productionStrategy?.targetAspectRatio);
-      const size = canvasImageOutput(input, defaultSize).size || defaultSize;
+      const size = locationImageSize(plan.productionStrategy?.targetAspectRatio);
       if (!size) {
         throw new ProductionStateError("分镜画幅不是 16:9 或 9:16，定不了场景图尺寸。", { code: "TASK_LOCATION_ASPECT_RATIO_INVALID", httpStatus: 409 });
       }
+      const sizeOverride = canvasImageOutput(input, imageSetting, size);
       const referenceSource = referenceLocationIndex === null ? null : requireLocationReferenceSource(plan, locationIndex, referenceLocationIndex);
       assertCompatibleProductionContext(input.productionContext, { projectId, runId, entry: planEntry });
-      const count = Math.max(1, Math.min(LOCATION_IMAGE_MAX_COUNT, config.jimeng.maxImages, Math.round(Number(input.count) || 1)));
+      const count = Math.max(1, Math.min(LOCATION_IMAGE_MAX_COUNT, imageSetting.maxImages, Math.round(Number(input.count) || 1)));
       const prompt = String(input.prompt || "").trim() || buildLocationReferenceImagePrompt({
         location,
         characterNames: plan.productionStrategy?.characterNames,
@@ -1624,20 +1619,24 @@ function locationReferenceImagesTaskDefinition({ projectId, runId, input }) {
           locationName: location.name,
           ...(referenceSource ? { referenceLocationName: referenceSource.location.name, referenceImageDataUrl } : {}),
           size,
+          ...sizeOverride,
           productionContext: productionContextForLineage(projectId, runId, planEntry.lineage),
-          imageModel,
+          imageProvider: imageSetting.provider,
+          imageModel: imageSetting.model,
           artifactId
         },
         idempotencyInput: {
           count,
           promptDigest: contentDigest(prompt),
           size,
-          model: imageModel,
+          ...sizeOverride,
+          provider: imageSetting.provider,
+          model: imageSetting.model,
           ...(referenceSource ? { referenceImageDigest: contentDigest(referenceImageDataUrl) } : {})
         },
         targetArtifactIds: [artifactId],
         dependencyIds: [planArtifactId],
-        modelSnapshot: { imageGeneration: { provider: "Jimeng", model: imageModel } },
+        modelSnapshot: { imageGeneration: { provider: imageSetting.provider, model: imageSetting.model } },
         progress: { expectedCount: count, readyCount: 0, results: [], promptDigest: contentDigest(prompt) }
       };
     },
@@ -1666,8 +1665,51 @@ function requireLocationReferenceSource(plan, locationIndex, referenceLocationIn
   return source;
 }
 
+function resolveImageGenerationSetting(body = {}) {
+  const rawOverride = body?.modelOverrides?.imageGeneration;
+  if (rawOverride !== undefined && (!rawOverride || typeof rawOverride !== "object" || Array.isArray(rawOverride))) {
+    throw new JimengImageConfigError("图片生成模型覆盖格式无效。");
+  }
+  const requestedProvider = String(rawOverride?.provider || "").trim();
+  const provider = requestedProvider ? ["LibTV", "Jimeng"].find(name => name.toLowerCase() === requestedProvider.toLowerCase()) : defaultImageProvider;
+  if (requestedProvider && !provider) {
+    throw new JimengImageConfigError(`不支持的图片生成供应商「${requestedProvider}」，只支持 即梦和 LibTV。`);
+  }
+  const overrideModel = String(rawOverride?.model || "").trim();
+  if (provider === "LibTV") return { provider, model: overrideModel || "lib-image-2", maxImages: 4 };
+  return {
+    provider: "Jimeng",
+    model: overrideModel || config.jimeng.model,
+    maxImages: config.jimeng.maxImages
+  };
+}
+
+function canvasImageOutput(input, setting, defaultPixels) {
+  const { outputAspectRatio:ratio, imageSize:tier } = input;
+  if (ratio === undefined && tier === undefined) return {};
+  if (ratio !== undefined && !(setting.provider === "LibTV" ? isMediaOutputAspectRatio(ratio) : CANVAS_IMAGE_RATIOS.includes(ratio))) {
+    throw new ProductionStateError("图片输出画幅无效。", {code:"IMAGE_RATIO_INVALID", httpStatus:400});
+  }
+  if (setting.provider === "Jimeng") {
+    const size = jimengCanvasDimensions(ratio || canvasImageRatioFromSize(defaultPixels), tier ?? "2K");
+    if (size) return {size};
+  } else if (tier === undefined || (typeof tier === "string" && tier.length > 0 && tier.length <= 24)) {
+    return {...(ratio ? {size:ratio} : {}), ...(tier ? {imageSize:tier} : {})};
+  }
+  throw new ProductionStateError("所选生图模型不支持这个分辨率。", {code:"IMAGE_SIZE_INVALID", httpStatus:400});
+}
+
+function requireConfiguredImageClient(provider = defaultImageProvider) {
+  if (provider === "LibTV") return libTvImageClient;
+  if (!jimengClient) {
+    throw new JimengImageConfigError("未配置即梦文生图服务。请在 .env 中设置 JIMENG_API_KEY。");
+  }
+  return jimengClient;
+}
+
 async function executeCharacterReferenceImagesTask(input, context) {
-  if (!jimengClient) throw new JimengImageConfigError("未配置即梦文生图服务。请在 .env 中设置 JIMENG_API_KEY。");
+  const imageProvider = input.imageProvider || defaultImageProvider;
+  const client = requireConfiguredImageClient(imageProvider);
   const productionMedia = await resolveProductionMediaContext({ productionContext: input.productionContext }, { required: true });
   const visualGuardrails = verifyBoundaryForMedia(productionMedia, input);
   const boundaryWarnings = [
@@ -1676,11 +1718,14 @@ async function executeCharacterReferenceImagesTask(input, context) {
       characterName: input.characterReference?.characterName || ""
     })
   ].filter(Boolean);
-  const { ready, failed, usage } = await streamJimengImagesIntoTask({
+  const { ready, failed, usage } = await streamImageGenerationIntoTask({
+    client,
+    imageProvider,
     input,
     context,
     productionMedia,
     request: {
+      ...(input.imageSize ? { imageSize:input.imageSize } : {}),
       referenceImageDataUrl: input.referenceImageDataUrl,
       characterReference: input.characterReference,
       ...(input.size ? {size:input.size} : {}),
@@ -1723,16 +1768,20 @@ async function executeCharacterReferenceImagesTask(input, context) {
   };
 }
 
-// 场景参考图（空景，2026-10-25）：按分镜里的地点设计用即梦生成没有人的空景，结果存进
+// 场景参考图（空景，2026-10-25）：按分镜里的地点设计生成没有人的空景，结果存进
 // locationImages:<variantId>:<地点序号>；用户在页面上挑一张「设为场景参考图」才写进分镜。
 async function executeLocationReferenceImagesTask(input, context) {
-  if (!jimengClient) throw new JimengImageConfigError("未配置即梦文生图服务。请在 .env 中设置 JIMENG_API_KEY。");
+  const imageProvider = input.imageProvider || defaultImageProvider;
+  const client = requireConfiguredImageClient(imageProvider);
   const productionMedia = await resolveProductionMediaContext({ productionContext: input.productionContext }, { required: true });
-  const { ready, failed, usage } = await streamJimengImagesIntoTask({
+  const { ready, failed, usage } = await streamImageGenerationIntoTask({
+    client,
+    imageProvider,
     input,
     context,
     productionMedia,
     request: {
+      ...(input.imageSize ? { imageSize:input.imageSize } : {}),
       count: input.count,
       prompt: input.prompt,
       model: input.imageModel,
@@ -1773,13 +1822,13 @@ async function executeLocationReferenceImagesTask(input, context) {
   };
 }
 
-// 即梦流式出图：收图 → 落盘 → 心跳。角色参考图与场景参考图共用，2026-10-25 从角色图执行器里
-// 原样抽出，角色图的行为与结果形状不变（resultFields 插在 imageIndex 之后，与原来的键顺序一致）。
-async function streamJimengImagesIntoTask({ input, context, productionMedia, request, fileLabel, outputFormat = "", resultFields, codes }) {
+// 流式/并发出图：收图 → 落盘 → 心跳。角色参考图与场景参考图共用，支持 Jimeng 与 LibTV。
+async function streamImageGenerationIntoTask({ client, imageProvider, input, context, productionMedia, request, fileLabel, outputFormat = "", resultFields, codes }) {
+  if (imageProvider === "LibTV") request.libTvRunId = productionMedia.runId;
   const ready = [];
   const failed = [];
   const { usage } = await runWithUsageAccounting(
-    () => runWithDurableTaskContext(context, () => jimengClient.generateImagesStream(request, async (event) => {
+    () => runWithDurableTaskContext(context, () => client.generateImagesStream(request, async (event) => {
       if (event.type === "image_generation.partial_succeeded") {
         const image = await persistGeneratedImage(event, { characterName: fileLabel }, productionMedia, { outputFormat });
         const result = {
@@ -1787,6 +1836,7 @@ async function streamJimengImagesIntoTask({ input, context, productionMedia, req
           status: "ready",
           imageIndex: Number(event.image_index) || 0,
           ...resultFields,
+          provider: event.provider || imageProvider,
           model: event.model || input.imageModel,
           created: event.created || Math.round(Date.now() / 1000),
           size: event.size || image.size || "",
@@ -1820,7 +1870,7 @@ async function streamJimengImagesIntoTask({ input, context, productionMedia, req
         return;
       }
       if (event.error) {
-        throw new ProductionStateError(String(event.error.message || "即梦图片生成失败"), {
+        throw new ProductionStateError(String(event.error.message || "图片生成失败"), {
           code: String(event.error.code || codes.streamFailed),
           category: "provider"
         });
@@ -1861,13 +1911,19 @@ function shotVideoPromptTaskDefinition({ projectId, runId, input }) {
   });
 }
 
+function requiredVideoOutputRatio(ratio, setting) {
+  // LibTV checks the exact enum in get_model for the requested generation mode.
+  if (setting.provider === "LibTV" && isMediaOutputAspectRatio(ratio)) return ratio;
+  return requireAnimationPlanAspectRatio(ratio, "outputAspectRatio");
+}
+
 function shotVideoTaskDefinition({ projectId, runId, input }) {
   const variantId = safeIdentifier(input.variantId || input.selectedVariantId, "variantId");
   const shotId = safeIdentifier(input.shotId || input.shot?.shotId, "shotId");
   const artifactId = shotVideoArtifactIdFor(variantId, shotId);
   const planArtifactId = `animationPlan:${variantId}`;
   const setting = shotVideoRequestSetting(input);
-  if (input.outputAspectRatio !== undefined) requireAnimationPlanAspectRatio(input.outputAspectRatio, "outputAspectRatio");
+  if (input.outputAspectRatio !== undefined) requiredVideoOutputRatio(input.outputAspectRatio, setting);
   const resolution = shotVideoRequestResolution(input, setting);
   // 本地 H3 第一版不接参考视频：建任务之前就 400，不建任务、不调 Context-IR。
   if (setting.provider === "MetaAI") {
@@ -2330,11 +2386,32 @@ function taskTerminalError(task) {
 const server = http.createServer(async (request, response) => {
   try {
     const url = new URL(request.url, `http://${request.headers.host || "localhost"}`);
+    if (url.pathname.startsWith("/api/libtv/")) {
+      if (!localLibTvRequest(request)) return json(response, 403, { error: "请在本机打开导演项目连接 LibTV。" });
+      response.setHeader("Cache-Control", "no-store");
+      if (url.pathname === "/api/libtv/connect" && request.method === "POST") {
+        return json(response, 200, { url: await startLibTvLogin(request.socket.localPort) });
+      }
+      if (url.pathname === "/api/libtv/status" && request.method === "GET") return json(response, 200, await libTvCatalog());
+      if (url.pathname === "/api/libtv/image-formats" && request.method === "GET") {
+        return json(response, 200, await libTvImageFormats(url.searchParams.get("model"), url.searchParams.get("reference") === "1"));
+      }
+      if (url.pathname === "/api/libtv/video-resolutions" && request.method === "GET") {
+        return json(response, 200, await libTvVideoResolutions(url.searchParams.get("model")));
+      }
+      if (url.pathname === "/api/libtv/callback" && request.method === "GET") {
+        response.setHeader("Referrer-Policy", "no-referrer");
+        await finishLibTvLogin(url.searchParams);
+        response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        return response.end("<meta charset=utf-8><title>LibTV 已连接</title><p>LibTV 已连接，可以关闭此页并返回 MiMo 短视频导演。</p>");
+      }
+      return json(response, 404, { error: "接口不存在" });
+    }
     if (await handleBrowserWorkspace(request, response, url)) return;
     if (await handleProductionPackageDownload(request, response, url)) return;
     if (request.method === "GET" && url.pathname === "/api/health") {
       const [providerHealth, stageHealth, imageProvider] = await Promise.all([
-        healthByProvider(clients, config),
+        healthByProvider(clients, config, localLibTvRequest(request)),
         healthByStage(clients, stageDefaults),
         jimengClient ? jimengClient.checkHealth() : { reachable: false, modelAvailable: false, status: 0 }
       ]);
@@ -2775,7 +2852,7 @@ function stageSetting(provider, model, maxCompletionTokens) {
   };
 }
 
-async function healthByProvider(clients, config) {
+async function healthByProvider(clients, config, localAccountAccess = false) {
   const entries = await Promise.all(Object.entries({
     MiMo: { client: clients.MiMo, model: config.mimo.model, media: mediaSettingsForProvider("MiMo", config) },
     Qwen: { client: clients.Qwen, model: config.qwen.model, media: mediaSettingsForProvider("Qwen", config) },
@@ -2797,6 +2874,12 @@ async function healthByProvider(clients, config) {
     }];
   }));
   const videoCatalog = shotVideoProviderCatalog();
+  if (localAccountAccess) {
+    try {
+      const catalog = await libTvCatalog();
+      Object.assign(videoCatalog.LibTV, catalog, { configured: catalog.connected, reachable: catalog.connected, modelAvailable: catalog.connected });
+    } catch (error) { videoCatalog.LibTV.reason = error.message; }
+  }
   if (videoCatalog.MetaAI.configured) {
     try {
       await metaVideoStatus();
@@ -2875,11 +2958,25 @@ async function readJson(request, options = {}) {
     if (size > limit) throw new InputError("请求过大，请减少参考素材数量或尺寸");
     chunks.push(chunk);
   }
+  let body;
   try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+    body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
   } catch {
     throw new InputError("请求 JSON 格式无效");
   }
+  const route = request.url?.split("?")[0];
+  const task = route === "/api/tasks/create";
+  const input = (task ? body?.input : body) || {};
+  let mediaProvider;
+  if (route === "/api/generate-shot-video" || (task && body?.kind === "shotVideo")) {
+    mediaProvider = input.modelOverrides?.shotVideo?.provider || input.videoProvider || shotVideoDefaultSetting().provider;
+  } else if (route === "/api/generate-character-reference-images" || (task && ["characterReferenceImages", "locationReferenceImages"].includes(body?.kind))) {
+    mediaProvider = input.modelOverrides?.imageGeneration?.provider || defaultImageProvider;
+  }
+  if (String(mediaProvider || "").trim().toLowerCase() === "libtv" && !localLibTvRequest(request)) {
+    throw new ProductionStateError("请在本机使用已授权的 LibTV 账户。", { code: "LIBTV_LOCAL_ONLY", httpStatus: 403 });
+  }
+  return body;
 }
 
 function taskRequestBodyLimit(kind) {
@@ -3956,7 +4053,8 @@ async function streamCharacterReferenceImages(request, response) {
       send("progress", {
         type: "start",
         message: `角色参考图任务${created.reused ? "已重新接管" : "已创建"}…`,
-        model: created.task.modelSnapshot?.imageGeneration?.model || config.jimeng.model,
+        provider: created.task.modelSnapshot?.imageGeneration?.provider || defaultImageProvider,
+        model: created.task.modelSnapshot?.imageGeneration?.model || defaultImageModel,
         count: durableInput.count,
         prompt: durableInput.prompt
       });
@@ -3965,9 +4063,10 @@ async function streamCharacterReferenceImages(request, response) {
     }
     const productionMedia = await resolveProductionMediaContext(body, { required: true });
     const visualGuardrails = workflow.assertGlobalCharacterBoundary(body);
-    if (!jimengClient) throw new JimengImageConfigError("未配置即梦文生图服务。请在 .env 中设置 JIMENG_API_KEY。");
-    const count = Math.max(1, Math.min(config.jimeng.maxImages, Math.round(Number(body.count) || 1)));
-    const imageModel = modelOverrideFor(body, "imageGeneration") || config.jimeng.model;
+    const imageSetting = resolveImageGenerationSetting(body);
+    const client = requireConfiguredImageClient(imageSetting.provider);
+    const count = Math.max(1, Math.min(imageSetting.maxImages, Math.round(Number(body.count) || 1)));
+    const imageModel = imageSetting.model;
     // 浏览器正常总会送 prompt（用户可编辑）；这里是它为空时的回退，画风取 4.0 分镜签发的
     // productionStrategy.artStyle（与浏览器预览同一份模板）。
     const prompt = String(body.prompt || "").trim()
@@ -3989,7 +4088,8 @@ async function streamCharacterReferenceImages(request, response) {
     ].filter(Boolean);
     send("progress", {
       type: "start",
-      message: `正在调用即梦 ${imageModel} 生成 ${count} 张角色参考图…`,
+      message: `正在调用 ${imageSetting.provider} ${imageModel} 生成 ${count} 张角色参考图…`,
+      provider: imageSetting.provider,
       model: imageModel,
       count,
       prompt
@@ -4001,7 +4101,8 @@ async function streamCharacterReferenceImages(request, response) {
         message: `${CHARACTER_BOUNDARY_WARNING_PREFIX}${boundaryWarnings.join("；")}`
       });
     }
-    await jimengClient.generateImagesStream({
+    await client.generateImagesStream({
+      ...(imageSetting.provider === "LibTV" ? { libTvRunId: productionMedia.runId } : {}),
       referenceImageDataUrl: body.referenceImageDataUrl,
       characterReference: body.characterReference,
       count,
@@ -4014,6 +4115,7 @@ async function streamCharacterReferenceImages(request, response) {
           type: "image",
           imageIndex: Number(event.image_index) || 0,
           characterName: body.characterReference?.characterName || "",
+          provider: event.provider || imageSetting.provider,
           model: event.model || imageModel,
           created: event.created || Math.round(Date.now() / 1000),
           size: event.size || image.size || "",
@@ -4032,11 +4134,16 @@ async function streamCharacterReferenceImages(request, response) {
         return;
       }
       if (event.type === "image_generation.completed") {
-        send("completed", { type: "completed", usage: event.usage || {}, model: event.model || imageModel });
+        send("completed", {
+          type: "completed",
+          usage: event.usage || {},
+          provider: event.provider || imageSetting.provider,
+          model: event.model || imageModel
+        });
         return;
       }
       if (event.error) {
-        send("error", streamErrorPayload(event.error, "即梦图片生成失败"));
+        send("error", streamErrorPayload(event.error, "图片生成失败"));
       }
     });
     send("done", { type: "done" });
@@ -4066,7 +4173,8 @@ async function legacyCharacterImageTaskInput(body) {
     ));
   }
   roleIndex = requireNonNegativeInteger(roleIndex, "roleIndex");
-  const count = Math.max(1, Math.min(config.jimeng.maxImages, Math.round(Number(body.count) || 1)));
+  const imageSetting = resolveImageGenerationSetting(body);
+  const count = Math.max(1, Math.min(imageSetting.maxImages, Math.round(Number(body.count) || 1)));
   const characterReference = plan.characterReferencePrompts?.[roleIndex] || body.characterReference;
   return {
     ...body,
@@ -4112,7 +4220,8 @@ async function streamDurableCharacterImageTask(initialTask, send, response, prom
     send("completed", {
       type: "completed",
       usage: task.usage || {},
-      model: task.modelSnapshot?.imageGeneration?.model || config.jimeng.model,
+      provider: task.modelSnapshot?.imageGeneration?.provider || defaultImageProvider,
+      model: task.modelSnapshot?.imageGeneration?.model || defaultImageModel,
       partialSuccess: Boolean(task.progress?.partialSuccess)
     });
     send("done", { type: "done" });
@@ -4125,13 +4234,13 @@ async function streamDurableCharacterImageTask(initialTask, send, response, prom
   });
 }
 
-// outputFormat：这次请求的图片格式（场景图用 JPEG）；不传就是即梦配置的格式，与原来相同。
+// outputFormat：这次请求的图片格式（场景图用 JPEG）；若事件自带 mime_type 则以真实返回格式为准。
 async function persistGeneratedImage(event, characterReference = {}, productionMedia = null, { outputFormat = "" } = {}) {
   const outputRoot = productionMedia?.imageOutputRoot || path.join(publicDir, "generated-images");
   const stamp = new Date().toISOString().replace(/[-:.]/gu, "").replace(/Z$/u, "");
   const name = safeSegment(characterReference.characterName || "character");
   const index = Number(event.image_index) || 0;
-  const extension = extensionForImage(outputFormat || config.jimeng.outputFormat || "png");
+  const extension = extensionForImage(extensionFromMimeType(event.mime_type) || outputFormat || config.jimeng.outputFormat || "png");
   const prefix = productionMedia?.filenamePrefix ? `${productionMedia.filenamePrefix}-` : "";
   const filename = `${prefix}${name}-reference-${stamp}-${index + 1}${extension}`;
   const file = path.join(outputRoot, filename);
@@ -4140,10 +4249,10 @@ async function persistGeneratedImage(event, characterReference = {}, productionM
     bytes = Buffer.from(stripDataUrlPrefix(event.b64_json), "base64");
   } else if (event.url) {
     const imageResponse = await fetch(event.url, { signal: AbortSignal.timeout(60_000) });
-    if (!imageResponse.ok) throw new JimengImageProviderError(`下载即梦图片失败（${imageResponse.status}）`);
+    if (!imageResponse.ok) throw new JimengImageProviderError(`下载生成图片失败（${imageResponse.status}）`);
     bytes = Buffer.from(await imageResponse.arrayBuffer());
   } else {
-    throw new JimengImageProviderError("即梦流式事件没有返回图片数据");
+    throw new JimengImageProviderError("图片生成事件没有返回图片数据");
   }
   const write = async () => {
     await fs.mkdir(outputRoot, { recursive: true });
@@ -4352,6 +4461,14 @@ function safeSegment(value) {
 
 function stripDataUrlPrefix(value) {
   return String(value || "").replace(/^data:[^;,]+;base64,/u, "");
+}
+
+function extensionFromMimeType(mimeType) {
+  const normalized = String(mimeType || "").trim().toLowerCase().split(";")[0].trim();
+  if (normalized === "image/jpeg" || normalized === "image/jpg") return "jpeg";
+  if (normalized === "image/webp") return "webp";
+  if (normalized === "image/png") return "png";
+  return "";
 }
 
 function extensionForImage(format) {

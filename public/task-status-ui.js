@@ -22,7 +22,8 @@ const TERMINAL_LABELS = Object.freeze({
 export function isActiveTask(task) { return ACTIVE.has(task?.status); }
 
 export function taskErrorMessage(task, fallback = "") {
-  const message = task?.error?.message || fallback;
+  const detail = task?.error?.message || fallback;
+  const message = detail === "LibTV 尚未确认生成任务。" ? "上次提交时，LibTV 未返回生成任务编号。" : detail;
   const explained = providerErrorText(task?.error?.providerError);
   return explained ? `${message}：${explained}` : message;
 }
