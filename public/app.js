@@ -699,10 +699,6 @@ function bindEvents() {
       }
     });
   });
-  $("#shotVideoCanvasContext").addEventListener("click", () => storyboardCanvas?.inspector("beats"));
-  $("#shotVideoCanvasAssets").addEventListener("click", () => {
-    elements.shotVideoModal.querySelector(".sc-advanced").open = true;
-  });
   elements.shotVideoCount.addEventListener("change", () => {
     state.shotVideoGeneration.count = Number(elements.shotVideoCount.value) || 1;
     renderCanvasVideoParameters();
@@ -5590,15 +5586,6 @@ async function updateShotVideoGeneratorPreview(options = {}) {
     $("#shotVideoCanvasModel").innerHTML = canvasModelButtonContent("shotVideo", shotVideoSetting());
     $("#shotVideoCanvasModel").title = shotVideoSetting().model || shotVideoProviderLabel();
     $("#shotVideoCanvasRatio").textContent = normalizeAnimationPlanAspectRatio(plan.productionStrategy?.targetAspectRatio);
-    const attachments = allReferenceAssetDescriptors(shotId);
-    const strip = $("#shotVideoCanvasAssets");
-    strip.hidden = !attachments.length;
-    strip.title = attachments.map(asset => asset.name).join("、");
-    strip.innerHTML = attachments.slice(0, 5).map(asset => {
-      const thumb = asset.mediaType === "image" && (asset.dataUrl || asset.url);
-      const label = ({ image: "图", audio: "音", video: "影" })[asset.mediaType];
-      return thumb ? `<img src="${escape(thumb)}" alt="${escape(asset.name)}">` : `<i>${escape(label)}</i>`;
-    }).join("") + (attachments.length > 5 ? `<small>+${attachments.length - 5}</small>` : "");
   }
   elements.shotVideoModalTitle.textContent = `用 ${shotVideoProviderLabel()} 生成 ${shot.shotId || "镜头"} 视频`;
   renderShotVideoMeta(shot, plan);

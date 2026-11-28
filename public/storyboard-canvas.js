@@ -326,8 +326,6 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
     const shot = selected();
     if (!shot) return;
     find(".sc-detail-tabs").hidden = tab === "prompt";
-    const context = find("[data-sc-shot-context]");
-    if (context) context.textContent = `${shot.shotId} · ${shot.durationSeconds} 秒`;
     root.querySelectorAll("[data-sc-tab]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.scTab === tab)));
     const body = find("[data-sc-read]");
     body.hidden = tab === "prompt";

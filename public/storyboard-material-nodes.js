@@ -213,20 +213,16 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
     const subject = n.slot || choices[choice];
     const gallery = choices.map((ref,i) => ref.image
       ? `<option value="${i}">${e(ref.name)}</option>` : "").join("");
-    const fileName = n.asset?.name || n.slot?.fileName;
-    const tools = `${fileName ? `<div class="sc-node-file"><span>当前图片</span><b>${e(fileName)}</b></div>` : ""}<div class="sc-node-actions">
-      <button type="button" data-material-upload${disabled}>＋ 上传图片</button>
-      <button type="button" data-sc-presets="prompt"${disabled}>预设提示词</button>
-      <input hidden type="file" accept="image/png,image/jpeg,image/webp" data-material-file>
-      ${!n.slot && gallery ? `<select aria-label="从分镜选图" data-material-gallery${disabled}><option value="">从分镜选图</option>${gallery}</select>` : ""}
-      ${n.slot && n.asset ? `<button type="button" data-material-reset${disabled}>恢复原图</button>` : ""}
-    </div>`;
-    if (!subject) return tools;
+    const pickImage = !n.slot && gallery ? `<select aria-label="从分镜选图" data-material-gallery${disabled}><option value="">从分镜选图</option>${gallery}</select>` : "";
+    const upload = n.custom && !imageOf(n) ? `<button type="button" data-material-upload${disabled}>＋ 上传图片</button>
+      <input hidden type="file" accept="image/png,image/jpeg,image/webp" data-material-file>` : "";
+    const source = upload || pickImage ? `<div class="sc-node-actions">${upload}${pickImage}</div>` : "";
+    if (!subject) return source;
     const params = imageTools.parameters(n);
     const candidates = n.imageCandidates || [];
     const subjects = choices.map((ref,i) =>
       `<option value="${i}"${i === choice ? " selected" : ""}>${e(ref.type)} · ${e(ref.name)}</option>`).join("");
-    return `${tools}
+    return `${source}
       ${candidates.length > 1 ? '<div class="sc-image-candidates" role="group" aria-label="候选图片">' + candidates.map((asset,i) =>
         '<button type="button" data-material-candidate="'+i+'" aria-label="采用候选图 '+(i+1)+'" aria-pressed="'+(asset.dataUrl === n.asset?.dataUrl)+'"'+disabled+'><img src="'+e(asset.dataUrl)+'" alt=""></button>').join('')+'</div>' : ''}
       <textarea aria-label="图片提示词" data-material-image-prompt placeholder="描述要生成的图片"${disabled}>${e(n.imagePrompt ?? imageTools.prompt(subject, imageOf(n), params.count))}</textarea>
@@ -279,9 +275,9 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
       <button type="button" data-sc-presets="prompt"${disabled}>预设提示词</button>
       ${n.primary ? `<button type="button" data-material-draft${disabled}>${panel.dataset.activity || "按分镜起草"}</button>` : ""}
       </div><textarea data-material-text aria-label="节点文字" placeholder="写下动作、对白或画面要求…"${disabled}>${e(n.text)}</textarea>`;
-    panel.innerHTML = `<header><div><small>${nodeName(n)}</small><strong>${e(materialTitle(n))}</strong></div>
-        <button type="button" data-material-close aria-label="取消选中节点">×</button></header>
-      ${n.type === "image" ? imageEditor(n,disabled) : textEditor}
+    const closeButton = '<button type="button" data-material-close aria-label="取消选中节点">×</button>';
+    panel.classList.toggle("sc-image-editor", n.type === "image");
+    panel.innerHTML = `${n.type === "image" ? closeButton + imageEditor(n,disabled) : `<header><div><small>${nodeName(n)}</small><strong>${e(materialTitle(n))}</strong></div>${closeButton}</header>${textEditor}`}
       <footer><span class="sc-linked" title="${e(targets)}">${targets ? "已连 "+e(targets) : "尚未连接"}</span>
         <select data-material-target aria-label="目标镜头"${disabled}>${flags}</select>
         <button type="button" data-material-link${disabled}>${n.targets.has(picked) ? "断开" : "连接"}</button>
@@ -451,7 +447,6 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
         ta.dispatchEvent(new Event("input",{bubbles:true})); ta.focus();
       }
       if (d.materialDelete !== undefined) remove(n);
-      if (d.materialReset !== undefined) { n.asset=null; n.imageCandidates=undefined; render(); editor(); inputsChanged("image"); }
       if (d.materialGenerate !== undefined) {
         const p = panel.querySelector("[data-material-image-prompt]").value.trim();
         if (!p) {panel.querySelector("[data-material-status]").textContent="请先填写图片提示词。";return;}
