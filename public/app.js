@@ -7228,7 +7228,15 @@ function renderCanvasVideoParameters(resolution = shotVideoResolutionState()) {
   if (!storyboardCanvas) return;
   const trigger = $("#shotVideoCanvasParameters");
   const [ratio, size, count] = videoCanvasParameterGroups(resolution);
-  trigger.innerHTML = canvasParameterSummary([ratio.value, size.value.toUpperCase() || (resolution.ready ? "默认" : "选分辨率"), count.value + " 条"], escape);
+  const shot = shotFrameContext(state.shotVideoGeneration.shotId)?.shot;
+  const values = [
+    ratio.value,
+    size.value.toUpperCase() || (resolution.ready ? "默认" : "选分辨率"),
+    formatShotDurationSeconds(shot),
+    count.value + " 条"
+  ];
+  trigger.innerHTML = canvasParameterSummary(values, escape);
+  trigger.setAttribute("aria-description", values.join("，"));
   refreshCanvasParameterMenu(trigger);
   void canvasBilling?.refresh();
 }
