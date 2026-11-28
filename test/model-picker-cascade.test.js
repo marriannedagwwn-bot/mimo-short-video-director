@@ -96,8 +96,8 @@ test("全局模型设置显示文本阶段，应用和恢复默认都保留画�
   assert.match(row, /data-model-picker-trigger aria-haspopup="dialog" aria-expanded="false"/);
   assert.match(row, /<span class="model-picker-value" data-model-picker-label>mimo-v2\.6-pro<\/span>/);
   const media = {
-    imageGeneration: { provider: "Jimeng", model: "seedream-5-0-lite-260128" },
-    shotVideo: { provider: "MiniMax", model: "MiniMax-H3" }
+    imageGeneration: { provider: "GeminiImage", model: "gemini-nano-banana-2.1" },
+    shotVideo: { provider: "LibTV", model: "magi-2" }
   };
   app.state.modelOverrides = { ...media, fullStory: { provider: "MiMo", model: "mimo-v2.6-flash" } };
   await app.saveModelSettings();

@@ -75,6 +75,7 @@ import { DIRECTOR_AGENT_SYSTEM_PROMPT, directorAgentRetryPrompt, directorAgentTu
 import { DIRECTOR_AGENT_TURN_MODEL_SCHEMA_NAME, directorAgentTurnModelSchema } from "./contracts/director-agent-turn-model-schema.js";
 import { isZhipuGlm53Model } from "./qwen-client.js";
 import { claudeThinkingOffProblem } from "./claude-client.js";
+import { normalizeGeminiThinkingLevel } from "../public/gemini-models.js";
 import {
   assertOnlyCandidateRevisionFieldsChanged,
   candidateBlockerDefect,
@@ -141,6 +142,7 @@ export class WorkflowService {
     if (client && !Object.keys(this.clients).length) this.clients.MiMo = client;
     if (storyClient) this.clients[canonicalProvider(storyProvider)] = storyClient;
     if (animationClient) this.clients[canonicalProvider(animationProvider)] = animationClient;
+    this.hasExplicitShotVideoPromptDefault = Boolean(stageDefaults && Object.hasOwn(stageDefaults, "shotVideoPrompt"));
     this.stageDefaults = normalizeStageDefaults(stageDefaults, {
       provider: client ? "MiMo" : firstClientProvider(this.clients),
       storyProvider,
@@ -246,8 +248,11 @@ export class WorkflowService {
     if (provider === "Gemini" && stage === DIRECTOR_AGENT_STAGE) {
       throw new InputError("导演助手要求关闭思考，请给此阶段选择支持此设置的供应商。");
     }
-    const providerModel = provider === "Gemini" ? this.clients.Gemini?.config?.model : "";
-    let model = String(override.model || providerModel || defaults.model || "").trim();
+    const providerChanged = Boolean(override.provider && provider !== canonicalProvider(defaults.provider));
+    const fallbackModel = providerChanged
+      ? (provider === "Gemini" ? this.clients.Gemini?.config?.model : "")
+      : (defaults.model || (provider === "Gemini" ? this.clients.Gemini?.config?.model : ""));
+    let model = String(override.model || fallbackModel || "").trim();
     if (requiresMediaModel(stage) && provider === "Qwen" && isKnownQwenTextOnlyModel(model)) {
       const fallbackModel = String(defaults.model || "").trim();
       if (fallbackModel && !isKnownQwenTextOnlyModel(fallbackModel)) model = fallbackModel;
@@ -260,13 +265,30 @@ export class WorkflowService {
     );
     // effort 只有参考片仿写的默认设置带（Claude、xhigh），页面不能改；别家忽略。其余阶段的返回形状不变。
     const effort = provider === "Claude" ? String(defaults.effort || "") : "";
+    let thinkingLevel = "";
+    if (provider === "Gemini") {
+      const requestedLevel = String(override.thinkingLevel ?? "").trim();
+      if (requestedLevel) {
+        try {
+          thinkingLevel = normalizeGeminiThinkingLevel(requestedLevel, { model, strict: true });
+        } catch (error) {
+          throw new InputError(error.message);
+        }
+      } else if (!providerChanged) {
+        const defaultLevel = String(defaults.thinkingLevel ?? "").trim();
+        if (defaultLevel) {
+          thinkingLevel = normalizeGeminiThinkingLevel(defaultLevel, { model, strict: false });
+        }
+      }
+    }
     return {
       provider,
       model,
       maxCompletionTokens,
       requestTimeoutMs: finiteNumber(override.requestTimeoutMs, defaults.requestTimeoutMs),
       client: provider ? this.clients[provider] || null : null,
-      ...(effort ? { effort } : {})
+      ...(effort ? { effort } : {}),
+      ...(thinkingLevel ? { thinkingLevel } : {})
     };
   }
 
@@ -457,7 +479,8 @@ export class WorkflowService {
         prompt,
         model: settings.model,
         maxCompletionTokens: settings.maxCompletionTokens,
-        requestTimeoutMs: settings.requestTimeoutMs
+        requestTimeoutMs: settings.requestTimeoutMs,
+        ...(settings.thinkingLevel ? { thinkingLevel: settings.thinkingLevel } : {})
       },
       provider: settings.provider || "",
       stage: STORY_QUALITY_REVIEW_STAGE,
@@ -668,6 +691,7 @@ export class WorkflowService {
         model: settings.model,
         maxCompletionTokens: settings.maxCompletionTokens,
         requestTimeoutMs: settings.requestTimeoutMs,
+        ...(settings.thinkingLevel ? { thinkingLevel: settings.thinkingLevel } : {}),
         // Gemini 客户端启用原生 JSON 模式，三家输出共用下方的剧本校验。
         ...(claude && {
           effort: settings.effort || "",
@@ -723,7 +747,12 @@ export class WorkflowService {
         rejections,
         stageKey: REFERENCE_REWRITE_STAGE
       }),
-      settings: { provider: settings.provider || "", model: settings.model || "", effort: claude ? settings.effort || "" : "" },
+      settings: {
+        provider: settings.provider || "",
+        model: settings.model || "",
+        effort: claude ? settings.effort || "" : "",
+        ...(settings.provider === "Gemini" && settings.thinkingLevel ? { thinkingLevel: settings.thinkingLevel } : {})
+      },
       targetDurationSeconds: materials.targetDurationSeconds,
       mediaMode: useNativeVideo ? "video" : "contactSheets",
       ...(useNativeVideo ? { videoTransport: usesFileApi ? "fileApi" : "inline" } : {})
@@ -834,7 +863,8 @@ export class WorkflowService {
           prompt: storyQualityRepairPrompt({ fullStory: baseline, candidate, items, keptPromises }),
           model: settings.model,
           maxCompletionTokens: settings.maxCompletionTokens,
-          requestTimeoutMs: settings.requestTimeoutMs
+          requestTimeoutMs: settings.requestTimeoutMs,
+          ...(settings.thinkingLevel ? { thinkingLevel: settings.thinkingLevel } : {})
         },
         provider: settings.provider || "",
         stage: STORY_QUALITY_REPAIR_STAGE,
@@ -1057,7 +1087,8 @@ export class WorkflowService {
           systemPrompt: ONE_SENTENCE_EDIT_SYSTEM_PROMPT,
           model: settings.model,
           maxCompletionTokens: settings.maxCompletionTokens,
-          requestTimeoutMs: settings.requestTimeoutMs
+          requestTimeoutMs: settings.requestTimeoutMs,
+          ...(settings.thinkingLevel ? { thinkingLevel: settings.thinkingLevel } : {})
         },
         provider: settings.provider || "",
         stage: ONE_SENTENCE_EDIT_STAGE,
@@ -1219,6 +1250,7 @@ export class WorkflowService {
       model: settings.model,
       maxCompletionTokens: settings.maxCompletionTokens,
       requestTimeoutMs: settings.requestTimeoutMs,
+      ...(settings.thinkingLevel ? { thinkingLevel: settings.thinkingLevel } : {}),
       // 与候选阶段同一个做法：约束解码 Schema 从严格 Schema 派生，提示词文本不变、所有模型共用。
       // 只有 MiMo 客户端会用它发 json_schema，千问与 DeepSeek 按参数名解构、照旧发 json_object；Claude 也忽略它（src/claude-client.js 文件头说明）。
       // coordinator 重试沿用同一个 request，所以第二次调用同样带着它。
@@ -1444,7 +1476,8 @@ export class WorkflowService {
           }),
           model: settings.model,
           maxCompletionTokens: settings.maxCompletionTokens,
-          requestTimeoutMs: settings.requestTimeoutMs
+          requestTimeoutMs: settings.requestTimeoutMs,
+          ...(settings.thinkingLevel ? { thinkingLevel: settings.thinkingLevel } : {})
         },
         provider: settings.provider || "",
         stage: "storyCandidateRevision",
@@ -1630,7 +1663,8 @@ export class WorkflowService {
         prompt,
         model: settings.model,
         maxCompletionTokens: settings.maxCompletionTokens,
-        requestTimeoutMs: settings.requestTimeoutMs
+        requestTimeoutMs: settings.requestTimeoutMs,
+        ...(settings.thinkingLevel ? { thinkingLevel: settings.thinkingLevel } : {})
       },
       provider: settings.provider || "",
       stage: FULL_STORY_PROMISE_CHECK_STAGE,
@@ -1740,7 +1774,8 @@ export class WorkflowService {
       model: settings.model,
       provider: settings.provider || "",
       maxCompletionTokens: settings.maxCompletionTokens,
-      requestTimeoutMs: settings.requestTimeoutMs
+      requestTimeoutMs: settings.requestTimeoutMs,
+      ...(settings.thinkingLevel ? { thinkingLevel: settings.thinkingLevel } : {})
     };
     await this.generateValidatedJson({
       ...requestSettings,
@@ -1903,11 +1938,18 @@ export class WorkflowService {
         ? { ...result, selectedVariantId: fromStorySource ? STORY_ENTRY_VARIANT_ID : storySlotId }
         : result
     );
-    const validateFullStory = (result) => validateFullStoryForSigning(withStorySlot(result), {
-      profile, creativeBrief: input.creativeBrief, variant: input.variant, visualGuardrails
+    const validateFullStory = (result, options = {}) => validateFullStoryForSigning(withStorySlot(result), {
+      profile, creativeBrief: input.creativeBrief, variant: input.variant, visualGuardrails,
+      ...options
     });
+    // full_story/1.2 紧接着会由 fullStoryCharacterRegistry 把 sceneScript 里的全部
+    // 出镜/发声角色整理进 supportingCharacters 并丢弃第一轮 helpers[]；因此第一轮中间稿
+    // 把跨场登记校验延后到第二轮（同时保留全角色名的可见事实扫描），最终 1.2 签发仍走完整 validateFullStory。
+    const validateFullStoryDraft = completeCast
+      ? (result) => validateFullStory(result, { deferRecurringRegistrationToCastPass: true })
+      : validateFullStory;
     if (!this.hasLiveClient) {
-      const story = validateFullStory(mockNarrativeFullStory(validatedInput));
+      const story = validateFullStoryDraft(mockNarrativeFullStory(validatedInput));
       if (!completeCast) return story;
       const registryInput = fullStoryCharacterRegistryInput(story, profile);
       return validateFullStory(mergeFullStoryCharacterRegistry(story, mockFullStoryCharacterRegistry(registryInput), registryInput));
@@ -1936,6 +1978,7 @@ export class WorkflowService {
           prompt,
           model: settings.model,
           maxCompletionTokens: settings.maxCompletionTokens,
+          ...(settings.thinkingLevel ? { thinkingLevel: settings.thinkingLevel } : {}),
           ...systemPromptOverride
         },
         provider: settings.provider || "",
@@ -1953,7 +1996,7 @@ export class WorkflowService {
           if (partialRepairState) {
             await this.recordPartialRepairDebugResponse(partialRepairState.debugSession, result);
             try {
-              const repaired = validateFullStory(mergeFullStoryPartialRepair(
+              const repaired = validateFullStoryDraft(mergeFullStoryPartialRepair(
                 partialRepairState.candidate,
                 result,
                 partialRepairState.plan,
@@ -1974,7 +2017,7 @@ export class WorkflowService {
             }
           }
           try {
-            return validateFullStory(result);
+            return validateFullStoryDraft(result);
           } catch (error) {
             const repairPlan = planFullStoryPartialRepair(result, error, validatedInput);
             if (repairPlan) {
@@ -2022,7 +2065,7 @@ export class WorkflowService {
       const registryInput = fullStoryCharacterRegistryInput(fullStory, profile);
       return this.modelCallCoordinator.runJson({
         client: settings.client,
-        request: { prompt: fullStoryCharacterRegistryPrompt(registryInput), model: settings.model, maxCompletionTokens: settings.maxCompletionTokens, ...systemPromptOverride },
+        request: { prompt: fullStoryCharacterRegistryPrompt(registryInput), model: settings.model, maxCompletionTokens: settings.maxCompletionTokens, ...(settings.thinkingLevel ? { thinkingLevel: settings.thinkingLevel } : {}), ...systemPromptOverride },
         provider: settings.provider || "", stage: "fullStoryCharacterRegistry",
         attemptObserver: observeFullStoryAttempt,
         maxProviderCalls: 1, shouldRetry: () => false,
@@ -2036,7 +2079,8 @@ export class WorkflowService {
       request: {
         prompt: fullStoryBeatScenePostpassPrompt(beatScenePostpassPlan),
         model: settings.model,
-        maxCompletionTokens: settings.maxCompletionTokens
+        maxCompletionTokens: settings.maxCompletionTokens,
+        ...(settings.thinkingLevel ? { thinkingLevel: settings.thinkingLevel } : {})
       },
       provider: settings.provider || "",
       stage: FULL_STORY_BEAT_SCENE_POSTPASS_STAGE,
@@ -2067,13 +2111,14 @@ export class WorkflowService {
       model: settings.model,
       maxCompletionTokens: settings.maxCompletionTokens,
       requestTimeoutMs: settings.requestTimeoutMs,
+      ...(settings.thinkingLevel ? { thinkingLevel: settings.thinkingLevel } : {}),
       stage,
       provider: settings.provider || "",
       modelOutputLogWriter: this.stageModelOutputLogWriters?.get(stage) || null
     });
   }
 
-  async generateValidatedJson({ client = this.client, prompt, systemPrompt = null, model = null, maxCompletionTokens = null, requestTimeoutMs = null, frames = [], video = null, validate, retryContext = null, onResolvedMediaMode = null, stage = "", provider = "", modelOutputLogWriter = null, responseSchema = null }) {
+  async generateValidatedJson({ client = this.client, prompt, systemPrompt = null, model = null, maxCompletionTokens = null, requestTimeoutMs = null, thinkingLevel = "", frames = [], video = null, validate, retryContext = null, onResolvedMediaMode = null, stage = "", provider = "", modelOutputLogWriter = null, responseSchema = null }) {
     // 纯观测 sidecar：只收集本次的模型原文，不改重试预算、控制流与任何错误语义。
     const recorder = stageModelOutputRecorder(modelOutputLogWriter, { stage, provider, model });
     const request = {
@@ -2087,6 +2132,7 @@ export class WorkflowService {
       // 实测该阶段正常出字最长 941 秒，正落在被掐的区间里。
       // 现在服务端给各阶段的默认值都是 null，传 null 与不传逐字等价，行为不变。
       requestTimeoutMs,
+      ...(thinkingLevel ? { thinkingLevel } : {}),
       onResolvedMediaMode,
       jsonRetryAttempts: 0,
       strictJson: true,
@@ -2285,9 +2331,17 @@ function assertNotScriptVariants(input = {}, featureLabel) {
   }
 }
 
-function validateFullStoryForSigning(result, { profile, creativeBrief, variant, visualGuardrails }) {
+function validateFullStoryForSigning(result, {
+  profile,
+  creativeBrief,
+  variant,
+  visualGuardrails,
+  deferRecurringRegistrationToCastPass = false
+}) {
   const story = ensureFullStoryMatchesProfile(
-    ensureOutputContract(deriveFullStoryTargetDuration(result), "fullStory"),
+    ensureOutputContract(deriveFullStoryTargetDuration(result), "fullStory", {
+      deferRecurringRegistrationToCastPass
+    }),
     profile, creativeBrief, variant, visualGuardrails
   );
   // New stories have one action timeline. Confirm that the existing
@@ -2565,6 +2619,11 @@ function normalizeClients(clients = null) {
 
 function normalizeStageDefaults(stageDefaults = null, fallback = {}) {
   const provider = fallback.provider || "MiMo";
+  const animationFallback = stageDefaults?.animationPlan || {
+    provider: fallback.animationProvider || fallback.storyProvider || provider,
+    model: fallback.animationModel || fallback.storyModel || "",
+    maxCompletionTokens: fallback.animationMaxCompletionTokens || null
+  };
   const defaults = {
     analysis: { provider, model: "", maxCompletionTokens: null },
     reconstruction: { provider, model: "", maxCompletionTokens: null },
@@ -2572,7 +2631,8 @@ function normalizeStageDefaults(stageDefaults = null, fallback = {}) {
     visualGuardrails: { provider, model: "", maxCompletionTokens: null },
     variants: { provider, model: "", maxCompletionTokens: null },
     fullStory: { provider: fallback.storyProvider || provider, model: fallback.storyModel || "", maxCompletionTokens: fallback.storyMaxCompletionTokens || null },
-    animationPlan: { provider: fallback.animationProvider || fallback.storyProvider || provider, model: fallback.animationModel || fallback.storyModel || "", maxCompletionTokens: fallback.animationMaxCompletionTokens || null },
+    animationPlan: { ...animationFallback },
+    shotVideoPrompt: { ...animationFallback },
     characterReference: { provider, model: "", maxCompletionTokens: null },
     // 剧情体检此前不在这张表里，于是任何不经服务端的调用都解析出 provider: ""，
     // 在调模型**之前**就 InputError——这正是它长期没被真实调用过的一部分原因。
@@ -2621,6 +2681,9 @@ function normalizeStageSetting(value = {}, fallback = {}) {
   // 只有参考片仿写带 effort；不带时设置形状逐字不变。
   const effort = String(value.effort || fallback.effort || "").trim().toLowerCase();
   if (effort) setting.effort = effort;
+  // 只有 Gemini 4 默认或覆盖阶段带 thinkingLevel；不带时设置形状逐字不变。
+  const thinkingLevel = String(value.thinkingLevel ?? fallback.thinkingLevel ?? "").trim().toLowerCase();
+  if (thinkingLevel) setting.thinkingLevel = thinkingLevel;
   return setting;
 }
 
@@ -2674,6 +2737,7 @@ function stageLabel(stage) {
     variants: "故事候选",
     fullStory: "完整剧情",
     animationPlan: "动画镜头生产包",
+    shotVideoPrompt: "单镜视频提示词",
     characterReference: "人物参考修正",
     storyCandidateReview: "候选对照评审",
     storyCandidateRevision: "命题定向修订",

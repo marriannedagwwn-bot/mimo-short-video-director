@@ -116,6 +116,15 @@ export function buildLocalH3Workflow(template, {
     const id = String(nextId++);
     workflow[id] = { class_type: "LoraLoaderModelOnly", inputs: { lora_name: `${lora}.safetensors`, strength_model: 1, model: [unetId, 0] } };
     guider.inputs.model = [id, 0];
+    if (preset.sampler) {
+      const sampler = byType("KSamplerSelect");
+      if (sampler.length !== 1) throw new Error("Turbo v1.1 需要一个 KSamplerSelect 节点。");
+      sampler[0][1].inputs.sampler_name = preset.sampler;
+      const shiftId = String(nextId++);
+      workflow[shiftId] = { class_type: "MiniMaxH3SigmaShift", inputs: { model: [id, 0], shift_video: 12, shift_audio: 3 } };
+      guider.inputs.model = [shiftId, 0];
+      scheduler.inputs.model = [shiftId, 0];
+    }
   }
   images.forEach((name, index) => {
     const id = String(nextId++);

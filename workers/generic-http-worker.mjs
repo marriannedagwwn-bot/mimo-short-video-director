@@ -1,10 +1,13 @@
 #!/usr/bin/env node
+import { checkNativeH3, renderNativeH3 } from "./local-h3-lightx2v.mjs";
 import { executeMetaVideo } from "./meta-ai-video.mjs";
+import { executeGeminiOmniVideo } from "./gemini-omni-video.mjs";
+import { executeVeoVideo } from "./veo-video.mjs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomInt, randomUUID } from "node:crypto";
-import { initializeSystemProxy } from "../src/system-proxy.js";
+import { initializeSystemProxy, readSystemProxyError } from "../src/system-proxy.js";
 import { assertWorkspaceMediaLifetime, requireWorkspaceMediaDirectory } from "../src/workspace-media-lifetime.js";
 import {
   assertNoRemovedVideoHttpConfig,
@@ -66,6 +69,19 @@ const MINIMAX_AUDIO_MIME_ALIASES = Object.freeze({
 });
 // 只剩全能参考一种能力（2026-10-11 删除首尾帧、图片生成、质检与合成等能力）。别的能力名一律明确失败。
 const ALL_REFERENCE_VIDEO_CAPABILITY = "all_reference_video_generation";
+const RETRYABLE_TRANSPORT_CODES = new Set([
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+  "UND_ERR_SOCKET",
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "EPIPE",
+  "EAI_AGAIN",
+  "ENOTFOUND",
+  "ECONNREFUSED"
+]);
+const RETRYABLE_DOWNLOAD_HTTP_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
 
 async function main(argv = process.argv.slice(2)) {
   const options = parseArgs(argv);
@@ -73,9 +89,9 @@ async function main(argv = process.argv.slice(2)) {
     console.log(`用法：
   node workers/generic-http-worker.mjs --config provider.json --request <request.json> --output <target-file> --receipt <receipt.json> --root <production-root>
 
-把镜头视频请求 JSON（全能参考 all_reference_video_generation）转发给 Seedance 2.0、MiniMax H3，
-或本地 H3（先调 MiniMax Context-IR，再交给 ComfyUI 出片）。
-供应商配置可以写在 JSON config，或使用 SEEDANCE_* / MINIMAX_* / LOCAL_H3_* 环境变量。`);
+把镜头视频请求 JSON（全能参考 all_reference_video_generation）转发给 Seedance 2.0、MiniMax H3、
+本地 H3（先调 MiniMax Context-IR，再交给 ComfyUI 出片）、Meta AI、Google Gemini Omni 或 Vertex AI Veo。
+供应商配置可以写在 JSON config，或使用 SEEDANCE_* / MINIMAX_* / LOCAL_H3_* / GEMINI_* / VERTEX_* / VEO_* 环境变量。`);
     process.exitCode = options.help ? 0 : 1;
     return;
   }
@@ -145,6 +161,9 @@ async function executeRequest(request, options, config) {
   if (config.bodyTemplates?.[request.capability] || config.bodyTemplate) {
     throw new Error("供应商配置里的 bodyTemplate / bodyTemplates 只用于已删除的自定义 VideoHTTP 供应商，Seedance / MiniMax / 本地 H3 不支持自定义请求体模板。");
   }
+  if (request.parameters?.skipContextIr === true && config.videoProvider !== "LocalH3") {
+    throw new Error("skipContextIr 仅支持本地 H3（LocalH3）。");
+  }
   if (config.videoProvider === "LibTV") {
     const { generateLibTvVideo } = await import("../src/libtv-media.js");
     const directory = path.dirname(path.resolve(options.output));
@@ -154,6 +173,8 @@ async function executeRequest(request, options, config) {
       () => assertWorkspaceMediaLifetime(options.lifetimeFile));
   }
   if (config.videoProvider === "MetaAI") return executeMetaVideo(request, options);
+  if (config.videoProvider === "GeminiOmni") return executeGeminiOmniVideo(request, options, config);
+  if (config.videoProvider === "Veo") return executeVeoVideo(request, options, config);
   if (config.videoProvider === "LocalH3") return executeLocalH3Request(request, options, config);
   const endpoint = endpointFor(request.capability, config);
   if (!endpoint) throw new Error(`缺少 ${request.capability || "unknown"} 的 HTTP endpoint`);
@@ -222,49 +243,45 @@ async function executeLocalH3Request(request, options, config) {
   if (videos.length) throw new Error(LOCAL_H3_VIDEO_REFERENCE_UNSUPPORTED_MESSAGE);
   const missing = artifacts.filter((item) => item.missing || !item.path);
   if (missing.length) throw new Error(`本地 H3 有 ${missing.length} 项参考素材读不到文件，不能提交。`);
+  const skipContextIr = parameters.skipContextIr === true;
+  const directPrompt = skipContextIr
+    ? requireTextWithinLimit(String(request.prompt || ""), miniMaxH3PromptMaxChars(config), "本地 H3 直出视频提示词")
+    : "";
 
   // 先确认显卡机连得上、这一档的模型文件都在，再花 Context-IR 的钱。
-  await checkLocalH3ModelFiles({ baseUrl, preset });
-  const contextIr = await resolveLocalH3ContextIr({ request, artifacts, durationSeconds, aspectRatio, config, lifetimeFile: options.lifetimeFile });
+  if (preset.backend === "lightx2v") await checkNativeH3(baseUrl);
+  else await checkLocalH3ModelFiles({ baseUrl, preset });
+  const contextIr = skipContextIr
+    ? {
+      skipped: true,
+      reason: "user_direct_h3_prompt",
+      taskId: "",
+      endpoint: "",
+      reused: false,
+      elapsedMs: 0,
+      usage: null,
+      expandedPrompt: directPrompt,
+      expandedPromptSha256: sha256Bytes(Buffer.from(directPrompt, "utf8")),
+      requestPreview: {
+        mode: "local_h3_direct",
+        promptChars: directPrompt.length,
+        referenceCount: artifacts.length
+      }
+    }
+    : await resolveLocalH3ContextIr({ request, artifacts, durationSeconds, aspectRatio, config, lifetimeFile: options.lifetimeFile });
 
   await assertWorkspaceMediaLifetime(options.lifetimeFile);
-  const { workflow: template, sha256: workflowSha256 } = await loadLocalH3Workflow();
   const nonce = randomUUID().slice(0, 8);
   const safeTaskId = String(request.taskId || "shot").replace(/[^A-Za-z0-9_-]+/gu, "_").slice(0, 60);
   const subfolder = `mimo-local-h3/${safeTaskId}-${nonce}`;
-  const images = [];
-  const audios = [];
-  for (const [index, artifact] of artifacts.entries()) {
-    const buffer = await fs.readFile(artifact.path);
-    const filename = `ref-${String(index + 1).padStart(2, "0")}${path.extname(artifact.path).toLowerCase() || ".bin"}`;
-    const name = await uploadLocalH3Input({ baseUrl, buffer, filename, mimeType: artifact.mimeType || mimeTypeForPath(artifact.path), subfolder });
-    if (artifact.mediaType === "audio") audios.push(name);
-    else images.push(name);
-  }
   const seed = randomInt(0, 2 ** 47);
-  const workflow = buildLocalH3Workflow(template, {
-    preset,
-    prompt: contextIr.expandedPrompt,
-    width: frame.width,
-    height: frame.height,
-    durationSeconds,
-    seed,
-    images,
-    audios,
-    filenamePrefix: `${subfolder}/shot`
-  });
-  await assertWorkspaceMediaLifetime(options.lifetimeFile);
-  const promptId = await submitLocalH3Workflow({ baseUrl, workflow, clientId: `mimo-${nonce}` });
-  const historyEntry = await waitForLocalH3Result({
-    baseUrl,
-    promptId,
-    intervalMs: Number(config.pollIntervalMs || 5000),
-    timeoutMs: Number(config.comfyPollTimeoutMs || 30 * 60 * 1000),
-    // 等出片期间工作区被关掉就不再等（ComfyUI 那边不会因此停下）。
-    onPoll: () => assertWorkspaceMediaLifetime(options.lifetimeFile)
-  });
-  const file = findLocalH3VideoOutput(historyEntry, saveVideoNodeId(workflow));
-  const buffer = await downloadLocalH3Output({ baseUrl, file });
+  const intervalMs = Number(config.pollIntervalMs || 5000);
+  const timeoutMs = Number(config.comfyPollTimeoutMs || 30 * 60 * 1000);
+  const onPoll = () => assertWorkspaceMediaLifetime(options.lifetimeFile);
+  const args = { baseUrl, artifacts, prompt: contextIr.expandedPrompt, frame, durationSeconds, seed,
+    subfolder, intervalMs, timeoutMs, onPoll, nonce, preset };
+  const native = preset.backend === "lightx2v";
+  const { buffer, taskId: promptId, ...details } = native ? await renderNativeH3(args) : await renderComfyH3(args);
   await writeOutput({ kind: "binary", buffer }, options.output, config, options.lifetimeFile);
   return {
     provider: "generic-http-worker",
@@ -284,6 +301,7 @@ async function executeLocalH3Request(request, options, config) {
     elapsedMs: Date.now() - startedAt,
     generatedAt: new Date().toISOString(),
     contextIr: {
+      ...(contextIr.skipped ? { skipped: true, reason: contextIr.reason } : {}),
       taskId: contextIr.taskId,
       endpoint: contextIr.endpoint,
       reused: contextIr.reused,
@@ -292,20 +310,49 @@ async function executeLocalH3Request(request, options, config) {
       expandedPrompt: contextIr.expandedPrompt,
       expandedPromptSha256: contextIr.expandedPromptSha256
     },
-    comfyui: {
-      promptId,
-      seed,
-      workflowSha256,
-      steps: preset.steps,
-      lora: preset.lora ? `${preset.lora}.safetensors` : "",
-      width: frame.width,
-      height: frame.height,
-      durationSeconds,
-      referenceImages: images.length,
-      referenceAudios: audios.length,
-      outputFilename: file.filename
+    [native ? "lightx2v" : "comfyui"]: {
+      promptId, seed, steps: preset.steps, lora: preset.lora ? `${preset.lora}.safetensors` : "",
+      width: frame.width, height: frame.height, durationSeconds, ...details
     }
   };
+}
+
+async function renderComfyH3({ baseUrl, artifacts, prompt, frame, durationSeconds, seed,
+  subfolder, intervalMs, timeoutMs, onPoll, nonce, preset }) {
+  const { workflow: template, sha256: workflowSha256 } = await loadLocalH3Workflow();
+  const images = [];
+  const audios = [];
+  for (const [index, artifact] of artifacts.entries()) {
+    const buffer = await fs.readFile(artifact.path);
+    const filename = `ref-${String(index + 1).padStart(2, "0")}${path.extname(artifact.path).toLowerCase() || ".bin"}`;
+    const name = await uploadLocalH3Input({ baseUrl, buffer, filename, mimeType: artifact.mimeType || mimeTypeForPath(artifact.path), subfolder });
+    if (artifact.mediaType === "audio") audios.push(name);
+    else images.push(name);
+  }
+  const workflow = buildLocalH3Workflow(template, {
+    preset,
+    prompt,
+    width: frame.width,
+    height: frame.height,
+    durationSeconds,
+    seed,
+    images,
+    audios,
+    filenamePrefix: `${subfolder}/shot`
+  });
+  await onPoll();
+  const promptId = await submitLocalH3Workflow({ baseUrl, workflow, clientId: `mimo-${nonce}` });
+  const historyEntry = await waitForLocalH3Result({
+    baseUrl,
+    promptId,
+    intervalMs,
+    timeoutMs,
+    // 等出片期间工作区被关掉就不再等（ComfyUI 那边不会因此停下）。
+    onPoll
+  });
+  const file = findLocalH3VideoOutput(historyEntry, saveVideoNodeId(workflow));
+  const buffer = await downloadLocalH3Output({ baseUrl, file });
+  return { buffer, taskId: promptId, workflowSha256, referenceImages: images.length, referenceAudios: audios.length, outputFilename: file.filename };
 }
 
 // 同一次请求的多条候选共用一份扩写稿：生成器把第一条候选回执里的 contextIr 带进后面几条的请求，
@@ -433,9 +480,23 @@ async function resolveProviderResult(first, request, config) {
 
   const deadline = Date.now() + Number(config.pollTimeoutMs || 600000);
   const intervalMs = Number(config.pollIntervalMs || 3000);
+  const maxConsecutivePollErrors = Math.max(0, Math.min(5, Math.round(Number(config.pollTransientRetries ?? 3))));
+  let consecutivePollErrors = 0;
   while (Date.now() < deadline) {
     await sleep(intervalMs);
-    const polled = await getJson(pollTarget, config);
+    let polled;
+    try {
+      polled = await getJson(pollTarget, config);
+      consecutivePollErrors = 0;
+    } catch (error) {
+      const transient = isRetryableTransportError(error)
+        || /\bHTTP (?:408|429|500|502|503|504)\b/u.test(String(error?.message || ""));
+      if (transient && consecutivePollErrors < maxConsecutivePollErrors && Date.now() < deadline) {
+        consecutivePollErrors += 1;
+        continue;
+      }
+      throw error;
+    }
     current = polled.data;
     providerTaskId = providerTaskId || firstValue(current, taskIdPathsFor(request, config));
     const status = String(firstValue(current, statusPathsFor(request, config)) || "").toLowerCase();
@@ -910,22 +971,63 @@ async function withRequestContext(label, run) {
   }
 }
 
+function isRetryableTransportError(error) {
+  if (!error || readSystemProxyError(error)) return false;
+  let current = error;
+  for (let depth = 0; current && depth < 6; depth += 1) {
+    const name = String(current?.name || "");
+    const code = String(current?.code || current?.errno || "");
+    if (name === "AbortError" || name === "TimeoutError" || RETRYABLE_TRANSPORT_CODES.has(code)) return true;
+    const msg = String(current?.message || "");
+    if (/fetch failed|Connect Timeout|socket hang up|terminated/iu.test(msg)) return true;
+    current = current.cause;
+  }
+  return false;
+}
+
+function isRetryableDownloadHttpStatus(status) {
+  return RETRYABLE_DOWNLOAD_HTTP_STATUSES.has(Number(status));
+}
+
 async function downloadToFile(url, outputPath, config, lifetimeFile) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), Number(config.timeoutMs || 120000));
-  try {
-    const response = await withRequestContext(
-      `下载成片（${hostnameFor(url) || url}）`,
-      () => fetch(url, { headers: downloadHeadersFor(config), signal: controller.signal })
-    );
-    const buffer = Buffer.from(await response.arrayBuffer());
-    if (!response.ok) throw new Error(`下载产物失败 HTTP ${response.status}: ${buffer.toString("utf8").slice(0, 1000)}`);
-    // The original Node parent may already be gone. Do not create directories:
-    // cleanup can remove the Run while this independent worker downloads bytes.
+  const maxAttempts = Math.max(1, Math.min(6, Math.round(Number(config.downloadMaxAttempts ?? 4)) || 4));
+  const retryBaseMs = Math.max(0, Number(config.downloadRetryBaseMs ?? 1500));
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     await assertWorkspaceMediaLifetime(lifetimeFile);
-    await fs.writeFile(outputPath, buffer);
-  } finally {
-    clearTimeout(timer);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Number(config.timeoutMs || 120000));
+    try {
+      const { response, buffer } = await withRequestContext(
+        `下载成片（${hostnameFor(url) || url}）`,
+        async () => {
+          const res = await fetch(url, { headers: downloadHeadersFor(config), signal: controller.signal });
+          const bytes = Buffer.from(await res.arrayBuffer());
+          return { response: res, buffer: bytes };
+        }
+      );
+      if (!response.ok) {
+        const httpError = new Error(`下载产物失败 HTTP ${response.status}: ${buffer.toString("utf8").slice(0, 1000)}`);
+        httpError.httpStatus = response.status;
+        throw httpError;
+      }
+      // The original Node parent may already be gone. Do not create directories:
+      // cleanup can remove the Run while this independent worker downloads bytes.
+      await assertWorkspaceMediaLifetime(lifetimeFile);
+      await fs.writeFile(outputPath, buffer);
+      return;
+    } catch (error) {
+      const httpStatus = Number(error?.httpStatus || error?.cause?.httpStatus);
+      const retryable = httpStatus
+        ? isRetryableDownloadHttpStatus(httpStatus)
+        : isRetryableTransportError(error);
+      if (attempt < maxAttempts && retryable) {
+        if (retryBaseMs > 0) await sleep(retryBaseMs * (2 ** (attempt - 1)));
+        continue;
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }
 

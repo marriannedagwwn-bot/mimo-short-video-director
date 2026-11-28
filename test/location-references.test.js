@@ -296,6 +296,28 @@ test("页面：镜头视频弹窗按场次附上本镜的场景图，排在角�
   assert.equal(sources("A01").some((row) => row.startsWith("location_reference")), false);
 });
 
+test("页面：镜头视频弹窗对未绑定人物参考图的出镜角色给出明确提醒，绑定后消失", async () => {
+  const { app } = await locationPage();
+  const plan = app.fixture.animationPlan;
+  plan.characterReferencePrompts = [
+    { characterName: "小白子", referenceImageDataUrl: png("shiroko") },
+    { characterName: "摊主大叔", referenceImageDataUrl: "" }
+  ];
+  plan.shotPlan[0].beats = [
+    { ...plan.shotPlan[0].beats[0], characters: ["小白子", "摊主大叔"] }
+  ];
+  app.state.animationPlans.V2 = plan;
+  app.state.shotVideoGeneration.includeCharacterReferences = true;
+  const warnedHtml = app.renderShotVideoReferenceList("A01");
+  assert.match(warnedHtml, /提醒：本镜出场的「摊主大叔」尚未设置人物参考图/u);
+  plan.characterReferencePrompts[1].referenceImageDataUrl = png("uncle");
+  const cleanHtml = app.renderShotVideoReferenceList("A01");
+  assert.doesNotMatch(cleanHtml, /尚未设置人物参考图/u);
+  plan.characterReferencePrompts[1].referenceImageDataUrl = "";
+  app.state.shotVideoGeneration.includeCharacterReferences = false;
+  assert.doesNotMatch(app.renderShotVideoReferenceList("A01"), /尚未设置人物参考图/u, "关闭角色参考图时不提醒");
+});
+
 test("页面：视频截帧已经去掉（截到的帧里有人和当时的道具）", async () => {
   const source = await fs.readFile(new URL("../public/app.js", import.meta.url), "utf8");
   const html = await fs.readFile(new URL("../public/index.html", import.meta.url), "utf8");
@@ -323,7 +345,7 @@ test("空景提示词：删掉写到登记角色名的分句，画风为空整�
     "布局：院门在画面左前方；院中央铺一大块蓝白条塑料布，摊满带壳沾泥的花生；右侧是屋檐；院里一棵树。",
     "光线：午后暖黄的光",
     "画风：二维日系动画",
-    "构图：平视广角全景，看得清整个地点的布局和固定的房屋、门、墙和树；画面干净，不要文字和水印。",
+    "构图：平视广角全景，看得清整个地点的布局和固定的房屋、门、墙和树；画面干净清爽、光影柔和不过度写实杂乱，适合叠加前景角色，不要文字和水印。",
     "本次需要输出 2 张候选图，都是同一个地点、同样的布局，取景角度可以轻微变化。"
   ].join("\n"));
   assert.doesNotMatch(buildLocationReferenceImagePrompt({ location: YARD_LOCATION, characterNames: [], artStyle: "" }), /画风|候选图/u);

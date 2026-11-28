@@ -33,15 +33,18 @@ test("人物参考图分析没有完整模型设置时显示通用状态，不�
   }
 });
 
-test("可配置阶段没有写死 MiMo 分析或可灵视频初始标签，即梦固定图片文案保留", async () => {
-  const app = await readFile(new URL("../public/app.js", import.meta.url), "utf8");
+test("可配置阶段没有写死 MiMo 分析或固定图片/视频供应商标签", async () => {
+  const appSource = await readFile(new URL("../public/app.js", import.meta.url), "utf8");
   const html = await readFile(new URL("../public/index.html", import.meta.url), "utf8");
-  assert.doesNotMatch(app, /正在用 MiMo 分析人物参考图/);
+  assert.doesNotMatch(appSource, /正在用 MiMo 分析人物参考图/);
   assert.doesNotMatch(html, /用可灵 AI 生成/);
   assert.doesNotMatch(html, />KLING AI</);
-  assert.match(app, /effectiveStageSetting\("characterReference"\)/);
-  // 出图固定走即梦：首尾帧出图（原来的「正在用即梦生成…首帧/尾帧」）已于 2026-10-11 删除，
-  // 剩下的即梦固定文案在角色参考图这条路上。
-  assert.match(app, /已使用即梦生成的人物参考图/);
-  assert.match(app, /shotVideoModalTitle\.textContent = `用 \$\{shotVideoProviderLabel\(\)\}/);
+  assert.doesNotMatch(html, />JIMENG 5\.0 LITE</);
+  assert.doesNotMatch(html, />JIMENG · 空景</);
+  assert.match(appSource, /effectiveStageSetting\("characterReference"\)/);
+  assert.match(appSource, /imageGenerationSetting\(\)/);
+  assert.match(appSource, /shotVideoModalTitle\.textContent = `用 \$\{shotVideoProviderLabel\(\)\}/);
+  const app = await loadAppUi();
+  assert.equal(app.imageGenerationProviderShortLabel("Jimeng"), "即梦");
+  assert.equal(app.imageGenerationProviderShortLabel("GeminiImage"), "Google Nano Banana");
 });

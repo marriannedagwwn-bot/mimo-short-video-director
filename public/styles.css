@@ -384,6 +384,10 @@ h1 em { color: var(--accent); font-style: normal; }
 .bulk-model-stage:has(:checked) { background: var(--accent-soft); border-color: var(--accent); }
 .bulk-model-stage:has(:disabled) { color: var(--muted); background: rgba(29,27,24,.035); cursor: default; }
 .model-stage-row { display: grid; grid-template-columns: minmax(130px, .8fr) 132px minmax(180px, 1fr); gap: 10px; align-items: center; padding: 12px; border: 1px solid var(--line); border-radius: 13px; background: rgba(255,255,255,.48); }
+.model-stage-controls { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.model-stage-controls .model-picker { flex: 1 1 0; min-width: 0; }
+.model-stage-controls [data-model-thinking] { flex: 0 0 92px; width: 92px; }
+.model-stage-controls [data-model-thinking][hidden] { display: none; }
 .model-stage-title { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
 .model-stage-label strong { display: block; font-size: var(--fs-sm); }
 .model-stage-label small { display: block; margin-top: 4px; color: var(--muted); font-size: var(--fs-xs); line-height: 1.5; }
@@ -428,6 +432,27 @@ h1 em { color: var(--accent); font-style: normal; }
 .shot-video-reference-note { margin: 10px 0 0; color: var(--muted); font-size: var(--fs-xs); line-height: 1.6; }
 .shot-video-all-reference-controls { margin-top: 14px; display: grid; gap: 10px; }
 .shot-video-reference-toggle { display: flex; align-items: center; gap: 8px; color: var(--ink); font-size: var(--fs-sm); line-height: 1.5; }
+.shot-video-h3-panel { padding: 11px 12px; display: grid; gap: 10px; border: 1px solid rgba(10,116,92,.22); border-radius: 12px; background: rgba(10,116,92,.04); }
+.shot-video-tts-box { display: grid; gap: 8px; }
+.shot-video-tts-head { display: grid; gap: 2px; }
+.shot-video-tts-head strong { font-size: var(--fs-xs); color: var(--ink); }
+.shot-video-tts-head small { font-size: 11px; color: var(--muted); line-height: 1.45; }
+.shot-video-tts-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 72px; gap: 6px; }
+.shot-video-tts-row select { min-width: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: rgba(255,255,255,.78); color: var(--ink); font-size: var(--fs-xs); }
+.shot-video-tts-lines { display: grid; gap: 6px; max-height: 190px; overflow-y: auto; padding-right: 2px; }
+.shot-video-tts-line-item { padding: 7px 9px; display: grid; gap: 5px; border: 1px solid rgba(10,116,92,.16); border-radius: 9px; background: rgba(255,255,255,.68); }
+.shot-video-tts-line-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: var(--fs-xs); line-height: 1.45; }
+.shot-video-tts-line-speaker { font-weight: 700; color: var(--green); white-space: nowrap; }
+.shot-video-tts-line-time { padding: 1px 6px; border-radius: 999px; background: rgba(29,27,24,.07); color: var(--muted); font-size: 11px; white-space: nowrap; }
+.shot-video-tts-line-text { flex: 1; min-width: 0; color: var(--ink); overflow-wrap: anywhere; }
+.shot-video-tts-line-controls { display: grid; grid-template-columns: minmax(0, 130px) minmax(0, 1fr); gap: 6px; align-items: center; }
+.shot-video-tts-line-controls select,
+.shot-video-tts-line-controls input { min-width: 0; padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px; background: rgba(255,255,255,.88); color: var(--ink); font-size: var(--fs-xs); }
+.shot-video-tts-line-clone-tag { padding: 3px 7px; border-radius: 7px; background: rgba(10,116,92,.1); color: var(--green); font-size: 11px; text-align: center; white-space: nowrap; }
+.shot-video-tts-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.shot-video-tts-player { width: 100%; height: 34px; }
+.shot-video-reference-toggle-drive { padding: 3px 8px; border: 1px solid var(--line); border-radius: 999px; background: rgba(255,255,255,.8); color: var(--ink); font-size: 11px; cursor: pointer; white-space: nowrap; }
+.shot-video-reference-toggle-drive.active { border-color: rgba(10,116,92,.45); background: rgba(10,116,92,.12); color: var(--green); font-weight: 700; }
 .shot-video-reference-drop { min-height: 112px; padding: 14px; display: grid; place-items: center; align-content: center; gap: 5px; border: 1.5px dashed rgba(29,27,24,.24); border-radius: 14px; background: linear-gradient(145deg, rgba(255,255,255,.45), rgba(240,90,42,.04)); cursor: pointer; text-align: center; transition: .2s ease; }
 .shot-video-reference-drop:hover, .shot-video-reference-drop.dragging { border-color: var(--accent); background: var(--accent-soft); }
 .shot-video-reference-drop span { color: var(--accent); font-size: var(--fs-xs); font-weight: 750; letter-spacing: .1em; }

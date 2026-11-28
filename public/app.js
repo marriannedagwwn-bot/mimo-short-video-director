@@ -1,5 +1,4 @@
 import { canvasCreditCheck } from "./libtv-credits.js";
-import { CANVAS_IMAGE_RATIOS, canvasImageRatioFromSize, jimengCanvasDimensions } from "./canvas-image-dimensions.js";
 import { canvasParameterSummary, closeCanvasModelMenu, mediaModelIcon, refreshCanvasParameterMenu, showCanvasModelMenu, showCanvasParameterMenu } from "./canvas-model-menu.js";
 import {
   isStoryboardPlan, legacyAnimationPlanMessage, legacyAnimationPlanVersion, shotPromptTarget, STORYBOARD_PLAN_VERSION,
@@ -89,8 +88,26 @@ import {
   shotVideoResolutionOptions
 } from "./shot-video-resolutions.js";
 import { META_VIDEO_MODEL, metaVideoReferenceIssue } from "./meta-video.js";
+import {
+  GEMINI_MODELS,
+  geminiDefaultThinkingLevel,
+  geminiSupportedThinkingLevels,
+  geminiThinkingLevelLabel,
+  normalizeGeminiThinkingLevel
+} from "./gemini-models.js";
+import {
+  GEMINI_IMAGE_MODELS,
+  CANVAS_IMAGE_RATIOS, GEMINI_IMAGE_SUPPORTED_ASPECT_RATIOS, canvasGeminiImageSizes, geminiImageAspectRatioFromSize, jimengCanvasDimensions,
+  GEMINI_IMAGE_MODEL_LABELS,
+  GEMINI_IMAGE_PROVIDER,
+  IMAGE_GENERATION_PROVIDERS,
+  imageGenerationProviderLabel,
+  imageGenerationProviderShortLabel
+} from "./gemini-image-models.js";
+import { GEMINI_OMNI_VIDEO_MODELS, geminiOmniReferenceIssue } from "./gemini-omni-video.js";
+import { VEO_VIDEO_MODELS, veoDurationConstraintIssue, veoReferenceIssue } from "./veo-video.js";
 import { LOCAL_H3_VIDEO_MODELS, localH3ModelPreset } from "./local-h3-models.js";
-import { shotRelatedCharacterReferences } from "./shot-reference-images.js";
+import { missingShotCharacterReferenceNames, shotRelatedCharacterReferences } from "./shot-reference-images.js";
 import { fullStoryShapeWarnings } from "./full-story-shape-metrics.js";
 import {
   STORY_DURATION_SOURCE,
@@ -185,6 +202,7 @@ const state = {
   locationReferenceStatuses: {},
   taskSnapshots: {},
   directorTaskId: "",
+  detachedDirectorTaskId: "",
   directorControlRequest: null,
   storyGenerationRequest: null,
   storyControlRequests: {},
@@ -221,7 +239,20 @@ const state = {
     includePreviousShotFrames: false,
     includeCharacterReferences: true,
     includeLocationReferences: true,
+    localH3SkipContextIr: false,
+    ttsProvider: "",
+    ttsVoice: "",
+    ttsSpeed: 1,
+    ttsVoiceClone: true,
+    ttsLineOverrides: {},
+    ttsSynthesizing: false,
+    dialogueDriveAudio: null,
     referenceAssets: []
+  },
+  ttsCatalog: {
+    MiniMax: { provider: "MiniMax", label: "MiniMax Speech（去电音云端合成）", configured: false, voices: [{ id: "female-shaonv", label: "少女音色（female-shaonv）" }], defaultVoice: "female-shaonv" },
+    MiMo: { provider: "MiMo", label: "MiMo TTS（支持短样音即时克隆）", configured: false, voices: [{ id: "茉莉", label: "茉莉（温柔女声）" }], defaultVoice: "茉莉" },
+    LocalTTS: { provider: "LocalTTS", label: "本地 TTS（自定义 HTTP / CLI）", configured: false, voices: [{ id: "default", label: "默认音色" }], defaultVoice: "default" }
   },
   mode: "demo",
   mediaMode: "auto",
@@ -307,6 +338,7 @@ const elements = {
   importStoryPackage: $("#importStoryPackage"), exportStoryTestPackage: $("#exportStoryTestPackage"),
   storyPackageFile: $("#storyPackageFile"), storyPackageStatus: $("#storyPackageStatus"),
   characterImageModal: $("#characterImageModal"), closeCharacterImageModal: $("#closeCharacterImageModal"),
+  characterImageEyebrow: $("#characterImageEyebrow"),
   characterImageRole: $("#characterImageRole"), characterImageCount: $("#characterImageCount"),
   characterImageDrop: $("#characterImageDrop"), characterImageInput: $("#characterImageInput"),
   characterImageDropTitle: $("#characterImageDropTitle"), characterImageDropHint: $("#characterImageDropHint"),
@@ -315,6 +347,7 @@ const elements = {
   characterImageStatus: $("#characterImageStatus"), generateCharacterImages: $("#generateCharacterImages"),
   characterImageResults: $("#characterImageResults"),
   locationImageModal: $("#locationImageModal"), closeLocationImageModal: $("#closeLocationImageModal"),
+  locationImageEyebrow: $("#locationImageEyebrow"),
   locationImageLocation: $("#locationImageLocation"), locationImageCount: $("#locationImageCount"),
   locationImageReference: $("#locationImageReference"), locationImageReferenceThumb: $("#locationImageReferenceThumb"),
   locationImagePromptPreview: $("#locationImagePromptPreview"), locationImageStatus: $("#locationImageStatus"),
@@ -328,6 +361,18 @@ const elements = {
   shotVideoIncludePreviousShotFrames: $("#shotVideoIncludePreviousShotFrames"),
   shotVideoIncludeCharacterReferences: $("#shotVideoIncludeCharacterReferences"),
   shotVideoIncludeLocationReferences: $("#shotVideoIncludeLocationReferences"),
+  shotVideoH3Controls: $("#shotVideoH3Controls"),
+  shotVideoLocalH3SkipContextIrRow: $("#shotVideoLocalH3SkipContextIrRow"),
+  shotVideoLocalH3SkipContextIr: $("#shotVideoLocalH3SkipContextIr"),
+  shotVideoTtsProvider: $("#shotVideoTtsProvider"),
+  shotVideoTtsVoice: $("#shotVideoTtsVoice"),
+  shotVideoTtsSpeed: $("#shotVideoTtsSpeed"),
+  shotVideoTtsVoiceClone: $("#shotVideoTtsVoiceClone"),
+  shotVideoTtsLines: $("#shotVideoTtsLines"),
+  synthesizeShotDialogueAudio: $("#synthesizeShotDialogueAudio"),
+  clearShotDialogueDriveAudio: $("#clearShotDialogueDriveAudio"),
+  shotVideoDialogueDrivePlayer: $("#shotVideoDialogueDrivePlayer"),
+  shotVideoTtsStatus: $("#shotVideoTtsStatus"),
   shotVideoReferenceDrop: $("#shotVideoReferenceDrop"), shotVideoReferenceInput: $("#shotVideoReferenceInput"),
   shotVideoPromptPreview: $("#shotVideoPromptPreview"), shotVideoStatus: $("#shotVideoStatus"),
   confirmGenerateShotVideo: $("#confirmGenerateShotVideo"), shotVideoResults: $("#shotVideoResults"),
@@ -368,7 +413,8 @@ const MODEL_STAGE_DEFS = [
   // optional：它们由用户手动触发、不属于必经链路，不该参与 modelStagesReady 的就绪判定。
   { key: "storyQualityReview", label: "剧情体检", hint: "核对候选承诺 + 编辑诊断，只出报告", capability: "文本模型", capabilityKind: "text", optional: true },
   { key: "storyQualityRepair", label: "剧情按问题修改", hint: "按体检里选中的问题写局部修改，只出修订稿", capability: "文本模型", capabilityKind: "text", optional: true },
-  { key: "animationPlan", label: "动画生产包", hint: "自主分镜与单镜视频提示词", capability: "文本模型", capabilityKind: "text" },
+  { key: "animationPlan", label: "动画生产包", hint: "视觉分镜设计、审阅与修订", capability: "文本模型", capabilityKind: "text" },
+  { key: "shotVideoPrompt", label: "单镜视频提示词", hint: "按分镜批量或单镜起草视频提示词", capability: "文本模型", capabilityKind: "text" },
   // 一句话修改（2026-10-11）：按你在导演助手里说的话写修改稿，只出修改稿，点「采纳」才生效。
   { key: "oneSentenceEdit", label: "一句话修改", hint: "按你在导演助手里说的话写修改稿，只出修改稿", capability: "文本模型", capabilityKind: "text", optional: true },
   // 导演助手（2026-10-09）：理解对话栏里打的字，只提议下一步；每次调用都关闭思考。用户点对话栏才调用。
@@ -377,8 +423,8 @@ const MODEL_STAGE_DEFS = [
   // 标 optional 只是不让「从剧情开始」的用户因为没配 Claude 看到模型未就绪；AI 导演开跑前服务端会查。
   { key: REFERENCE_REWRITE_STAGE, label: "主题变体", hint: "看抽帧图和去配乐后的台词，写原片拆解和几篇完整剧本", capability: "看图写稿", capabilityKind: "vision", optional: true },
   { key: "characterReference", label: "人物图修正", hint: "根据上传图片修正角色描述", capability: "视觉模型", capabilityKind: "vision" },
-  { key: "imageGeneration", label: "图片生成", hint: "角色参考图、场景空景图", capability: "图片生成", capabilityKind: "image", providers: ["Jimeng", "LibTV"], optional: true },
-  { key: "shotVideo", label: "镜头视频", hint: "全能参考单镜头视频候选", capability: "视频生成", capabilityKind: "video", providers: ["Seedance", "MiniMax", "LocalH3", "MetaAI", "LibTV"], optional: true }
+  { key: "imageGeneration", label: "图片生成", hint: "角色参考图、场景空景图", capability: "图片生成", capabilityKind: "image", providers: [...IMAGE_GENERATION_PROVIDERS], optional: true },
+  { key: "shotVideo", label: "镜头视频", hint: "全能参考单镜头视频候选", capability: "视频生成", capabilityKind: "video", providers: ["Seedance", "MiniMax", "LocalH3", "MetaAI", "GeminiOmni", "Veo", "LibTV"], optional: true }
 ];
 const mediaModelStages = MODEL_STAGE_DEFS.filter(stage => ["imageGeneration", "shotVideo"].includes(stage.key));
 const globalModelStages = MODEL_STAGE_DEFS.filter(stage => !mediaModelStages.includes(stage));
@@ -389,12 +435,16 @@ const SHOT_VIDEO_PROVIDER_LABELS = {
   Seedance: "Seedance 2.0",
   MiniMax: "MiniMax H3",
   MetaAI: "Meta AI",
+  GeminiOmni: "Google Gemini Omni",
+  Veo: "Google Veo 3.1",
   LocalH3: "本地 H3（ComfyUI）"
 };
 const SHOT_VIDEO_PROVIDER_EYEBROWS = {
   Seedance: "SEEDANCE 2.0",
   MiniMax: "MINIMAX H3",
   MetaAI: "META AI",
+  GeminiOmni: "GEMINI OMNI",
+  Veo: "GOOGLE VEO 3.1",
   LocalH3: "本地 H3"
 };
 const MODEL_OPTION_CATALOG = {
@@ -416,8 +466,15 @@ const MODEL_OPTION_CATALOG = {
     // https://platform.claude.com/docs/en/about-claude/models/overview（2026-10-19 核对）
     text: ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-1"]
   },
+  Gemini: {
+    media: [...GEMINI_MODELS],
+    text: [...GEMINI_MODELS]
+  },
   Jimeng: {
     imageGeneration: ["doubao-seedream-5-0-260128", "seedream-5-0-lite-260128"]
+  },
+  GeminiImage: {
+    imageGeneration: [...GEMINI_IMAGE_MODELS]
   },
   Seedance: {
     shotVideo: [
@@ -431,6 +488,8 @@ const MODEL_OPTION_CATALOG = {
   },
   // 本地 H3（2026-10-25）：每个型号是一档出片方式（20 步、加速 LoRA 8 步），清单取自 public/local-h3-models.js。
   MetaAI: { shotVideo: [META_VIDEO_MODEL] },
+  GeminiOmni: { shotVideo: [...GEMINI_OMNI_VIDEO_MODELS] },
+  Veo: { shotVideo: [...VEO_VIDEO_MODELS] },
   LocalH3: {
     shotVideo: [...LOCAL_H3_VIDEO_MODELS]
   }
@@ -514,11 +573,12 @@ async function init() {
     state.modelStages = health.modelStages || {};
     state.stageHealth = health.stageHealth || {};
     state.providers = health.providers || {};
+    state.ttsCatalog = health.tts || state.ttsCatalog;
     state.sourceTranscriptHealth = health.sourceTranscript || { available: false, reason: "服务端没有报告去配乐与转写的状态，请重启服务。" };
-    state.modelOverrides = readModelOverrides();
     state.imageModel = health.imageModel || state.imageModel;
     state.imageProvider = health.imageProvider || state.imageProvider;
     state.imageProviderConfigured = Boolean(health.imageProviderConfigured);
+    state.modelOverrides = readModelOverrides();
     applyEffectiveModelState();
     state.nativeVideoMaxBytes = health.nativeVideoMaxBytes || 0;
     elements.storyModelName.textContent = modelDisplayLabel(state.storyProvider, state.storyModel);
@@ -563,7 +623,7 @@ function bindEvents() {
     void controlDirectorPipeline(directorControlView(task).pauseAction);
   });
   elements.export.addEventListener("click", exportJson);
-  elements.openModelSettings.addEventListener("click", openModelSettings);
+  elements.openModelSettings.addEventListener("click", () => openModelSettings());
   elements.closeModelSettings.addEventListener("click", closeModelSettings);
   elements.modelSettingsModal.addEventListener("click", (event) => {
     if (event.target === elements.modelSettingsModal) closeModelSettings();
@@ -675,6 +735,8 @@ function bindEvents() {
     if (useButton) return selectShotVideoCandidate(useButton.dataset.useShotVideo, useButton.dataset.candidateIndex);
     const removeButton = event.target.closest("[data-remove-shot-video-reference]");
     if (removeButton) return removeShotVideoReferenceAsset(removeButton.dataset.removeShotVideoReference);
+    const toggleDriveButton = event.target.closest("[data-toggle-audio-drive]");
+    if (toggleDriveButton) return toggleUploadedAudioDriveSource(toggleDriveButton.dataset.toggleAudioDrive);
   });
   $("#shotVideoUploadShortcut").addEventListener("click", () => elements.shotVideoReferenceInput.click());
   $("#shotVideoCanvasModel").addEventListener("click", event => openCanvasMediaModels("shotVideo", event.currentTarget));
@@ -717,6 +779,48 @@ function bindEvents() {
     state.shotVideoGeneration.includeLocationReferences = elements.shotVideoIncludeLocationReferences.checked;
     updateShotVideoGeneratorPreview({ preservePrompt: true });
   });
+  elements.shotVideoLocalH3SkipContextIr?.addEventListener("change", () => {
+    state.shotVideoGeneration.localH3SkipContextIr = elements.shotVideoLocalH3SkipContextIr.checked;
+    renderShotVideoResolutionControl();
+  });
+  elements.shotVideoTtsProvider?.addEventListener("change", () => {
+    state.shotVideoGeneration.ttsProvider = elements.shotVideoTtsProvider.value;
+    state.shotVideoGeneration.ttsVoice = "";
+    renderShotVideoH3Controls();
+  });
+  elements.shotVideoTtsVoice?.addEventListener("change", () => {
+    state.shotVideoGeneration.ttsVoice = elements.shotVideoTtsVoice.value;
+  });
+  elements.shotVideoTtsSpeed?.addEventListener("change", () => {
+    state.shotVideoGeneration.ttsSpeed = Number(elements.shotVideoTtsSpeed.value) || 1;
+  });
+  elements.shotVideoTtsVoiceClone?.addEventListener("change", () => {
+    state.shotVideoGeneration.ttsVoiceClone = elements.shotVideoTtsVoiceClone.checked;
+    renderShotVideoH3Controls();
+  });
+  const handleShotVideoTtsLineEdit = (event) => {
+    const target = event.target;
+    const shotId = state.shotVideoGeneration.shotId;
+    if (!shotId || !target?.dataset) return;
+    if (target.dataset.ttsLineDelivery !== undefined) {
+      const key = `${shotId}:${target.dataset.ttsLineDelivery}`;
+      state.shotVideoGeneration.ttsLineOverrides[key] = {
+        ...(state.shotVideoGeneration.ttsLineOverrides[key] || {}),
+        delivery: target.value
+      };
+    }
+    if (target.dataset.ttsLineVoice !== undefined) {
+      const key = `${shotId}:${target.dataset.ttsLineVoice}`;
+      state.shotVideoGeneration.ttsLineOverrides[key] = {
+        ...(state.shotVideoGeneration.ttsLineOverrides[key] || {}),
+        voice: target.value
+      };
+    }
+  };
+  elements.shotVideoTtsLines?.addEventListener("input", handleShotVideoTtsLineEdit);
+  elements.shotVideoTtsLines?.addEventListener("change", handleShotVideoTtsLineEdit);
+  elements.synthesizeShotDialogueAudio?.addEventListener("click", synthesizeShotDialogueDriveAudio);
+  elements.clearShotDialogueDriveAudio?.addEventListener("click", clearShotDialogueDriveAudio);
   elements.shotVideoReferenceInput.addEventListener("change", async (event) => {
     const files = [...(event.target.files || [])];
     event.target.value = "";
@@ -963,6 +1067,9 @@ function clearVideoWorkspaceUi({ keepSource = false } = {}) {
   clearFullStoryPrecheck();
   state.animationRunning = false;
   state.variantsRegenerating = false;
+  state.shotVideoGeneration.dialogueDriveAudio = null;
+  state.shotVideoGeneration.ttsLineOverrides = {};
+  state.shotVideoGeneration.ttsSynthesizing = false;
   if (!keepSource) {
     if (state.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(state.previewUrl);
     state.previewUrl = null;
@@ -1150,6 +1257,12 @@ async function runWorkflow() {
   if (isStoryEntryMode()) return runStoryEntryWorkflow();
   const workspaceEpoch = browserWorkspace.epoch;
   if (state.running || sourceLoading || !browserWorkspace.workspace) return;
+  const previousTask = state.taskSnapshots[state.directorTaskId];
+  if (directorTrackingEnded(previousTask)) {
+    showError("");
+    setRunning(true);
+    return attachRestoredDirectorPipeline(previousTask);
+  }
   const creatorProfile = profile();
   if (!creatorProfile.fixedCharacter || !creatorProfile.vertical) return showError("请填写固定角色和垂直赛道。 ");
   state.running = true;
@@ -1811,7 +1924,7 @@ function renderDirectorTaskStatus(task) {
   // currentStage can still refer to the stage just committed at a boundary.
   // A pause/stop must not erase its completed presentation.
   if (artifactToStage[currentArtifact] && order.indexOf(artifactToStage[currentArtifact]) >= completedCount) {
-    setStage(artifactToStage[currentArtifact], view.stageStatus);
+    setStage(artifactToStage[currentArtifact], directorTrackingEnded(task) ? "detached" : view.stageStatus);
   }
   renderDirectorControls(task);
 }
@@ -1823,14 +1936,27 @@ function renderDirectorTaskError(error, fallback) {
       ["interrupted", "conflicted", "abandoned"].includes(error.task.status) ? "notice" : "error");
     return;
   }
+  const task = state.taskSnapshots[state.directorTaskId];
+  if (isActiveTask(task)) {
+    state.detachedDirectorTaskId = task.taskId;
+    renderDirectorTaskStatus(task);
+    showError(error.message || fallback);
+    return;
+  }
   const active = document.querySelector(".pipeline li.active");
   if (active?.dataset.stage) setStage(active.dataset.stage, "error");
   showError(error.message || fallback);
 }
 
+function directorTrackingEnded(task) {
+  return isActiveTask(task) && task.taskId === state.detachedDirectorTaskId;
+}
+
 function renderDirectorControls(task = state.taskSnapshots[state.directorTaskId]) {
+  const trackingEnded = directorTrackingEnded(task);
   const view = directorControlView(task, {
-    starting: state.running && !task,
+    starting: state.running && (!task || trackingEnded),
+    trackingEnded,
     pendingAction: state.directorControlRequest?.action || ""
   });
   // 剧情入口的两步流水线第一期不支持暂停或终止：只换按钮文字，不显示那两个控制。
@@ -1840,7 +1966,7 @@ function renderDirectorControls(task = state.taskSnapshots[state.directorTaskId]
   elements.run.querySelector("span").textContent = storyEntry ? storyEntryRunLabel(task) : view.label;
   elements.directorStartArrow.classList.toggle("hidden", view.visible);
   elements.directorControlHint.classList.toggle("hidden", !view.visible || storyEntry);
-  elements.run.disabled = state.running || isActiveTask(task);
+  elements.run.disabled = state.running || (isActiveTask(task) && !trackingEnded);
   if (!elements.run.disabled) validateReady();
   for (const button of [elements.terminateDirector, elements.pauseDirector]) button.classList.toggle("hidden", !view.visible || storyEntry);
   elements.terminateDirector.disabled = view.stopDisabled;
@@ -1854,7 +1980,7 @@ function renderDirectorControls(task = state.taskSnapshots[state.directorTaskId]
 
 async function controlDirectorPipeline(action) {
   const task = state.taskSnapshots[state.directorTaskId];
-  if (!task || state.directorControlRequest) return;
+  if (!task || directorTrackingEnded(task) || state.directorControlRequest) return;
   const view = directorControlView(task);
   if (action === "terminate" ? view.stopDisabled : view.pauseDisabled || action !== view.pauseAction) return;
   const request = { taskId: task.taskId, action, epoch: browserWorkspace.epoch };
@@ -1916,6 +2042,7 @@ function resetDirectorClientState() {
   state.productionTasks = {};
   state.taskSnapshots = {};
   state.directorTaskId = "";
+  state.detachedDirectorTaskId = "";
   state.directorControlRequest = null;
   state.production = emptyProductionState();
   state.storyGenerationRequest = null;
@@ -4665,7 +4792,7 @@ function canvasImageTools(plan, variantId) {
     const location = ref?.type === "场景";
     const pixels = location ? locationImageSize(plan.productionStrategy?.targetAspectRatio) : defaults.roleImageSize || "1728x2304";
     const settings = node.imageParameters || {};
-    const baseRatio = canvasImageRatioFromSize(pixels);
+    const baseRatio = geminiImageAspectRatioFromSize(pixels);
     const ratio = isMediaOutputAspectRatio(settings.ratio) ? settings.ratio : baseRatio;
     const reference = !location && Boolean(node.asset?.dataUrl || node.slotImage);
     const key = new URLSearchParams({model, reference:reference ? "1" : "0"}).toString();
@@ -4678,11 +4805,11 @@ function canvasImageTools(plan, variantId) {
       }).catch(error => libTvSizes.set(key, {error:error.message})).finally(() => storyboardCanvas?.refreshImageParameters());
     }
     const catalog = libTvSizes.get(key);
-    const ratios = CANVAS_IMAGE_RATIOS;
+    const ratios = provider === "GeminiImage" ? GEMINI_IMAGE_SUPPORTED_ASPECT_RATIOS : CANVAS_IMAGE_RATIOS;
     const platform = canvasFormatOptions(ratios, catalog?.formats, ratio);
     const supported = provider === "LibTV" && !catalog?.formats || platform.supported;
-    const sizes = provider === "Jimeng" ? ["2K","3K"] : platform.sizes;
-    const defaultSize = provider === "Jimeng" ? (settings.ratio || pixels === jimengCanvasDimensions(ratio,"2K") ? "2K" : pixels) : "模型默认";
+    const sizes = provider === "Jimeng" ? ["2K","3K"] : provider === "GeminiImage" ? canvasGeminiImageSizes(model) : platform.sizes;
+    const defaultSize = provider === "Jimeng" ? (settings.ratio || pixels === jimengCanvasDimensions(ratio,"2K") ? "2K" : pixels) : (provider === "GeminiImage" && sizes.length ? defaults.imageSize : "") || "模型默认";
     const size = settings.model === provider + "/" + model && settings.size && settings.size !== defaultSize &&
       (sizes.includes(settings.size) || (provider === "LibTV" && !catalog?.formats)) ? settings.size : "";
     const sizeChoices = sizes.map(value => ({value:value === defaultSize ? "" : value, label:value}));
@@ -5129,17 +5256,20 @@ function openCharacterImageGenerator() {
   elements.characterImageRole.value = String(state.characterImageGeneration.selectedIndex);
   elements.characterImageCount.value = String(state.characterImageGeneration.count);
   renderCharacterImageResults();
+  const imageSetting = imageGenerationSetting();
+  const imageConfigured = imageGenerationProviderConfigured(imageSetting.provider);
+  updateImageGenerationProviderUi();
   setCharacterImageStatus(
     state.characterImageGeneration.running
       ? "已重新接管服务端角色参考图任务…"
       : state.characterImageGeneration.results.some((item) => item.status === "ready")
         ? "已恢复上次生成的角色参考图，可继续预览或设为人物参考图。"
-        : state.imageProviderConfigured ? "可以直接按文字设定生成，也可以先上传一张参考图片。" : "未检测到 JIMENG_API_KEY，生成时会提示配置错误。",
+        : imageConfigured ? "可以直接按文字设定生成，也可以先上传一张参考图片。" : imageGenerationMissingKeyHint(imageSetting.provider),
     state.characterImageGeneration.running
       ? "active"
       : state.characterImageGeneration.results.some((item) => item.status === "ready")
         ? "ready"
-        : state.imageProviderConfigured ? "" : "error"
+        : imageConfigured ? "" : "error"
   );
   renderCharacterImagePromptPreview();
   setCharacterImageRunning(state.characterImageGeneration.running);
@@ -5202,7 +5332,7 @@ function resetCharacterImageReference() {
   elements.characterImagePreviewWrap.classList.add("hidden");
   elements.characterImageInput.value = "";
   elements.characterImageDropTitle.textContent = "点击或拖入图片";
-  elements.characterImageDropHint.textContent = "可以不上传，直接按文字设定出图；上传后即梦会参考这张图，只生成干净背景下的角色全身图。";
+  elements.characterImageDropHint.textContent = "可以不上传，直接按文字设定出图；上传后当前生图模型会参考这张图，只生成干净背景下的角色全身图。";
 }
 
 function characterImageTaskInput({variant,roleIndex,item,count,prompt,productionContext,referenceImageDataUrl,referenceImageName}) {
@@ -5224,6 +5354,7 @@ async function generateCharacterReferenceImages() {
   if (!variant) return setCharacterImageStatus("当前没有选中的主题变体。", "error");
   const productionContext = currentPlanProductionContext(variant.id);
   const roleIndex = Number(elements.characterImageRole.value) || 0;
+  const imageSetting = imageGenerationSetting();
   state.characterImageGeneration.running = true;
   state.characterImageGeneration.selectedIndex = roleIndex;
   state.characterImageGeneration.resultsTarget = `${variant.id}:${roleIndex}`;
@@ -5232,7 +5363,7 @@ async function generateCharacterReferenceImages() {
   state.characterImageGeneration.results = Array.from({ length: count }, (_, index) => ({ status: "loading", imageIndex: index }));
   renderCharacterImageResults();
   setCharacterImageRunning(true);
-  setCharacterImageStatus(`正在用 ${state.imageProvider} ${modelName(state.imageModel)} 生成 ${count} 张参考图…`, "active");
+  setCharacterImageStatus(`正在用 ${imageGenerationProviderShortLabel(imageSetting.provider)} ${modelPickerText(imageSetting.model)} 生成 ${count} 张参考图…`, "active");
   try {
     assertWorkspaceCurrent(workspaceEpoch);
     const created = await createDurableTask("characterReferenceImages", withModelOverrides(characterImageTaskInput({variant,roleIndex,item,count,prompt,productionContext,
@@ -5292,6 +5423,7 @@ function applyCharacterImageTaskProgress(task) {
 
 function renderCharacterImageResults() {
   const results = state.characterImageGeneration.results || [];
+  const imageSetting = imageGenerationSetting();
   elements.characterImageResults.innerHTML = results.map((item, index) => {
     if (item.status === "loading") return `<div class="generated-reference-card loading"><span>第 ${index + 1} 张生成中…</span></div>`;
     if (item.status === "error") return `<div class="generated-reference-card error"><strong>第 ${index + 1} 张失败</strong><p>${escape(item.error || "生成失败")}</p></div>`;
@@ -5299,7 +5431,7 @@ function renderCharacterImageResults() {
       <button class="generated-reference-preview-button" type="button" data-preview-generated-reference="${escape(index)}" aria-label="放大预览第 ${escape(index + 1)} 张角色参考图">
         <img src="${escape(item.url)}" alt="生成的角色参考图 ${index + 1}">
       </button>
-      <small>${escape(item.size || "")} · ${escape(modelName(item.model || state.imageModel))}</small>
+      <small>${escape(item.size || "")} · ${escape(modelName(item.model || imageSetting.model))}</small>
       <button class="outline-button" type="button" data-use-generated-reference="${escape(index)}">设为人物参考图</button>
     </div>`;
   }).join("");
@@ -5333,6 +5465,9 @@ async function useGeneratedCharacterReference(resultIndexValue) {
   const planArtifactId = animationPlanArtifactId(variant.id);
   const planDependencyRefs = currentPlanDependencyRefs(variant.id);
   const planToken = beginArtifactRequest(state.production, planArtifactId, crypto.randomUUID());
+  const imageSetting = imageGenerationSetting();
+  const provider = result.provider || imageSetting.provider;
+  const shortLabel = imageGenerationProviderShortLabel(provider);
   try {
     setCharacterImageStatus("正在写入角色参考图…", "active");
     const imageDataUrl = await urlToDataUrl(result.url);
@@ -5341,10 +5476,10 @@ async function useGeneratedCharacterReference(resultIndexValue) {
     const updated = {
       ...updatedPlan.characterReferencePrompts[roleIndex],
       referenceImageAdded: true,
-      referenceImageName: result.filename || `jimeng-reference-${Number(resultIndexValue) + 1}.png`,
+      referenceImageName: result.filename || `${provider === GEMINI_IMAGE_PROVIDER ? "gemini" : "jimeng"}-reference-${Number(resultIndexValue) + 1}.png`,
       referenceImageDataUrl: imageDataUrl,
       // 上传参考图是可选的，这张图可能是按文字设定出的：说明只写确定的事。
-      referenceImageNotes: `由 ${state.imageProvider} ${modelName(result.model || state.imageModel)} 生成；已要求干净背景，保留站立全身角色。`
+      referenceImageNotes: `由 ${shortLabel} ${modelName(result.model || imageSetting.model)} 生成；已要求干净背景，保留站立全身角色。`
     };
     updatedPlan.characterReferencePrompts[roleIndex] = updated;
     assertWorkspaceCurrent(workspaceEpoch);
@@ -5362,10 +5497,10 @@ async function useGeneratedCharacterReference(resultIndexValue) {
     state.output.animationPlan = updatedPlan;
     state.characterReferenceStatuses[characterReferenceStatusKey(roleIndex)] = {
       status: "ready",
-      message: "已使用即梦生成图"
+      message: `已使用${shortLabel}生成图`
     };
     renderAnimationPlan(updatedPlan);
-    setAnimationStatus(`${updated.characterName || "角色"} 已使用即梦生成的人物参考图。`, "ready");
+    setAnimationStatus(`${updated.characterName || "角色"} 已使用${shortLabel}生成的人物参考图。`, "ready");
     setCharacterImageStatus("已设为人物参考图。", "ready");
     updateStoryExportActions();
   } catch (error) {
@@ -5482,6 +5617,7 @@ function rememberCanvasDraft() {
   canvasDrafts.set(g.promptKey, {
     shotId:g.shotId, text: elements.shotVideoPromptPreview.value, signedText: state.shotVideoPrompts?.[storyboardPromptArtifactId(canvasView.variantId,g.shotId)]?.videoPrompt,
     count:g.count, outputAspectRatio:g.outputAspectRatio, resolutions:g.canvasResolutions, referenceAssets: g.referenceAssets,
+    dialogueDriveAudio: g.dialogueDriveAudio, ttsLineOverrides: g.ttsLineOverrides,
     includePreviousShotFrames: g.includePreviousShotFrames, includeCharacterReferences: g.includeCharacterReferences,
     includeLocationReferences: g.includeLocationReferences
   });
@@ -5503,7 +5639,7 @@ async function openShotVideoGenerator(shotId, { passive = false, locate = true, 
   if (storyboardCanvas) {
     if (!openingContext) return;
     const g = state.shotVideoGeneration;
-    if (g.open && g.shotId !== shotId && (g.running || oneSentenceEditBlocksShot(g.shotId))) {
+    if (g.open && g.shotId !== shotId && (g.running || g.ttsSynthesizing || oneSentenceEditBlocksShot(g.shotId))) {
       storyboardCanvas.inspector("prompt");
       return setShotVideoStatus("请先完成当前镜头的生成或修改，再切换镜头。", "active");
     }
@@ -5530,7 +5666,14 @@ async function openShotVideoGenerator(shotId, { passive = false, locate = true, 
   state.shotVideoGeneration.outputAspectRatio = draft?.outputAspectRatio;
   state.shotVideoGeneration.canvasResolutions = {...draft?.resolutions};
   state.shotVideoGeneration.count = storyboardCanvas ? Number(draft?.count) || 1 : Number(elements.shotVideoCount.value) || 1;
+  state.shotVideoGeneration.dialogueDriveAudio = draft?.dialogueDriveAudio || null;
+  state.shotVideoGeneration.ttsLineOverrides = draft?.ttsLineOverrides || {};
+  state.shotVideoGeneration.ttsSynthesizing = false;
   state.shotVideoGeneration.referenceAssets = draft?.referenceAssets || [];
+  if (elements.shotVideoTtsStatus) {
+    elements.shotVideoTtsStatus.textContent = "";
+    elements.shotVideoTtsStatus.className = "shot-video-resolution-hint";
+  }
   state.shotVideoGeneration.includePreviousShotFrames = shouldIncludePreviousShotFrames({
     requested: storyboardUsesPreviousFrames(openingContext?.shot),
     available: previousShotVideoReferenceContext(shotId).available
@@ -5548,6 +5691,7 @@ async function openShotVideoGenerator(shotId, { passive = false, locate = true, 
   elements.shotVideoIncludePreviousShotFrames.checked = state.shotVideoGeneration.includePreviousShotFrames;
   elements.shotVideoIncludeCharacterReferences.checked = state.shotVideoGeneration.includeCharacterReferences;
   elements.shotVideoIncludeLocationReferences.checked = state.shotVideoGeneration.includeLocationReferences;
+  renderShotVideoH3Controls();
   if (!syncShotVideoTaskStatus()) setShotVideoGeneratorRunning(false);
   elements.shotVideoModal.classList.remove("hidden");
   elements.shotVideoModal.setAttribute("aria-hidden", "false");
@@ -5582,6 +5726,7 @@ async function updateShotVideoGeneratorPreview(options = {}) {
   const count = Math.max(1, Math.min(4, Number(state.shotVideoGeneration.count) || Number(elements.shotVideoCount.value) || 1));
   elements.shotVideoCount.value = String(count);
   renderShotVideoResolutionControl();
+  renderShotVideoH3Controls();
   if (storyboardCanvas) {
     $("#shotVideoCanvasModel").innerHTML = canvasModelButtonContent("shotVideo", shotVideoSetting());
     $("#shotVideoCanvasModel").title = shotVideoSetting().model || shotVideoProviderLabel();
@@ -5678,18 +5823,24 @@ function syncCanvasGenerateButton() {
   }
 }
 
+function shotVideoPromptWriterSetting() {
+  const shotPrompt = effectiveStageSetting("shotVideoPrompt");
+  return shotPrompt?.provider || shotPrompt?.model ? shotPrompt : effectiveStageSetting("animationPlan");
+}
+
 function currentStoryboardPromptKey(context) {
   if (!context?.variant) throw new Error("当前分镜不可用");
   return JSON.stringify({ context: currentPlanProductionContext(context.variant.id), shotId: context.shot.shotId,
-    target: shotPromptTarget(shotVideoSetting()), writer: effectiveStageSetting("animationPlan") });
+    target: shotPromptTarget(shotVideoSetting()), writer: shotVideoPromptWriterSetting() });
 }
 
 function cachedStoryboardPrompt(context) {
   const productionContext = currentPlanProductionContext(context.variant.id);
   const cached = state.shotVideoPrompts?.[storyboardPromptArtifactId(context.variant.id, context.shot.shotId)];
-  const target = shotPromptTarget(shotVideoSetting()), writer = effectiveStageSetting("animationPlan");
+  const target = shotPromptTarget(shotVideoSetting()), writer = shotVideoPromptWriterSetting();
   return storyboardPromptMatches(cached, { planDigest: productionContext.planDigest,
-    provider: target.provider, model: target.model, textProvider: writer.provider, textModel: writer.model }) ? cached : null;
+    provider: target.provider, model: target.model, textProvider: writer.provider, textModel: writer.model,
+    textThinkingLevel: writer.thinkingLevel || "" }) ? cached : null;
 }
 
 async function requestStoryboardShotPrompt(context, regenerate = false) {
@@ -5730,7 +5881,19 @@ async function evaluateAllReferenceAssets(shotId) {
     return { ok: false, message: previousReference.reason };
   }
   const assets = allReferenceAssetDescriptors(shotId);
-  const issue = (shotVideoSetting().provider === "MetaAI" && metaVideoReferenceIssue(assets)) || validateAllReferenceAssetDescriptors(assets);
+  const videoSetting = shotVideoSetting();
+  const videoProvider = videoSetting.provider;
+  const issue = (videoProvider === "MetaAI" && metaVideoReferenceIssue(assets))
+    || (videoProvider === "GeminiOmni" && geminiOmniReferenceIssue(assets))
+    || (videoProvider === "Veo" && (
+      veoReferenceIssue(assets, { model: videoSetting.model })
+      || veoDurationConstraintIssue({
+        durationSeconds: context.shot?.durationSeconds,
+        resolution: shotVideoResolutionState(videoSetting).selected,
+        hasReferenceImages: assets.some((asset) => asset.mediaType === "image")
+      })
+    ))
+    || validateAllReferenceAssetDescriptors(assets);
   if (issue) return { ok: false, message: issue };
   const counts = referenceAssetCounts(assets);
   return {
@@ -5807,11 +5970,332 @@ async function confirmGenerateShotVideo() {
   }
 }
 
+function isH3ShotVideoProvider(provider = shotVideoSetting().provider) {
+  return provider === "MiniMax" || provider === "LocalH3";
+}
+
+function shotHasDialogueLines(shotId) {
+  const context = shotFrameContext(shotId);
+  const beats = Array.isArray(context?.shot?.beats) ? context.shot.beats : [];
+  return beats.some((beat) => Array.isArray(beat?.dialogue) && beat.dialogue.some((line) => String(line?.text || "").trim()));
+}
+
+function parseDialogueTimingPreview(timing = "", beatStart = 0, beatEnd = 0) {
+  const raw = String(timing || "").trim();
+  const baseStart = Number.isFinite(Number(beatStart)) && Number(beatStart) >= 0 ? Number(beatStart) : 0;
+  const baseEnd = Number.isFinite(Number(beatEnd)) && Number(beatEnd) >= baseStart ? Number(beatEnd) : 0;
+  if (!raw || raw === "片段内") return { startSeconds: baseStart, actionCue: "" };
+  let matchedText = "";
+  let parsedStart = Number.NaN;
+  const rangeSecMatch = raw.match(/(?:^|[\s，,；;])(\d{1,2}(?:\.\d{1,2})?)\s*[-~～—–]\s*(\d{1,2}(?:\.\d{1,2})?)\s*(?:秒|s(?![A-Za-z0-9_]))(?!(?:后|以后|之后))/iu);
+  const rangeClockMatch = !rangeSecMatch
+    ? raw.match(/(?:^|[\s，,；;])(\d{1,2}:\d{1,2}(?:\.\d{1,3})?)\s*[-~～—–]\s*(\d{1,2}:\d{1,2}(?:\.\d{1,3})?)/u)
+    : null;
+  const singleClockMatch = (!rangeSecMatch && !rangeClockMatch)
+    ? raw.match(/(?:^|[\s，,；;@]|at\s+)(\d{1,2}:\d{1,2}(?:\.\d{1,3})?)/iu)
+    : null;
+  const singleSecMatch = (!rangeSecMatch && !rangeClockMatch && !singleClockMatch)
+    ? raw.match(/(?:^|[\s，,；;])(?:第\s*|at\s+)?(\d{1,2}(?:\.\d{1,2})?)\s*(?:秒|s(?![A-Za-z0-9_]))(?!(?:后|以后|之后))/iu)
+    : null;
+  const parseClock = (tok) => {
+    const m = String(tok || "").match(/^(\d{1,2}):(\d{1,2}(?:\.\d{1,3})?)$/u);
+    return m ? Number(m[1]) * 60 + Number(m[2]) : Number.NaN;
+  };
+  if (rangeSecMatch && !/(?:过|再过|停留|约)\s*$/u.test(raw.slice(0, rangeSecMatch.index))) {
+    matchedText = rangeSecMatch[0];
+    parsedStart = Number(rangeSecMatch[1]);
+  } else if (rangeClockMatch) {
+    matchedText = rangeClockMatch[0];
+    parsedStart = parseClock(rangeClockMatch[1]);
+  } else if (singleClockMatch) {
+    matchedText = singleClockMatch[0];
+    parsedStart = parseClock(singleClockMatch[1]);
+  } else if (singleSecMatch && !/(?:过|再过|停留|约)\s*$/u.test(raw.slice(0, singleSecMatch.index))) {
+    matchedText = singleSecMatch[0];
+    parsedStart = Number(singleSecMatch[1]);
+  }
+  const validStart = Number.isFinite(parsedStart) && parsedStart >= 0 && parsedStart <= 15
+    && (baseEnd <= baseStart || (parsedStart >= Math.max(0, baseStart - 0.5) && parsedStart <= baseEnd));
+  const actionCue = (matchedText && validStart ? raw.replace(matchedText, " ") : raw)
+    .replace(/^[，,、：:;；\s—–-]+|[，,、：:;；\s—–-]+$/gu, "")
+    .replace(/\s+/gu, " ")
+    .trim();
+  return {
+    startSeconds: validStart ? parsedStart : baseStart,
+    actionCue: actionCue === "片段内" ? "" : actionCue
+  };
+}
+
+function shotDialogueLinesWithDelivery(context) {
+  const shot = context?.shot;
+  const variantId = context?.variant?.id;
+  const fullStory = variantId ? state.fullStories?.[variantId] : null;
+  const scenes = Array.isArray(fullStory?.sceneScript) ? fullStory.sceneScript : [];
+  const pool = [];
+  for (const scene of scenes) {
+    const sceneId = String(scene?.sceneId || "").trim();
+    for (const item of Array.isArray(scene?.dialogue) ? scene.dialogue : []) {
+      const line = String(item?.line ?? item?.text ?? "").trim();
+      if (!line) continue;
+      pool.push({
+        sceneId,
+        speaker: String(item?.speaker || "").trim(),
+        line,
+        deliveryOrSubtext: String(item?.deliveryOrSubtext ?? item?.delivery ?? "").trim(),
+        used: false
+      });
+    }
+  }
+  const matchStoryDelivery = (speaker, text, sceneIds) => {
+    if (!pool.length) return "";
+    const idSet = new Set((sceneIds || []).map((id) => String(id || "").trim()).filter(Boolean));
+    const candidates = [
+      (e) => !e.used && idSet.has(e.sceneId) && e.speaker === speaker && e.line === text,
+      (e) => !e.used && idSet.has(e.sceneId) && e.line === text,
+      (e) => !e.used && e.speaker === speaker && e.line === text,
+      (e) => !e.used && e.line === text,
+      (e) => idSet.has(e.sceneId) && e.speaker === speaker && e.line === text,
+      (e) => e.speaker === speaker && e.line === text,
+      (e) => e.line === text
+    ];
+    for (const predicate of candidates) {
+      const found = pool.find(predicate);
+      if (found) {
+        found.used = true;
+        return found.deliveryOrSubtext;
+      }
+    }
+    return "";
+  };
+  const rows = [];
+  const shotSceneIds = Array.isArray(shot?.sourceSceneIds) ? shot.sourceSceneIds : [];
+  for (const beat of Array.isArray(shot?.beats) ? shot.beats : []) {
+    const beatSceneIds = Array.isArray(beat?.sourceSceneIds) && beat.sourceSceneIds.length ? beat.sourceSceneIds : shotSceneIds;
+    for (const item of Array.isArray(beat?.dialogue) ? beat.dialogue : []) {
+      const text = String(item?.text || "").trim();
+      if (!text) continue;
+      const speaker = String(item?.speaker || "").trim();
+      const timingCue = parseDialogueTimingPreview(item?.timing || "", beat?.startSeconds, beat?.endSeconds);
+      const baseDelivery = String(item?.deliveryOrSubtext || item?.delivery || "").trim()
+        || matchStoryDelivery(speaker, text, beatSceneIds);
+      const index = rows.length;
+      const override = state.shotVideoGeneration.ttsLineOverrides?.[`${shot?.shotId || ""}:${index}`] || {};
+      rows.push({
+        index,
+        speaker,
+        text,
+        startSeconds: timingCue.startSeconds,
+        actionCue: timingCue.actionCue,
+        delivery: override.delivery !== undefined ? String(override.delivery).trim() : baseDelivery,
+        voice: String(override.voice || "").trim()
+      });
+    }
+  }
+  return rows;
+}
+
+function renderShotVideoH3Controls() {
+  if (!elements.shotVideoH3Controls) return;
+  const provider = shotVideoSetting().provider;
+  const h3 = isH3ShotVideoProvider(provider);
+  elements.shotVideoH3Controls.classList.toggle("hidden", !h3);
+  if (elements.shotVideoLocalH3SkipContextIrRow) {
+    elements.shotVideoLocalH3SkipContextIrRow.classList.toggle("hidden", provider !== "LocalH3");
+  }
+  if (elements.shotVideoLocalH3SkipContextIr) {
+    elements.shotVideoLocalH3SkipContextIr.checked = Boolean(state.shotVideoGeneration.localH3SkipContextIr);
+    elements.shotVideoLocalH3SkipContextIr.disabled = state.shotVideoGeneration.running;
+  }
+  if (!h3) return;
+  const catalog = state.ttsCatalog || {};
+  const context = state.shotVideoGeneration.shotId ? shotFrameContext(state.shotVideoGeneration.shotId) : null;
+  const hasVoiceCloneClip = Boolean(
+    context
+    && shotRelatedCharacterAudioClips(context.shot, context.plan?.characterReferencePrompts || []).length > 0
+  );
+  const availableProviders = ["MiniMax", "MiMo", "LocalTTS"].filter((name) => catalog[name]);
+  if (!state.shotVideoGeneration.ttsProvider || !availableProviders.includes(state.shotVideoGeneration.ttsProvider)) {
+    state.shotVideoGeneration.ttsProvider = (hasVoiceCloneClip && catalog.MiMo?.configured)
+      ? "MiMo"
+      : (availableProviders.find((name) => catalog[name]?.configured) || availableProviders[0] || "MiniMax");
+  }
+  const activeTts = state.shotVideoGeneration.ttsProvider;
+  if (elements.shotVideoTtsProvider) {
+    elements.shotVideoTtsProvider.innerHTML = availableProviders.map((name) => {
+      const info = catalog[name] || {};
+      const suffix = info.configured ? "" : "（未配置）";
+      return `<option value="${escape(name)}"${name === activeTts ? " selected" : ""}>${escape((info.label || name) + suffix)}</option>`;
+    }).join("");
+    elements.shotVideoTtsProvider.value = activeTts;
+    elements.shotVideoTtsProvider.disabled = state.shotVideoGeneration.running || state.shotVideoGeneration.ttsSynthesizing;
+  }
+  const voices = Array.isArray(catalog[activeTts]?.voices) && catalog[activeTts].voices.length
+    ? catalog[activeTts].voices
+    : [{ id: catalog[activeTts]?.defaultVoice || "default", label: catalog[activeTts]?.defaultVoice || "默认音色" }];
+  if (!state.shotVideoGeneration.ttsVoice || !voices.some((v) => v.id === state.shotVideoGeneration.ttsVoice)) {
+    state.shotVideoGeneration.ttsVoice = catalog[activeTts]?.defaultVoice || voices[0].id;
+  }
+  if (elements.shotVideoTtsVoice) {
+    elements.shotVideoTtsVoice.innerHTML = voices.map((voice) => (
+      `<option value="${escape(voice.id)}"${voice.id === state.shotVideoGeneration.ttsVoice ? " selected" : ""}>${escape(voice.label || voice.id)}</option>`
+    )).join("");
+    elements.shotVideoTtsVoice.value = state.shotVideoGeneration.ttsVoice;
+    elements.shotVideoTtsVoice.disabled = state.shotVideoGeneration.running || state.shotVideoGeneration.ttsSynthesizing;
+  }
+  if (elements.shotVideoTtsSpeed) {
+    elements.shotVideoTtsSpeed.value = String(state.shotVideoGeneration.ttsSpeed || 1);
+    elements.shotVideoTtsSpeed.disabled = state.shotVideoGeneration.running || state.shotVideoGeneration.ttsSynthesizing;
+  }
+  if (elements.shotVideoTtsVoiceClone) {
+    elements.shotVideoTtsVoiceClone.checked = state.shotVideoGeneration.ttsVoiceClone !== false;
+    elements.shotVideoTtsVoiceClone.disabled = state.shotVideoGeneration.running || state.shotVideoGeneration.ttsSynthesizing;
+  }
+  const dialogueLines = context ? shotDialogueLinesWithDelivery(context) : [];
+  if (elements.shotVideoTtsLines) {
+    elements.shotVideoTtsLines.classList.toggle("hidden", !dialogueLines.length);
+    if (!dialogueLines.length) {
+      elements.shotVideoTtsLines.innerHTML = "";
+    } else {
+      const cloneSpeakers = new Set(
+        shotRelatedCharacterAudioClips(context.shot, context.plan?.characterReferencePrompts || [])
+          .map((item) => String(item.characterName || "").trim())
+      );
+      const useClone = state.shotVideoGeneration.ttsVoiceClone !== false;
+      const disabledAttr = (state.shotVideoGeneration.running || state.shotVideoGeneration.ttsSynthesizing) ? " disabled" : "";
+      elements.shotVideoTtsLines.innerHTML = dialogueLines.map((line) => {
+        const lineVoice = voices.some((v) => v.id === line.voice) ? line.voice : "";
+        const controlHtml = useClone && cloneSpeakers.has(line.speaker)
+          ? `<span class="shot-video-tts-line-clone-tag">角色样音克隆</span>`
+          : `<select data-tts-line-voice="${escape(line.index)}" aria-label="第 ${line.index + 1} 句音色"${disabledAttr}>
+              <option value="">跟随默认音色</option>
+              ${voices.map((v) => `<option value="${escape(v.id)}"${v.id === lineVoice ? " selected" : ""}>${escape(v.label || v.id)}</option>`).join("")}
+            </select>`;
+        const timeLabel = `${Number(line.startSeconds || 0).toFixed(1)}s${line.actionCue ? ` · ${line.actionCue}` : ""}`;
+        return `<div class="shot-video-tts-line-item">
+          <div class="shot-video-tts-line-head">
+            <span class="shot-video-tts-line-speaker">${escape(line.speaker || "角色")}</span>
+            <span class="shot-video-tts-line-text">“${escape(line.text)}”</span>
+            <span class="shot-video-tts-line-time">${escape(timeLabel)}</span>
+          </div>
+          <div class="shot-video-tts-line-controls">
+            ${controlHtml}
+            <input type="text" data-tts-line-delivery="${escape(line.index)}" value="${escape(line.delivery)}" placeholder="语气/情绪提示（自动取自剧情括号说明）" aria-label="第 ${line.index + 1} 句语气提示"${disabledAttr}>
+          </div>
+        </div>`;
+      }).join("");
+    }
+  }
+  const hasDialogue = dialogueLines.length > 0;
+  if (elements.synthesizeShotDialogueAudio) {
+    elements.synthesizeShotDialogueAudio.disabled = state.shotVideoGeneration.running
+      || state.shotVideoGeneration.ttsSynthesizing
+      || !hasDialogue;
+    elements.synthesizeShotDialogueAudio.textContent = state.shotVideoGeneration.ttsSynthesizing
+      ? "正在合成对白音频…"
+      : hasDialogue ? "合成对白驱动音频" : "本镜无对白";
+  }
+  const driveAudio = state.shotVideoGeneration.dialogueDriveAudio;
+  if (elements.clearShotDialogueDriveAudio) {
+    elements.clearShotDialogueDriveAudio.classList.toggle("hidden", !driveAudio);
+    elements.clearShotDialogueDriveAudio.disabled = state.shotVideoGeneration.running || state.shotVideoGeneration.ttsSynthesizing;
+  }
+  if (elements.shotVideoDialogueDrivePlayer) {
+    elements.shotVideoDialogueDrivePlayer.classList.toggle("hidden", !driveAudio);
+    if (driveAudio?.dataUrl) elements.shotVideoDialogueDrivePlayer.src = driveAudio.dataUrl;
+    else {
+      elements.shotVideoDialogueDrivePlayer.pause?.();
+      elements.shotVideoDialogueDrivePlayer.removeAttribute?.("src");
+    }
+  }
+}
+
+async function synthesizeShotDialogueDriveAudio() {
+  const workspaceEpoch = browserWorkspace.epoch;
+  const shotId = state.shotVideoGeneration.shotId;
+  const context = shotFrameContext(shotId);
+  if (!context) return;
+  const provider = state.shotVideoGeneration.ttsProvider || "MiniMax";
+  const voice = state.shotVideoGeneration.ttsVoice || "";
+  const speed = Number(state.shotVideoGeneration.ttsSpeed) || 1;
+  const useCharacterVoiceClone = state.shotVideoGeneration.ttsVoiceClone !== false;
+  const activeVoices = Array.isArray(state.ttsCatalog?.[provider]?.voices) ? state.ttsCatalog[provider].voices : [];
+  const lineRows = shotDialogueLinesWithDelivery(context);
+  const linesOverride = lineRows.map((line) => ({
+    ...(line.delivery ? { delivery: line.delivery, stylePrompt: line.delivery } : {}),
+    ...(line.voice && activeVoices.some((v) => v.id === line.voice) ? { voice: line.voice } : {})
+  }));
+  state.shotVideoGeneration.ttsSynthesizing = true;
+  renderShotVideoH3Controls();
+  if (elements.shotVideoTtsStatus) {
+    elements.shotVideoTtsStatus.textContent = `正在用 ${provider} 合成对白驱动音频…`;
+    elements.shotVideoTtsStatus.className = "shot-video-resolution-hint";
+  }
+  try {
+    const result = await api("/api/shot-video/synthesize-dialogue-audio", {
+      productionContext: currentPlanProductionContext(context.variant.id),
+      selectedVariantId: context.variant.id,
+      shotId: context.shot.shotId,
+      animationPromptSchemaVersion: context.plan.promptSchemaVersion || "",
+      provider,
+      voice,
+      speed,
+      useCharacterVoiceClone,
+      ...(linesOverride.length ? { linesOverride } : {})
+    });
+    assertWorkspaceCurrent(workspaceEpoch);
+    if (state.shotVideoGeneration.shotId !== shotId) return;
+    const audio = result?.audio || result;
+    if (!audio?.dataUrl) throw new Error("服务端未返回有效对白驱动音频。");
+    state.shotVideoGeneration.dialogueDriveAudio = audio;
+    if (elements.shotVideoTtsStatus) {
+      const warnText = Array.isArray(audio.warnings) && audio.warnings.length ? `（${audio.warnings.join("；")}）` : "";
+      const deliveryCount = Array.isArray(audio.segments)
+        ? audio.segments.filter((seg) => String(seg?.delivery || "").trim()).length
+        : lineRows.filter((line) => line.delivery).length;
+      const deliveryHint = deliveryCount > 0 ? `（已带上 ${deliveryCount} 句语气提示）` : "";
+      elements.shotVideoTtsStatus.textContent = `已生成 ${audio.durationSeconds.toFixed(2)} 秒对白驱动音轨${deliveryHint}，提交时将作为 <Audio 1> 直驱表演并抑制电音。${warnText}`;
+      elements.shotVideoTtsStatus.className = `shot-video-resolution-hint${warnText ? " warn" : ""}`;
+    }
+    await updateShotVideoGeneratorPreview({ preservePrompt: true });
+  } catch (error) {
+    if (!browserWorkspace.isCurrent(workspaceEpoch)) return;
+    if (elements.shotVideoTtsStatus) {
+      elements.shotVideoTtsStatus.textContent = error.message || "对白驱动音频合成失败。";
+      elements.shotVideoTtsStatus.className = "shot-video-resolution-hint warn";
+    }
+  } finally {
+    if (browserWorkspace.isCurrent(workspaceEpoch)) {
+      state.shotVideoGeneration.ttsSynthesizing = false;
+      renderShotVideoH3Controls();
+    }
+  }
+}
+
+function clearShotDialogueDriveAudio() {
+  state.shotVideoGeneration.dialogueDriveAudio = null;
+  if (elements.shotVideoTtsStatus) {
+    elements.shotVideoTtsStatus.textContent = "已清除合成的对白驱动音频。";
+    elements.shotVideoTtsStatus.className = "shot-video-resolution-hint";
+  }
+  updateShotVideoGeneratorPreview({ preservePrompt: true });
+}
+
+function toggleUploadedAudioDriveSource(assetId) {
+  let changed = false;
+  state.shotVideoGeneration.referenceAssets = state.shotVideoGeneration.referenceAssets.map((asset) => {
+    if (String(asset.id) !== String(assetId) || asset.mediaType !== "audio") return asset;
+    changed = true;
+    const nextSource = asset.source === "dialogue_drive_audio" ? "upload" : "dialogue_drive_audio";
+    return { ...asset, source: nextSource };
+  });
+  if (changed) updateShotVideoGeneratorPreview({ preservePrompt: true });
+}
+
 function setShotVideoGeneratorRunning(running) {
   state.shotVideoGeneration.running = running;
-  elements.shotVideoCount.disabled = running;
   $("#shotVideoCanvasModel").disabled = running;
   $("#shotVideoCanvasParameters").disabled = running;
+  elements.shotVideoCount.disabled = running;
   elements.shotVideoResolution.disabled = running;
   elements.shotVideoIncludePreviousShotFrames.disabled = running
     || !previousShotVideoReferenceContext(state.shotVideoGeneration.shotId).available;
@@ -5824,6 +6308,7 @@ function setShotVideoGeneratorRunning(running) {
   elements.closeShotVideoModal.disabled = running;
   elements.confirmGenerateShotVideo.classList.toggle("running", running);
   elements.confirmGenerateShotVideo.querySelector("span").textContent = running ? "生成中…" : storyboardCanvas ? "生成" : `用 ${shotVideoProviderLabel()} 生成`;
+  renderShotVideoH3Controls();
 }
 
 function setShotVideoStatus(message, tone = "") {
@@ -5857,6 +6342,19 @@ function allReferenceAssetDescriptors(shotId) {
       });
     }
   }
+  const h3Provider = isH3ShotVideoProvider();
+  const synthesizedDriveAudio = h3Provider ? state.shotVideoGeneration.dialogueDriveAudio : null;
+  const hasUploadedDriveAudio = h3Provider && state.shotVideoGeneration.referenceAssets.some(
+    (asset) => asset.mediaType === "audio" && asset.source === "dialogue_drive_audio"
+  );
+  if (synthesizedDriveAudio?.dataUrl) {
+    assets.push({
+      ...synthesizedDriveAudio,
+      mediaType: "audio",
+      source: "dialogue_drive_audio",
+      synthesizedDriveAudio: true
+    });
+  }
   if (state.shotVideoGeneration.includeCharacterReferences) {
     const characterReferences = context.plan.characterReferencePrompts || [];
     const references = shotRelatedCharacterReferences(context.shot, characterReferences);
@@ -5875,17 +6373,19 @@ function allReferenceAssetDescriptors(shotId) {
         });
       }
     }
-    for (const { characterName, clip } of shotRelatedCharacterAudioClips(context.shot, characterReferences)) {
-      assets.push({
-        id: `character-audio-${clip.id}`,
-        mediaType: "audio",
-        name: `${characterName || "角色"} · ${clip.label}`,
-        dataUrl: clip.dataUrl,
-        sizeBytes: clip.sizeBytes,
-        durationSeconds: clip.durationSeconds,
-        source: "character_audio_reference",
-        sourceCharacterName: characterName
-      });
+    if (!synthesizedDriveAudio && !hasUploadedDriveAudio) {
+      for (const { characterName, clip } of shotRelatedCharacterAudioClips(context.shot, characterReferences)) {
+        assets.push({
+          id: `character-audio-${clip.id}`,
+          mediaType: "audio",
+          name: `${characterName || "角色"} · ${clip.label}`,
+          dataUrl: clip.dataUrl,
+          sizeBytes: clip.sizeBytes,
+          durationSeconds: clip.durationSeconds,
+          source: "character_audio_reference",
+          sourceCharacterName: characterName
+        });
+      }
     }
   }
   // 场景参考图（2026-10-25）：按场次编号对上本镜的地点，排在角色图之后、用户上传之前。
@@ -6025,35 +6525,53 @@ function browserMediaDuration(file, mediaType) {
 }
 
 function renderShotVideoReferenceList(shotId) {
+  const context = shotFrameContext(shotId);
   const assets = allReferenceAssetDescriptors(shotId);
   const previousReference = previousShotVideoReferenceContext(shotId);
+  const missingCharacterNames = context && state.shotVideoGeneration.includeCharacterReferences
+    ? missingShotCharacterReferenceNames(context.shot, context.plan?.characterReferencePrompts || [])
+      .filter(name => !assets.some(a => a.slotType === "角色" && a.slotName === name))
+    : [];
+  const missingCharacterNotice = missingCharacterNames.length
+    ? `<p class="story-status warn">提醒：本镜出场的「${escape(missingCharacterNames.join("、"))}」尚未设置人物参考图，直接生成容易跨镜换脸；建议先去分镜页生成并设为人物参考图。</p>`
+    : "";
   if (!assets.length) {
     return `<div>
     <span class="block-label">全能参考素材 · 0 项</span>
     <div class="shot-video-reference-box">
+      ${missingCharacterNotice}
       <p class="shot-video-reference-note">尚未选择参考素材。可加入上个镜头抽帧、角色参考图，或上传图片、视频和音频。${previousReference.available ? `上个镜头 ${escape(previousReference.previousShot.shotId)} 已就绪，勾选后预计抽取 ${escape(previousReference.estimatedFrameCount)} 张。` : `上个镜头不可用：${escape(previousReference.reason)}`}</p>
     </div>
   </div>`;
   }
   const labels = { image: "图片", video: "视频", audio: "音频" };
+  const h3Provider = isH3ShotVideoProvider();
   return `<div>
     <span class="block-label">全能参考素材 · ${escape(assets.length)} 项</span>
     <div class="shot-video-reference-box">
       <div class="shot-video-reference-assets">
-        ${assets.map((asset) => `<div class="shot-video-reference-asset">
-        <span>${escape(labels[asset.mediaType] || asset.mediaType)}</span>
+        ${assets.map((asset) => {
+          const isDriveAudio = asset.source === "dialogue_drive_audio";
+          const canToggleUploadDrive = h3Provider && asset.mediaType === "audio" && !asset.synthesizedDriveAudio && ["upload", "dialogue_drive_audio"].includes(asset.source);
+          const removable = asset.source === "upload" || isDriveAudio;
+          const badge = isDriveAudio ? "语音驱动" : (labels[asset.mediaType] || asset.mediaType);
+          return `<div class="shot-video-reference-asset">
+        <span>${escape(badge)}</span>
         <strong title="${escape(asset.name)}">${escape(asset.name)}</strong>
         <small>${asset.source === "previous_shot_frames"
           ? `FFmpeg 1 fps · 预计 ${escape(asset.referenceCount)} 张`
           : asset.durationSeconds
-            ? `${escape(asset.durationSeconds.toFixed(2))} 秒`
+            ? `${isDriveAudio ? "原始对白直驱 · " : ""}${escape(asset.durationSeconds.toFixed(2))} 秒`
             : asset.sizeBytes
               ? escape(formatBytes(asset.sizeBytes))
               : escape(["character_reference", "character_audio_reference"].includes(asset.source) ? "角色锁定"
-                : asset.source === "location_reference" ? "场景锁定" : "工作流参考")}</small>
-        ${asset.source === "upload" ? `<button class="shot-video-reference-remove" type="button" data-remove-shot-video-reference="${escape(asset.id)}" aria-label="移除 ${escape(asset.name)}">×</button>` : ""}
-      </div>`).join("")}
+                : asset.source === "location_reference" ? "场景锁定" : isDriveAudio ? "原始对白直驱" : "工作流参考")}</small>
+        ${canToggleUploadDrive ? `<button class="shot-video-reference-toggle-drive${isDriveAudio ? " active" : ""}" type="button" data-toggle-audio-drive="${escape(asset.id)}">${isDriveAudio ? "改回普通" : "设为语音驱动"}</button>` : ""}
+        ${removable ? `<button class="shot-video-reference-remove" type="button" data-remove-shot-video-reference="${escape(asset.id)}" aria-label="移除 ${escape(asset.name)}">×</button>` : ""}
+      </div>`;
+        }).join("")}
     </div>
+    ${missingCharacterNotice}
     <p class="shot-video-reference-note">这些素材会以 reference_image / reference_video / reference_audio 发送，不会混入 first_frame / last_frame。角色参考声音只在“对白/字幕”明确标出该角色发声时加入。上一镜抽帧只增强一致性，当前镜头的剧情、角色边界与目标场景仍优先。${previousReference.available
       ? state.shotVideoGeneration.includePreviousShotFrames
         ? ""
@@ -6112,6 +6630,9 @@ async function generateShotVideo(shotId, promptOverride = "", options = {}) {
       shotId: shot.shotId,
       promptOverride: promptOverride || "",
       ...shotVideoResolutionRequestFields(),
+      ...(shotVideoSetting().provider === "LocalH3" && state.shotVideoGeneration.localH3SkipContextIr
+        ? { localH3SkipContextIr: true }
+        : {}),
       referenceAssets,
       productionContext
     }));
@@ -6296,15 +6817,16 @@ function renderLocationReferenceControls(plan, location) {
   const status = state.locationReferenceStatuses[locationReferenceStatusKey(name)];
   const running = status?.status === "running";
   const usage = shotIds.length ? `生成 ${shotIds.join("、")} 的视频时自动附上。` : "目前没有镜头的场次落在这个地点。";
+  const shortLabel = imageGenerationProviderShortLabel(imageGenerationSetting().provider);
   return `<div class="location-reference">
     ${reference
       ? `<img class="location-reference-thumb" src="${escape(reference.referenceImageDataUrl)}" alt="${escape(name)} 的场景参考图">`
       : `<span class="location-reference-thumb location-reference-empty">未设</span>`}
     <div class="location-reference-side">
-      <span class="location-reference-note">${reference && reference.referenceImageNotes ? `${escape(reference.referenceImageNotes)}。` : reference ? "" : "用即梦按这个地点生成一张没有人的空景，或上传一张图。"}${escape(usage)}</span>
+      <span class="location-reference-note">${reference && reference.referenceImageNotes ? `${escape(reference.referenceImageNotes)}。` : reference ? "" : `用${escape(shortLabel)}按这个地点生成一张没有人的空景，或上传一张图。`}${escape(usage)}</span>
       <div class="location-reference-actions">
         <input class="hidden" type="file" accept="image/png,image/jpeg,image/webp" data-location-reference-input="${escape(name)}">
-        <button class="outline-button" type="button" data-location-image-generate="${escape(name)}"${running ? " disabled" : ""}>用即梦生成</button>
+        <button class="outline-button" type="button" data-location-image-generate="${escape(name)}"${running ? " disabled" : ""}>用${escape(shortLabel)}生成</button>
         <button class="outline-button" type="button" data-location-reference-upload="${escape(name)}"${running ? " disabled" : ""}>上传</button>
         ${reference ? `<button class="outline-button" type="button" data-location-reference-remove="${escape(name)}"${running ? " disabled" : ""}>移除</button>` : ""}
       </div>
@@ -6427,9 +6949,12 @@ function openLocationImageGenerator(name) {
   resetLocationImageReference();
   renderLocationImagePromptPreview();
   renderLocationImageResults();
+  const imageSetting = imageGenerationSetting();
+  const imageConfigured = imageGenerationProviderConfigured(imageSetting.provider);
+  updateImageGenerationProviderUi();
   if (!state.locationImageGeneration.running) {
-    setLocationImageStatus(state.imageProviderConfigured ? "按分镜里这个地点的布局、光线和画风生成没有人的空景；提示词可以先改再生成。" : "未检测到 JIMENG_API_KEY，生成时会提示配置错误。",
-      state.imageProviderConfigured ? "" : "error");
+    setLocationImageStatus(imageConfigured ? "按分镜里这个地点的布局、光线和画风生成没有人的空景；提示词可以先改再生成。" : imageGenerationMissingKeyHint(imageSetting.provider),
+      imageConfigured ? "" : "error");
   }
   setLocationImageRunning(state.locationImageGeneration.running);
   elements.locationImageModal.classList.remove("hidden");
@@ -6529,12 +7054,13 @@ function locationImageResultsTarget() {
 
 function renderLocationImageResults() {
   const results = state.locationImageGeneration.resultsTarget === locationImageResultsTarget() ? state.locationImageGeneration.results : [];
+  const imageSetting = imageGenerationSetting();
   elements.locationImageResults.innerHTML = results.map((item, index) => {
     if (item.status === "loading") return `<div class="generated-reference-card location-image-card loading"><span>第 ${index + 1} 张生成中…</span></div>`;
     if (item.status === "error") return `<div class="generated-reference-card location-image-card error"><strong>第 ${index + 1} 张失败</strong><p>${escape(item.error || "生成失败")}</p></div>`;
     return `<div class="generated-reference-card location-image-card">
       <img src="${escape(item.url)}" alt="生成的场景参考图 ${index + 1}">
-      <small>${escape(item.size || "")} · ${escape(modelName(item.model || state.imageModel))}</small>
+      <small>${escape(item.size || "")} · ${escape(modelName(item.model || imageSetting.model))}</small>
       <button class="outline-button" type="button" data-use-location-image="${escape(index)}">设为场景参考图</button>
     </div>`;
   }).join("");
@@ -6571,12 +7097,13 @@ async function generateLocationReferenceImages() {
   } catch (error) {
     return setLocationImageStatus(error.message, "error");
   }
+  const imageSetting = imageGenerationSetting();
   state.locationImageGeneration.count = count;
   state.locationImageGeneration.resultsTarget = locationImageResultsTarget();
   state.locationImageGeneration.results = Array.from({ length: count }, (_, index) => ({ status: "loading", imageIndex: index }));
   renderLocationImageResults();
   setLocationImageRunning(true);
-  setLocationImageStatus(`正在用 ${state.imageProvider} ${modelName(state.imageModel)} 生成 ${count} 张空景${reference ? `（参照「${reference.location.name}」）` : ""}…`, "active");
+  setLocationImageStatus(`正在用 ${imageGenerationProviderShortLabel(imageSetting.provider)} ${modelPickerText(imageSetting.model)} 生成 ${count} 张空景${reference ? `（参照「${reference.location.name}」）` : ""}…`, "active");
   try {
     assertWorkspaceCurrent(workspaceEpoch);
     const created = await createDurableTask("locationReferenceImages", withModelOverrides({
@@ -6619,10 +7146,12 @@ async function useGeneratedLocationImage(resultIndexValue) {
   } catch (error) {
     return setLocationImageStatus(error.message || "读取生成图失败。", "error");
   }
+  const imageSetting = imageGenerationSetting();
+  const shortLabel = imageGenerationProviderShortLabel(result.provider || imageSetting.provider);
   const outcome = await setLocationReferenceImage(choice.location.name, {
     dataUrl,
     imageName: result.filename || `scene-${Number(resultIndexValue) + 1}.jpg`,
-    notes: `由${state.imageProvider} ${modelName(result.model || state.imageModel)} ${result.referenceLocationName ? `参照「${result.referenceLocationName}」` : ""}生成的空景`
+    notes: `由${shortLabel} ${modelName(result.model || imageSetting.model)} ${result.referenceLocationName ? `参照「${result.referenceLocationName}」` : ""}生成的空景`
   });
   if (outcome === "done") setLocationImageStatus(`已设为「${choice.location.name}」的场景参考图。`, "ready");
   else if (outcome === "cancelled") setLocationImageStatus("已取消，没有改动。");
@@ -6709,6 +7238,12 @@ function renderCurrentShotVideoResult(shotId) {
 function shotVideoContextIrHtml(stateItem) {
   const contextIr = shotVideoResultVideos(stateItem).map((video) => video?.receipt?.contextIr).find((item) => item?.expandedPrompt);
   if (!contextIr) return "";
+  if (contextIr.skipped) {
+    return `<details class="shot-video-context-ir">
+    <summary>本地 H3 实际用的提示词（直出，已跳过 Context-IR）</summary>
+    <pre>${escape(contextIr.expandedPrompt)}</pre>
+  </details>`;
+  }
   const tokens = Number(contextIr.usage?.total_tokens) > 0 ? `，用量 ${Number(contextIr.usage.total_tokens).toLocaleString()} tokens` : "";
   return `<details class="shot-video-context-ir">
     <summary>本地 H3 实际用的提示词（MiniMax Context-IR 扩写${escape(tokens)}）</summary>
@@ -6815,7 +7350,7 @@ function reveal(element) { element.classList.remove("hidden"); }
 function setStage(stage, status) {
   const element = document.querySelector(`[data-stage="${stage}"]`);
   element.className = status;
-  element.querySelector("b").textContent = ({ active: "生成中", done: "完成", error: "失败", paused: "已暂停", stopped: "已停止" })[status] || "等待";
+  element.querySelector("b").textContent = ({ active: "生成中", done: "完成", error: "失败", paused: "已暂停", stopped: "已停止", detached: "跟踪已结束" })[status] || "等待";
 }
 function resetPipeline() { document.querySelectorAll(".pipeline li").forEach((item) => { item.className = ""; item.querySelector("b").textContent = "等待"; }); }
 function setRunning(running) {
@@ -7265,16 +7800,25 @@ function renderShotVideoResolutionControl(resolution = shotVideoResolutionState(
   elements.shotVideoResolution.value = selected;
   elements.shotVideoResolution.disabled = state.shotVideoGeneration.running;
   if (!resolution.ready) {
-    hint.textContent = resolution.ratioUnsupported ? shotVideoResolutionNotReadyText(resolution) : `服务端配置的默认分辨率不能用于这个模型：${defaultInfo.error}。请先选一个分辨率。`;
+    hint.textContent = `服务端配置的默认分辨率不能用于这个模型：${defaultInfo.error}。请先选一个分辨率。`;
     hint.className = "shot-video-resolution-hint warn";
   } else if (resolution.setting.provider === "LibTV") {
     hint.textContent = "分辨率取自 LibTV 当前模型。留空使用平台默认值，生成消耗已连接账户的积分。";
     hint.className = "shot-video-resolution-hint";
   } else if (resolution.setting.provider === "LocalH3") {
-    const turbo = localH3ModelPreset(resolution.setting.model)?.lora
+    const preset = localH3ModelPreset(resolution.setting.model);
+    const turbo = preset?.label ? `当前档位为${preset.label}。` : preset?.lora
       ? `现在选的是加速档（LoRA ${localH3ModelPreset(resolution.setting.model).steps} 步）：约快 2.5 倍，只实测过一镜，画面可能和 20 步有出入。`
       : "";
-    hint.textContent = `本地 H3 只有 768P。出片前会先调一次 MiniMax Context-IR 整理提示词（约 5 毛、约 2 分钟），提示词和参考图会发给 MiniMax；之后在你自己的显卡上出片，要先开着 SSH 隧道。${turbo}`;
+    hint.textContent = state.shotVideoGeneration.localH3SkipContextIr
+      ? `本地 H3 只有 768P。已勾选跳过 Context-IR：当前英文 H3 规范提示词与参考素材将直接提交给所选推理后端出片（不调 MiniMax API）。${turbo}`
+      : `本地 H3 只有 768P。出片前会先调一次 MiniMax Context-IR 整理提示词（约 5 毛、约 2 分钟），提示词和参考图会发给 MiniMax；之后在你自己的显卡上出片，要先开着 SSH 隧道。${turbo}`;
+    hint.className = "shot-video-resolution-hint";
+  } else if (resolution.setting.provider === "GeminiOmni") {
+    hint.textContent = "复用 .env 的 GEMINI_API_KEY（Google AI Studio Interactions API）。支持 360p / 720p / 1080p、3–15 秒整数时长、最多 6 张 JPEG/PNG/WebP 参考图；暂不支持参考视频或音频。";
+    hint.className = "shot-video-resolution-hint";
+  } else if (resolution.setting.provider === "Veo") {
+    hint.textContent = "走 Google Cloud Vertex AI 官方接口，需在 .env 配好 VERTEX_PROJECT_ID 与 Service Account / gcloud 凭据。支持 720p / 1080p、4/6/8 秒（带参考图或 1080p 时必须为 8 秒）、最多 3 张 JPEG/PNG/WebP 参考图；Lite 型号不支持参考图。";
     hint.className = "shot-video-resolution-hint";
   } else {
     hint.textContent = "分辨率越高，供应商收费越高、生成越慢。";
@@ -7297,8 +7841,11 @@ function handleShotVideoResolutionChange() {
     state.shotVideoGeneration.canvasResolutions = {...state.shotVideoGeneration.canvasResolutions,[key]:choice};
     markCanvasChanged();
   } else writeShotVideoResolutionChoice(resolution.setting, choice);
-  renderShotVideoResolutionControl();
+  const updated = renderShotVideoResolutionControl();
   if (storyboardCanvas) syncCanvasGenerateButton();
+  if (provider === "Veo" && state.shotVideoGeneration.open && state.shotVideoGeneration.shotId && updated.ready) {
+    updateShotVideoGeneratorPreview();
+  }
 }
 
 // 候选视频的分辨率：请求的值与 ffprobe 实测宽高并列，对不上也只是并列显示。
@@ -7318,9 +7865,16 @@ function shotVideoResultLabel(video = {}, result = {}) {
   // 型号 ID 太长又与供应商名重复（「Seedance 2.0 doubao-seedance-2-0-260128」）：已登记的三档 Seedance 与 H3 写成短名。
   if (provider === "Seedance" && /seedance-2-0/u.test(model)) return `Seedance 2.0 ${/fast/u.test(model) ? "fast" : /mini/u.test(model) ? "mini" : "标准版"}`;
   if (provider === "MetaAI") return "Meta AI 网页视频";
+  if (provider === "GeminiOmni" && model === "gemini-omni-1.2-flash") return "Gemini Omni 1.2 Flash";
+  if (provider === "Veo") {
+    if (model === "veo-3.1-generate-001") return "Veo 3.1";
+    if (model === "veo-3.1-fast-generate-001") return "Veo 3.1 Fast";
+    if (model === "veo-3.1-lite-generate-001") return "Veo 3.1 Lite";
+  }
   if (provider === "MiniMax" && model === "MiniMax-H3") return "MiniMax H3";
   if (provider === "LocalH3") {
     const preset = localH3ModelPreset(model);
+    if (preset?.label) return preset.label;
     const base = /int8/u.test(preset?.unet || model) ? "本地 H3 INT8" : "本地 H3";
     return preset?.lora ? `${base} · 加速 ${preset.steps} 步` : base;
   }
@@ -7334,28 +7888,12 @@ function shotVideoGeneratedAtText(value) {
   const pad = (number) => String(number).padStart(2, "0");
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
-function imageGenerationSetting() {
-  const effective = effectiveStageSetting("imageGeneration");
-  const provider = effective.provider || state.imageProvider || "Jimeng";
-  const fallbackModel = provider === "LibTV" ? "lib-image-2" : "doubao-seedream-5-0-260128";
-  const model = effective.model
-    || (provider === state.imageProvider ? state.imageModel : "")
-    || state.providers?.[provider]?.defaultModel
-    || fallbackModel;
-  return { provider, model };
-}
-function imageGenerationProviderConfigured(provider = imageGenerationSetting().provider) {
-  if (Object.hasOwn(state.providers || {}, provider)) {
-    return Boolean(state.providers[provider]?.configured);
-  }
-  const serverDefaultProvider = state.modelStages?.imageGeneration?.provider || state.imageProvider;
-  return provider === serverDefaultProvider ? Boolean(state.imageProviderConfigured) : false;
-}
 function canvasModelName(stage, provider, model) {
   if (provider === "LibTV") {
     const catalog = stage === "imageGeneration" ? state.providers.LibTV?.images : state.providers.LibTV?.videos;
     return catalog?.find(item => item.id === model)?.name || model;
   }
+  if (provider === GEMINI_IMAGE_PROVIDER) return GEMINI_IMAGE_MODEL_LABELS[model] || model;
   if (provider === "Seedance" && MODEL_OPTION_CATALOG.Seedance.shotVideo.includes(model)) {
     return "Seedance 2.0" + (model.includes("-fast-") ? " Fast" : model.includes("-mini-") ? " Mini" : "");
   }
@@ -7373,7 +7911,7 @@ function canvasModelButtonContent(stage, { provider, model }) {
 function canvasMediaModelOptions(stageKey) {
   const stage = mediaModelStages.find(item => item.key === stageKey);
   const current = stageKey === "shotVideo" ? shotVideoSetting() : imageGenerationSetting();
-  const sources = { Seedance: "火山方舟", Jimeng: "即梦", LocalH3: "本地 H3", MetaAI: "Meta AI" };
+  const sources = { Seedance: "火山方舟", Jimeng: "即梦", GeminiImage: "Google", GeminiOmni: "Google", Veo: "Google", LocalH3: "本地 H3", MetaAI: "Meta AI" };
   const catalog = modelCatalogFor("LibTV", stageKey);
   return modelRoutesForStages([stage])
     .filter(({ provider, model }) => provider !== "LibTV" || (state.providers.LibTV?.connected && catalog.includes(model)))
@@ -7402,37 +7940,6 @@ function applyCanvasMediaModel(stage, { provider, model }) {
   applyModelOverrides(next);
 }
 
-let libTvConnecting = false;
-async function connectLibTvAccount(report) {
-  if (libTvConnecting) return;
-  const popup = window.open("about:blank", "_blank", "popup,width=640,height=780");
-  if (!popup) { report("请允许弹出窗口，再点击连接 LibTV 账户。"); return; }
-  popup.opener = null;
-  libTvConnecting = true;
-  try {
-    const response = await fetch("/api/libtv/connect", { method: "POST" });
-    const result = await response.json();
-    if (!response.ok || !result.url) throw new Error(result.error || "无法发起 LibTV 登录。");
-    popup.location.replace(result.url);
-    report("请在 LibTV 窗口中完成授权…");
-    const deadline = Date.now() + 600000;
-    while (Date.now() < deadline) {
-      await new Promise(resolve => setTimeout(resolve, 1600));
-      const status = await fetch("/api/libtv/status");
-      const catalog = await status.json();
-      if (!status.ok) throw new Error(catalog.error || "读取 LibTV 账户失败。");
-      if (catalog.connected) {
-        state.providers.LibTV = { ...catalog, configured: true, reachable: true };
-        popup.close();
-        report("已连接 LibTV");
-        return;
-      }
-      if (popup.closed) break;
-    }
-    throw new Error("LibTV 授权尚未完成，请重新选择 LibTV。");
-  } catch (error) { report(error.message); }
-  finally { libTvConnecting = false; }
-}
 function openModelSettings() {
   setModelSettingsStatus("");
   renderModelSettings();
@@ -7455,24 +7962,59 @@ function renderModelSettings() {
     const selectedModel = modelAllowedForStage(current.model, selectedProvider, stage.key)
       ? current.model
       : providerDefaultModel(selectedProvider, stage.key);
+    const selectedThinking = resolvedStageThinkingLevel(selectedProvider, selectedModel, current.thinkingLevel || "");
+    const thinkingLevels = selectedProvider === "Gemini" ? geminiSupportedThinkingLevels(selectedModel) : [];
+    const showThinking = thinkingLevels.length > 0;
     return `<div class="model-stage-row" data-model-stage="${escape(stage.key)}">
       <div class="model-stage-label">
         <div class="model-stage-title"><strong>${escape(stage.label)}</strong><span class="model-capability-tag ${escape(stage.capabilityKind)}">${escape(stage.capability)}</span></div>
-        <small>默认：${escape(modelDisplayLabel(defaultSetting.provider, defaultSetting.model))}<br>${escape(stage.hint)}</small>
+        <small>默认：${escape(modelDisplayLabel(defaultSetting.provider, defaultSetting.model, defaultSetting.thinkingLevel))}<br>${escape(stage.hint)}</small>
       </div>
       <select data-model-provider="${escape(stage.key)}" aria-label="${escape(stage.label)}供应商"${stage.providerLocked ? " disabled" : ""}>
-        ${providerOptions.map((provider) => `<option value="${escape(provider)}"${provider === selectedProvider ? " selected" : ""}>${escape(provider === "LocalH3" ? "本地 H3" : provider === "MetaAI" ? "Meta AI（本机标签页）" : provider)}</option>`).join("")}
+        ${providerOptions.map((provider) => `<option value="${escape(provider)}"${provider === selectedProvider ? " selected" : ""}>${escape(provider === "LocalH3" ? "本地 H3" : provider === "MetaAI" ? "Meta AI（本机标签页）" : provider === "GeminiOmni" ? "Google Gemini Omni" : provider === "Veo" ? "Google Veo 3.1（Vertex AI）" : provider === "GeminiImage" || provider === "Jimeng" ? imageGenerationProviderLabel(provider) : provider)}</option>`).join("")}
       </select>
-      <div class="model-picker">
-        <select data-model-name="${escape(stage.key)}">
-          ${renderModelOptions(stage, selectedProvider, selectedModel, defaultSetting)}
+      <div class="model-stage-controls">
+        <div class="model-picker">
+          <select data-model-name="${escape(stage.key)}">
+            ${renderModelOptions(stage, selectedProvider, selectedModel, defaultSetting)}
+          </select>
+          <button class="model-picker-trigger" type="button" data-model-picker-trigger aria-haspopup="dialog" aria-expanded="false" aria-label="${escape(stage.label)}模型">
+            <span class="model-picker-value" data-model-picker-label>${escape(modelPickerText(selectedModel))}</span><span class="model-picker-caret" aria-hidden="true"></span>
+          </button>
+        </div>
+        <select data-model-thinking="${escape(stage.key)}" aria-label="${escape(stage.label)}推理等级"${showThinking ? "" : " hidden disabled"}>
+          ${renderThinkingOptions(thinkingLevels, selectedThinking)}
         </select>
-        <button class="model-picker-trigger" type="button" data-model-picker-trigger aria-haspopup="dialog" aria-expanded="false" aria-label="${escape(stage.label)}模型">
-          <span class="model-picker-value" data-model-picker-label>${escape(modelPickerText(selectedModel))}</span><span class="model-picker-caret" aria-hidden="true"></span>
-        </button>
       </div>
     </div>`;
   }).join("");
+}
+function resolvedStageThinkingLevel(provider, model, preferred = "") {
+  if (provider !== "Gemini") return "";
+  const levels = geminiSupportedThinkingLevels(model);
+  if (!levels.length) return "";
+  const normalized = normalizeGeminiThinkingLevel(preferred, { model, strict: false });
+  return normalized || geminiDefaultThinkingLevel(model) || levels[0] || "";
+}
+function renderThinkingOptions(levels = [], selectedLevel = "") {
+  return levels.map((level) => `<option value="${escape(level)}"${level === selectedLevel ? " selected" : ""}>${escape(geminiThinkingLevelLabel(level))}</option>`).join("");
+}
+function syncRowThinkingSelect(row, provider, model, preferredLevel = "") {
+  const select = row?.querySelector?.("[data-model-thinking]");
+  if (!select) return;
+  const levels = provider === "Gemini" ? geminiSupportedThinkingLevels(model) : [];
+  if (!levels.length) {
+    select.innerHTML = "";
+    select.value = "";
+    select.hidden = true;
+    select.disabled = true;
+    return;
+  }
+  const chosen = resolvedStageThinkingLevel(provider, model, preferredLevel || select.value);
+  select.innerHTML = renderThinkingOptions(levels, chosen);
+  select.value = chosen;
+  select.hidden = false;
+  select.disabled = false;
 }
 function stageProviderOptions(stage) {
   if (stage.providers) return stage.providers;
@@ -7505,6 +8047,39 @@ function setRowModel(row, provider, model) {
   const select = row.querySelector("[data-model-name]");
   select.innerHTML = renderModelOptions(key, provider, model, state.modelStages[key]);
   syncModelPickerLabel(row);
+  const defaultSetting = state.modelStages[key] || {};
+  syncRowThinkingSelect(row, provider, model, defaultSetting.provider === provider && defaultSetting.model === model ? defaultSetting.thinkingLevel : "");
+}
+let libTvConnecting = false;
+async function connectLibTvAccount(report) {
+  if (libTvConnecting) return;
+  const popup = window.open("about:blank", "_blank", "popup,width=640,height=780");
+  if (!popup) { report("请允许弹出窗口，再点击连接 LibTV 账户。"); return; }
+  popup.opener = null;
+  libTvConnecting = true;
+  try {
+    const response = await fetch("/api/libtv/connect", { method: "POST" });
+    const result = await response.json();
+    if (!response.ok || !result.url) throw new Error(result.error || "无法发起 LibTV 登录。");
+    popup.location.replace(result.url);
+    report("请在 LibTV 窗口中完成授权…");
+    const deadline = Date.now() + 600000;
+    while (Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 1600));
+      const status = await fetch("/api/libtv/status");
+      const catalog = await status.json();
+      if (!status.ok) throw new Error(catalog.error || "读取 LibTV 账户失败。");
+      if (catalog.connected) {
+        state.providers.LibTV = { ...catalog, configured: true, reachable: true };
+        popup.close();
+        report("已连接 LibTV");
+        return;
+      }
+      if (popup.closed) break;
+    }
+    throw new Error("LibTV 授权尚未完成，请重新选择 LibTV。");
+  } catch (error) { report(error.message); }
+  finally { libTvConnecting = false; }
 }
 function handleModelStageListChange(event) {
   const providerSelect = event.target.closest("[data-model-provider]");
@@ -7520,6 +8095,7 @@ function handleModelStageListChange(event) {
   modelSelect.innerHTML = renderModelOptions(stage, provider, selectedModel, defaultSetting);
   closeModelPicker();
   syncModelPickerLabel(row);
+  syncRowThinkingSelect(row, provider, selectedModel, defaultSetting.provider === provider ? defaultSetting.thinkingLevel : "");
 }
 // 模型级联菜单：第一级是系列（MiMo V2.5 / MiMo V2.6…），悬停或点击系列在右侧展开该系列的型号。
 // 隐藏的 <select data-model-name> 仍是唯一的取值来源，保存、校验逻辑不变；菜单只是它的另一张皮，
@@ -7540,13 +8116,17 @@ function modelSeriesLabel(provider, model) {
     if (/^qwen-(?:max|plus|turbo)/iu.test(id)) return "Qwen 通用";
   }
   if (provider === "DeepSeek" && (match = id.match(/^deepseek-v(\d+(?:\.\d+)?)/iu))) return `DeepSeek V${match[1]}`;
+  if (provider === "Gemini" && (match = id.match(/^gemini-(\d+(?:\.\d+)?)-/iu))) return `Gemini ${match[1]}`;
   if (provider === "Claude" && (match = id.match(/^claude-(opus|sonnet|haiku|fable)-(\d+)(?:-(\d+))?$/iu))) {
     return `Claude ${match[1][0].toUpperCase()}${match[1].slice(1).toLowerCase()} ${match[3] ? `${match[2]}.${match[3]}` : match[2]}`;
   }
   if (provider === "Jimeng" && (match = id.match(/seedream-(\d+)-(\d+)/iu))) return `Seedream ${match[1]}.${match[2]}`;
+  if (provider === "GeminiImage") return "Nano Banana";
   if (provider === "Seedance" && (match = id.match(/seedance-(\d+)-(\d+)/iu))) return `Seedance ${match[1]}.${match[2]}`;
   if (provider === "MiniMax" && (match = id.match(/^minimax-(h\d+)/iu))) return `MiniMax ${match[1].toUpperCase()}`;
   if (provider === "LocalH3" && /^minimax_h3_/iu.test(id)) return "本地 H3";
+  if (provider === "GeminiOmni" && /^gemini-omni-/iu.test(id)) return "Gemini Omni";
+  if (provider === "Veo" && (match = id.match(/^veo-(\d+(?:\.\d+)?)/iu))) return `Veo ${match[1]}`;
   return MODEL_SERIES_OTHER_LABEL;
 }
 // 系列按目录里最靠前的成员排序，组内同理；目录外（接口列出来的）型号排在后面，「其他型号」永远垫底。
@@ -7569,11 +8149,19 @@ function modelSeriesGroups(provider, stageKey, models = []) {
 function modelSeriesNeedsCascade(groups = []) {
   return groups.length > 1 && groups.some((group) => group.models.length > 1);
 }
-// 型号下拉显示原始型号 ID；本地 H3 的两档 ID 只差结尾，下拉太窄会截成一样，所以把档位写在前面（2026-10-26）。
+// 型号下拉显示原始型号 ID；本地 H3 与 Google Nano Banana 展示友好名称前缀（2026-10-26 / 2026-11-27）。
 function modelPickerText(model) {
+  const libTv = state.providers?.LibTV;
+  const remote = [...(libTv?.images || []), ...(libTv?.videos || [])].find(item => item.id === model);
+  if (remote) return remote.name;
   const preset = localH3ModelPreset(model);
-  if (!preset) return model;
-  return `${preset.lora ? `加速 LoRA ${preset.steps} 步` : `${preset.steps} 步`} · ${model}`;
+  if (preset) {
+    if (preset.label) return preset.label;
+    return `${preset.lora ? `加速 LoRA ${preset.steps} 步` : `${preset.steps} 步`} · ${model}`;
+  }
+  const nanoLabel = GEMINI_IMAGE_MODEL_LABELS[String(model || "").trim()];
+  if (nanoLabel) return `${nanoLabel} · ${model}`;
+  return model;
 }
 function renderModelPickerItems(models, current) {
   return models.map((model) => `<button class="model-picker-item" type="button" role="menuitemradio" aria-checked="${model === current}" data-model-value="${escape(model)}" title="${escape(model)}"><span class="model-picker-check" aria-hidden="true">${model === current ? "✓" : ""}</span><span>${escape(modelPickerText(model))}</span><span></span></button>`).join("");
@@ -7697,7 +8285,11 @@ function chooseModelPickerValue(value) {
   const { select, trigger } = modelPicker;
   if (!select) return;
   select.value = value;
-  syncModelPickerLabel(select.closest("[data-model-stage]"));
+  const row = select.closest("[data-model-stage]");
+  syncModelPickerLabel(row);
+  const provider = row?.querySelector("[data-model-provider]")?.value || "";
+  const defaults = state.modelStages[row?.dataset.modelStage] || {};
+  syncRowThinkingSelect(row, provider, value, defaults.provider === provider && defaults.model === value ? defaults.thinkingLevel : "");
   closeModelPicker();
   trigger?.focus();
 }
@@ -7880,9 +8472,27 @@ async function saveModelRows(stages, message) {
     if (!row) continue;
     const defaults = state.modelStages[stage.key] || {};
     const provider = row.querySelector("[data-model-provider]")?.value || defaults.provider || "";
+    if (provider === "LibTV" && !state.providers?.LibTV?.connected) {
+      setModelSettingsStatus("请先连接 LibTV 账户，再应用模型设置。", "error");
+      return;
+    }
     const model = row.querySelector("[data-model-name]")?.value.trim() || defaults.model || "";
-    if (provider && model && (provider !== defaults.provider || model !== defaults.model)) {
-      next[stage.key] = { provider, model };
+    if (provider === "LibTV" && !modelCatalogFor(provider, stage.key).includes(model)) {
+      setModelSettingsStatus("这个模型已不在 LibTV 账户目录中，请重新选择。", "error");
+      return;
+    }
+    const supportedThinking = provider === "Gemini" ? geminiSupportedThinkingLevels(model) : [];
+    const rawThinking = supportedThinking.length
+      ? (row.querySelector("[data-model-thinking]")?.value?.trim().toLowerCase() || "")
+      : "";
+    const thinkingLevel = supportedThinking.length
+      ? (normalizeGeminiThinkingLevel(rawThinking, { model, strict: false })
+        || (defaults.provider === provider && defaults.model === model ? defaults.thinkingLevel : "")
+        || geminiDefaultThinkingLevel(model))
+      : "";
+    const defaultThinking = defaults.provider === "Gemini" ? (defaults.thinkingLevel || "") : "";
+    if (provider && model && (provider !== defaults.provider || model !== defaults.model || thinkingLevel !== defaultThinking)) {
+      next[stage.key] = { provider, model, ...(thinkingLevel ? { thinkingLevel } : {}) };
     } else delete next[stage.key];
   }
   applyModelOverrides(next);
@@ -7897,6 +8507,7 @@ function applyModelOverrides(next) {
   updateModelActionLabels();
   elements.storyModelName.textContent = modelDisplayLabel(state.storyProvider, state.storyModel);
 }
+
 async function resetModelSettings() {
   const next = { ...state.modelOverrides };
   for (const stage of globalModelStages) delete next[stage.key];
@@ -7937,6 +8548,14 @@ function withModelOverrides(body = {}) {
   const overrides = sanitizedModelOverrides();
   return Object.keys(overrides).length ? { ...body, modelOverrides: overrides } : body;
 }
+function sanitizeStageOverrideEntry(value) {
+  const entry = { provider: value.provider, model: value.model };
+  if (value.provider === "Gemini") {
+    const level = normalizeGeminiThinkingLevel(value.thinkingLevel, { model: value.model, strict: false });
+    if (level) entry.thinkingLevel = level;
+  }
+  return entry;
+}
 function sanitizedModelOverrides() {
   const allowedStages = new Set(MODEL_STAGE_DEFS.map((stage) => stage.key));
   return Object.fromEntries(Object.entries(state.modelOverrides || {}).filter(([stage, value]) => (
@@ -7944,7 +8563,7 @@ function sanitizedModelOverrides() {
     && value?.provider
     && value?.model
     && modelAllowedForStage(value.model, value.provider, stage)
-  )));
+  )).map(([stage, value]) => [stage, sanitizeStageOverrideEntry(value)]));
 }
 function sanitizeStoredModelOverrides(overrides = {}) {
   const allowedStages = new Set(MODEL_STAGE_DEFS.map((stage) => stage.key));
@@ -7952,10 +8571,33 @@ function sanitizeStoredModelOverrides(overrides = {}) {
     if (!allowedStages.has(stage)) return false;
     if (!value?.provider || !value?.model) return false;
     return modelAllowedForStage(value.model, value.provider, stage);
-  }));
+  }).map(([stage, value]) => [stage, sanitizeStageOverrideEntry(value)]));
 }
 function isKnownQwenTextOnlyModel(model = "") {
   return /^qwen(?:\d+(?:\.\d+)?)?-max(?:-|$)/iu.test(String(model).trim());
+}
+function imageGenerationSetting() {
+  const effective = effectiveStageSetting("imageGeneration");
+  const provider = effective.provider || state.imageProvider || "Jimeng";
+  const fallbackModel = provider === "LibTV" ? "lib-image-2" : provider === GEMINI_IMAGE_PROVIDER ? GEMINI_IMAGE_MODELS[0] : "doubao-seedream-5-0-260128";
+  const model = effective.model
+    || (provider === state.imageProvider ? state.imageModel : "")
+    || state.providers?.[provider]?.defaultModel
+    || fallbackModel;
+  return { provider, model };
+}
+function imageGenerationProviderConfigured(provider = imageGenerationSetting().provider) {
+  if (Object.hasOwn(state.providers || {}, provider)) {
+    return Boolean(state.providers[provider]?.configured);
+  }
+  const serverDefaultProvider = state.modelStages?.imageGeneration?.provider || state.imageProvider;
+  return provider === serverDefaultProvider ? Boolean(state.imageProviderConfigured) : false;
+}
+function imageGenerationMissingKeyHint(provider = imageGenerationSetting().provider) {
+  if (provider === "LibTV") return "请在模型设置中连接 LibTV 账户。";
+  return provider === GEMINI_IMAGE_PROVIDER
+    ? "未检测到 GEMINI_API_KEY，生成时会提示配置错误。"
+    : "未检测到 JIMENG_API_KEY，生成时会提示配置错误。";
 }
 function applyEffectiveModelState() {
   const analysis = effectiveStageSetting("analysis");
@@ -8041,11 +8683,12 @@ function modelAllowedForStage(model, provider, stageKey) {
   return !isKnownQwenTextOnlyModel(model) && /(?:plus|vl|omni)/iu.test(model);
 }
 function providerAllowedForStage(provider, stageKey) {
-  if (provider === "LibTV") return ["imageGeneration","shotVideo"].includes(stageKey);
-  const mediaStage = mediaModelStages.find(stage => stage.key === stageKey);
-  if (mediaStage) return mediaStage.providers.includes(provider);
+  if (provider === "LibTV") return stageKey === "shotVideo" || stageKey === "imageGeneration";
   if (provider === "Gemini" && ["directorAgent", "imageGeneration", "shotVideo"].includes(stageKey)) return false;
+  if (provider === "Jimeng" || provider === GEMINI_IMAGE_PROVIDER) return stageKey === "imageGeneration";
   if (provider === "MetaAI") return stageKey === "shotVideo";
+  if (provider === "GeminiOmni") return stageKey === "shotVideo";
+  if (provider === "Veo") return stageKey === "shotVideo";
   if (stageKey === REFERENCE_REWRITE_STAGE) return REFERENCE_REWRITE_PROVIDERS.includes(provider);
   return !(TEXT_ONLY_MODEL_PROVIDERS.has(provider) && MEDIA_INPUT_MODEL_STAGES.has(stageKey));
 }
@@ -8087,13 +8730,27 @@ function modelStateSummary() {
 }
 function updateModelActionLabels() {
   const imageModelButton = storyboardCanvas?.root.querySelector("[data-material-model]");
-  if (imageModelButton) {
-    storyboardCanvas.refreshImageParameters();
-    imageModelButton.innerHTML = canvasModelButtonContent("imageGeneration", imageGenerationSetting());
-  }
+  if (imageModelButton) storyboardCanvas.refreshImageParameters();
+  if (imageModelButton) imageModelButton.innerHTML = canvasModelButtonContent("imageGeneration", imageGenerationSetting());
   renderFullStoryControls();
   if (!state.animationRunning) elements.animationGenerate.textContent = "生成动画镜头生产包";
+  updateImageGenerationProviderUi();
   updateShotVideoProviderUi();
+}
+function updateImageGenerationProviderUi() {
+  const setting = imageGenerationSetting();
+  const shortLabel = imageGenerationProviderShortLabel(setting.provider);
+  if (elements.characterImageEyebrow) {
+    elements.characterImageEyebrow.textContent = setting.provider === GEMINI_IMAGE_PROVIDER
+      ? "GOOGLE NANO BANANA"
+      : "JIMENG 5.0 LITE";
+  }
+  if (elements.locationImageEyebrow) {
+    elements.locationImageEyebrow.textContent = `${shortLabel} · 空景`;
+  }
+  elements.animationPlan?.querySelectorAll?.("[data-location-image-generate]")?.forEach((button) => {
+    button.textContent = `用${shortLabel}生成`;
+  });
 }
 function updateShotVideoProviderUi() {
   const setting = shotVideoSetting();
@@ -8103,14 +8760,16 @@ function updateShotVideoProviderUi() {
   elements.animationPlan.querySelectorAll("[data-generate-shot-video]").forEach((button) => {
     button.textContent = `用 ${label} 生成此镜头视频`;
   });
+  renderShotVideoH3Controls();
   if (state.shotVideoGeneration.open) {
     updateShotVideoGeneratorPreview({ preservePrompt: true });
   }
 }
-function modelDisplayLabel(provider, model) {
+function modelDisplayLabel(provider, model, thinkingLevel = "") {
   const name = modelName(model);
   if (!name) return String(provider || "");
-  return provider && !name.toLowerCase().includes(String(provider).toLowerCase()) ? `${provider} ${name}` : name;
+  const base = provider && !name.toLowerCase().includes(String(provider).toLowerCase()) ? `${provider} ${name}` : name;
+  return provider === "Gemini" && thinkingLevel ? `${base} (${geminiThinkingLevelLabel(thinkingLevel)})` : base;
 }
 function persistedTaskModelLabel(artifactId, stage, fallback = "") {
   const snapshot = state.productionTasks?.[artifactId]?.modelSnapshot?.[stage];
@@ -8127,6 +8786,7 @@ function validateReady() {
 // 「开始」按钮能不能点，以及不能点的原因。validateReady 与导演助手共用这一处判断（不碰按钮）。
 function setupReadiness() {
   if (sourceLoading || !browserWorkspace.workspace) return { ready: false, reason: "页面还在恢复上一次的进度。" };
+  if (directorTrackingEnded(state.taskSnapshots[state.directorTaskId])) return { ready: true, reason: "" };
   const missingProfile = [
     elements.fixedCharacter.value.trim() ? "" : "固定角色",
     elements.vertical.value.trim() ? "" : "垂直赛道"
@@ -8343,6 +9003,11 @@ async function restoreActiveProductionRun(active, workspaceEpoch = browserWorksp
 async function attachRestoredDirectorPipeline(task) {
   const workspaceEpoch = browserWorkspace.epoch;
   try {
+    if (directorTrackingEnded(task)) {
+      task = await readDurableTask(task.taskId);
+      assertWorkspaceCurrent(workspaceEpoch);
+      state.detachedDirectorTaskId = "";
+    }
     const completed = await waitForDurableTask(task, updateDirectorTaskProgress);
     await directorArtifactSynchronizer.sync(completed);
     assertWorkspaceCurrent(workspaceEpoch);
@@ -8863,6 +9528,9 @@ function restoreStoryPackage(payload, production) {
   state.output.animationPlanMetadata = state.animationPlanMetadata;
   state.characterImageGeneration.results = [];
   resetCharacterImageReference();
+  state.shotVideoGeneration.dialogueDriveAudio = null;
+  state.shotVideoGeneration.ttsLineOverrides = {};
+  state.shotVideoGeneration.ttsSynthesizing = false;
   state.shotVideoGeneration.referenceAssets = [];
   renderCurrentMainOutputs();
   elements.export.classList.remove("hidden");
@@ -9139,7 +9807,7 @@ function directorAgentPlanFacts(variantId, plan) {
   const artifactId = animationPlanArtifactId(variantId);
   const productionContext = planProductionContext(state.production, artifactId);
   const target = shotPromptTarget(shotVideoSetting());
-  const writer = effectiveStageSetting("animationPlan");
+  const writer = shotVideoPromptWriterSetting();
   const shots = (plan.shotPlan || []).map((shot) => {
     const shotId = String(shot.shotId || "");
     const cached = state.shotVideoPrompts?.[storyboardPromptArtifactId(variantId, shotId)];
@@ -9150,7 +9818,7 @@ function directorAgentPlanFacts(variantId, plan) {
       promptRevision: state.production.artifacts?.[storyboardPromptArtifactId(variantId, shotId)]?.revision || "",
       promptCached: Boolean(productionContext && storyboardPromptMatches(cached, {
         planDigest: productionContext.planDigest, provider: target.provider, model: target.model,
-        textProvider: writer.provider, textModel: writer.model
+        textProvider: writer.provider, textModel: writer.model, textThinkingLevel: writer.thinkingLevel || ""
       }))
     };
   });

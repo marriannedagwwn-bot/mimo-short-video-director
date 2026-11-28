@@ -7,6 +7,7 @@ import { Agent, Dispatcher, EnvHttpProxyAgent, ProxyAgent, getGlobalDispatcher, 
 
 const execFileAsync = promisify(execFile);
 const PROXY_ENV_KEYS = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"];
+const DEFAULT_CONNECT_TIMEOUT_MS = 30_000;
 const LOOPBACK = new BlockList();
 LOOPBACK.addSubnet("127.0.0.0", 8, "ipv4");
 LOOPBACK.addAddress("::1", "ipv6");
@@ -209,9 +210,9 @@ export async function initializeSystemProxy(options = {}) {
   return initialization;
 }
 
-async function createSystemProxy({ platform = process.platform, readSnapshot = readMacOSProxySnapshot, pollIntervalMs = 2_000, env = process.env, logger = console } = {}) {
+async function createSystemProxy({ platform = process.platform, readSnapshot = readMacOSProxySnapshot, pollIntervalMs = 2_000, connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS, env = process.env, logger = console } = {}) {
   const original = { dispatcher: getGlobalDispatcher(), http: http.globalAgent, https: https.globalAgent };
-  const directAgent = new Agent();
+  const directAgent = new Agent({ connectTimeout: connectTimeoutMs });
   const directNative = { "http:": new http.Agent({ keepAlive: true, timeout: 5_000 }), "https:": new https.Agent({ keepAlive: true, timeout: 5_000 }) };
   const proxies = new Map();
   const closing = new Set();
@@ -240,7 +241,14 @@ async function createSystemProxy({ platform = process.platform, readSnapshot = r
     const route = routeFor(url);
     if (!route) return directAgent;
     if (route.kind === "socks") throw proxyError("SYSTEM_PROXY_SOCKS_UNSUPPORTED");
-    if (!proxies.has(route.url)) proxies.set(route.url, new ProxyAgent({ uri: route.url, proxyTunnel: true }));
+    if (!proxies.has(route.url)) {
+      proxies.set(route.url, new ProxyAgent({
+        uri: route.url,
+        proxyTunnel: true,
+        connectTimeout: connectTimeoutMs,
+        requestTls: { timeout: connectTimeoutMs }
+      }));
+    }
     return proxies.get(route.url);
   }
   function selectNative(url) {
@@ -316,7 +324,12 @@ async function createSystemProxy({ platform = process.platform, readSnapshot = r
   } else {
     const httpProxy = env.http_proxy || env.HTTP_PROXY || "";
     const httpsProxy = env.https_proxy || env.HTTPS_PROXY || "";
-    environmentAgent = new EnvHttpProxyAgent({ httpProxy, httpsProxy, noProxy: env.no_proxy || env.NO_PROXY || "" });
+    environmentAgent = new EnvHttpProxyAgent({
+      httpProxy,
+      httpsProxy,
+      noProxy: env.no_proxy || env.NO_PROXY || "",
+      connectTimeout: connectTimeoutMs
+    });
     for (const [protocol, BaseAgent] of [["http:", http.Agent], ["https:", https.Agent]]) {
       directNative[protocol].destroy();
       directNative[protocol] = new BaseAgent({ keepAlive: true, timeout: 5_000, proxyEnv: env });

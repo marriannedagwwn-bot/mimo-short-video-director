@@ -4,6 +4,7 @@ let openMenu;
 const symbols = {
   magi: "M6 3h12v3l-9 6 9 6v3H6v-3l3-2m6-8 3-2M6 4v2l12 12",
   seedance: "M4 6v12m5-10v8m5-12v16m5-14v12",
+  gemini: "M12 2c1 6 4 9 10 10-6 1-9 4-10 10C11 16 8 13 2 12c6-1 9-4 10-10Z",
   wan: "m7 4 10 0 5 8-5 8H7l-5-8z M7 4l5 8 5-8 M2 12h10l-5 8m5-8 5 8",
   kling: "M9 14a5 5 0 0 1 0-7l2-2a5 5 0 0 1 7 7l-2 2 M15 10a5 5 0 0 1 0 7l-2 2a5 5 0 0 1-7-7l2-2",
   image: "M4 5h16v14H4z M5 17l5-5 3 3 3-4 4 5 M8 9h.1",
@@ -17,6 +18,7 @@ export function mediaModelIcon(provider, model, stage) {
   else if (provider === "Seedance" || /^star-video/i.test(model)) symbol = symbols.seedance;
   else if (/^wanx/i.test(model)) symbol = symbols.wan;
   else if (/^kling-/i.test(model)) symbol = symbols.kling;
+  else if (provider === "GeminiImage" || provider === "GeminiOmni" || provider === "Veo") symbol = symbols.gemini;
   else if (provider === "LocalH3") symbol = symbols.local;
   return '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' + symbol + '"/></svg>';
 }

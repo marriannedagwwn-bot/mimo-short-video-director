@@ -2,10 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { WorkflowService } from "../src/workflow.js";
 import { NO_BACKGROUND_MUSIC_SENTENCE } from "../src/validation.js";
-import { shotPrompt, shotPromptRetryPrompt, storyboardRetryPrompt } from "../src/storyboard-prompts.js";
+import { isGoogleVideoPromptTarget, shotPrompt, shotPromptRetryPrompt, storyboardRetryPrompt } from "../src/storyboard-prompts.js";
 import { shotVideoPromptViolations, singleShotPromptInput } from "../src/storyboard-workflow.js";
 import { storyboardShotCharacterNames } from "../public/storyboard-plan.js";
-import { shotRelatedCharacterReferences } from "../public/shot-reference-images.js";
+import { missingShotCharacterReferenceNames, shotRelatedCharacterReferences } from "../public/shot-reference-images.js";
 
 // 4.0 单镜视频提示词按 ai-video-prompt 的写法组织（2026-10-12）。写法本身是提示词约束，
 // 这里锁的是能确定性判定的部分：两条新判据（出镜角色名、素材编号）、单镜专用的重试、
@@ -240,5 +240,135 @@ test("出镜角色名与挑参考图是同一个口径：4.0 分镜按这组名�
     const picked = shotRelatedCharacterReferences(entry, withImages).map((row) => row.characterName);
     const named = storyboardShotCharacterNames(entry).filter((name) => withImages.some((row) => row.characterName === name));
     assert.deepEqual(new Set(picked), new Set(named), entry.shotId);
+  }
+});
+
+test("缺失人物参考图检测：按出场顺序报出未绑图角色，已绑图或空白过滤准确，非 4.0 镜头报错", () => {
+  const shot = { beats: [beat({ characters: ["小白子", "摊主大叔"] }), beat({ startSeconds: 3, endSeconds: 6, characters: ["小鲸鱼", "摊主大叔"] })] };
+  const refs = [
+    { characterName: "小白子", referenceImageDataUrl: "data:image/png;base64,AA==" },
+    { characterName: "摊主大叔", referenceImageDataUrl: "   " }
+  ];
+  assert.deepEqual(missingShotCharacterReferenceNames(shot, refs), ["摊主大叔", "小鲸鱼"]);
+  assert.deepEqual(missingShotCharacterReferenceNames(shot, [
+    { characterName: "小白子", referenceImageDataUrl: "data:image/png;base64,AA==" },
+    { characterName: "摊主大叔", referenceImageDataUrl: "data:image/png;base64,BB==" },
+    { characterName: "小鲸鱼", referenceImageDataUrl: "data:image/jpeg;base64,CC==" }
+  ]), []);
+  assert.throws(() => missingShotCharacterReferenceNames({}, refs), /4\.0/u);
+});
+
+// ---- Google 视频模型（GeminiOmni / Veo）提示词分支 ----
+
+test("isGoogleVideoPromptTarget 精确匹配 GeminiOmni 与 Veo，不影响其余供应商", () => {
+  for (const target of [
+    { provider: "GeminiOmni" },
+    { provider: "Veo" },
+    { provider: "geminiomni" },
+    { provider: "veo" }
+  ]) {
+    assert.equal(isGoogleVideoPromptTarget(target), true, JSON.stringify(target));
+  }
+  for (const target of [
+    { provider: "Seedance" },
+    { provider: "MiniMax" },
+    { provider: "LocalH3" },
+    { provider: "MetaAI" },
+    null,
+    undefined,
+    {}
+  ]) {
+    assert.equal(isGoogleVideoPromptTarget(target), false, JSON.stringify(target));
+  }
+});
+
+test("Google 视频提示词分支：GeminiOmni 与 Veo 使用时间戳/冒号台词/正向道具规则，Seedance 与 MiniMax 原文不变", () => {
+  const base = {
+    shot: {}, visualDesign: {}, characterReferences: [],
+    targetAspectRatio: "16:9", visualStyle: "动画",
+    characterExpressionRules: "", backgroundMusicMode: "none"
+  };
+  for (const target of [
+    { provider: "GeminiOmni", model: "gemini-omni-1.2-flash" },
+    { provider: "Veo", model: "veo-3.1-generate-001" }
+  ]) {
+    const text = shotPrompt({ ...base, target });
+    assert.ok(text.startsWith("你是单镜视频提示词撰写者。"), target.provider);
+    for (const phrase of [
+      "[0秒-M秒] 镜头1",
+      "切镜头到镜头K",
+      "画面干净，绝无字幕、文字或对话框",
+      "冒号引导句式且不加双引号",
+      "绝不再用引号重复台词文本",
+      "不要拿某道具",
+      "道路/通道走向与机位解耦",
+      "推拉受力与朝向",
+      "全片无背景音乐，只保留现场环境声与动作声。"
+    ]) {
+      assert.ok(text.includes(phrase), `${target.provider}: ${phrase}`);
+    }
+    assert.equal(text.includes("在第N秒的地方，切镜头，"), false, target.provider);
+    assert.equal(text.includes("画风："), false, `${target.provider}: 无画风时不出现画风规则`);
+
+    const withArtStyle = shotPrompt({ ...base, artStyle: "日系 2.5D 暖色系动画", target });
+    assert.ok(withArtStyle.includes("提示词里必须逐字写出「日系 2.5D 暖色系动画」"), target.provider);
+  }
+
+  for (const target of [
+    { provider: "Seedance", model: "doubao-seedance-2-0-260128" },
+    { provider: "MetaAI", model: "meta-ai-web-video" }
+  ]) {
+    const text = shotPrompt({ ...base, target });
+    assert.ok(text.includes("在第N秒的地方，切镜头，"), target.provider);
+    assert.equal(text.includes("冒号引导句式且不加双引号"), false, target.provider);
+    assert.equal(text.includes("[0秒-M秒]"), false, target.provider);
+  }
+  for (const target of [
+    { provider: "MiniMax", model: "MiniMax-H3" },
+    { provider: "LocalH3", model: "minimax_h3_ref2va_pruned_int8_convrot" }
+  ]) {
+    const text = shotPrompt({ ...base, target });
+    assert.ok(text.includes("integrated_multimodal_description:"), target.provider);
+    assert.ok(text.includes("overall_soundscape:"), target.provider);
+    assert.ok(text.includes("non_diegetic_music: N/A"), target.provider);
+    assert.equal(text.includes("在第N秒的地方，切镜头，"), false, target.provider);
+  }
+});
+
+test("createShotVideoPrompt 针对 GeminiOmni 与 Veo 送出专属提示词，仍共用同一套确定性判据与诊断重试", async () => {
+  for (const target of [
+    { provider: "GeminiOmni", model: "gemini-omni-1.2-flash" },
+    { provider: "Veo", model: "veo-3.1-generate-001" }
+  ]) {
+    // 演示模式照常通过判据并记录目标供应商
+    const demoFlow = await storyboardFixture({ artStyle: "二维日系动画" });
+    const { shotId } = shotWithDialogueAndCharacters(demoFlow.plan);
+    const demoResult = await demoFlow.workflow.createShotVideoPrompt({
+      plan: demoFlow.plan, shotId, planDigest: "digest", target
+    });
+    assert.deepEqual(demoResult.target, target);
+    assert.deepEqual(
+      shotVideoPromptViolations({ videoPrompt: demoResult.videoPrompt }, singleShotPromptInput(demoFlow.plan, shotId, target)),
+      []
+    );
+
+    // 真实调用路径：第一次违规带诊断重试，第二次写正通过
+    const liveFlow = await storyboardFixture({ artStyle: "二维日系动画" });
+    const projected = singleShotPromptInput(liveFlow.plan, shotId, target);
+    const names = storyboardShotCharacterNames(projected.shot);
+    const lines = projected.shot.beats.flatMap((row) => row.dialogue.map((entry) => entry.text));
+    const goodPrompt = `画风：二维日系动画，画面干净，绝无字幕、文字或对话框。\n[0秒-5秒] 镜头1（中景，固定机位）：${names.join("、")}在场，说话：${lines.join("；")}。\n${NO_BACKGROUND_MUSIC_SENTENCE}`;
+    const requests = scriptedClient(liveFlow.workflow, [
+      { videoPrompt: `画风：二维日系动画。第1张图 漏了台词。${NO_BACKGROUND_MUSIC_SENTENCE}` },
+      { videoPrompt: goodPrompt }
+    ]);
+    const liveResult = await liveFlow.workflow.createShotVideoPrompt({
+      plan: liveFlow.plan, shotId, planDigest: "digest", target
+    });
+    assert.equal(requests.length, 2, target.provider);
+    assert.ok(requests[0].prompt.includes("冒号引导句式且不加双引号"), target.provider);
+    assert.match(requests[1].prompt, /SHOT_PROMPT_DIALOGUE_MISSING/u);
+    assert.match(requests[1].prompt, /SHOT_PROMPT_CHARACTER_NAME_MISSING/u);
+    assert.equal(liveResult.videoPrompt, goodPrompt);
   }
 });

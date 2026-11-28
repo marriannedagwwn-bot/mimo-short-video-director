@@ -32,6 +32,7 @@ export const PROVIDER_ERROR_DOC_URLS = Object.freeze({
   Qwen: "https://help.aliyun.com/zh/model-studio/error-code",
   DeepSeek: "https://api-docs.deepseek.com/quick_start/error_codes",
   Gemini: "https://aistudio.google.com/docs/api-errors",
+  Veo: "https://cloud.google.com/vertex-ai/generative-ai/docs/model-reference/veo-video-generation",
   MiMo: "https://mimo.mi.com/docs/zh-CN/api/guidance/error-codes",
   Claude: "https://platform.claude.com/docs/en/api/errors"
 });
@@ -231,7 +232,8 @@ const PROVIDER_CODE_TABLES = Object.freeze({
   Qwen: DASHSCOPE_CODES,
   DeepSeek: Object.freeze({}),
   MiMo: Object.freeze({}),
-  Claude: CLAUDE_CODES
+  Claude: CLAUDE_CODES,
+  Veo: Object.freeze({})
 });
 
 const PROVIDER_STATUS_TABLES = Object.freeze({
@@ -245,6 +247,15 @@ const PROVIDER_STATUS_TABLES = Object.freeze({
     404: entry("Gemini 型号或资源不存在", "核对 GEMINI_MODEL 和账号可用的模型。"),
     429: entry("Gemini 请求达到限额", "检查 AI Studio 配额和速率限制。", true),
     503: entry("Gemini 暂时不可用", "稍后重试。", true)
+  }),
+  Veo: Object.freeze({
+    400: entry("Vertex AI Veo 拒绝了请求", "检查提示词、参考图格式/数量或时长（带参考图与 1080p 必须为 8 秒）是否符合 Vertex AI 要求。"),
+    401: entry("Vertex AI OAuth 鉴权失败", "检查 Service Account JSON、VERTEX_ACCESS_TOKEN 或 gcloud OAuth Token 是否有效且未过期。"),
+    403: entry("没有 Vertex AI Veo 调用权限", "检查 Service Account / 账号是否具备 roles/aiplatform.user 权限，并确认已启用 Vertex AI API。"),
+    404: entry("Vertex AI Veo 项目、区域或模型不存在", "核对 VERTEX_PROJECT_ID、VERTEX_LOCATION（如 us-central1）与 Veo 模型 ID。"),
+    429: entry("Vertex AI Veo 请求达到配额上限", "稍后重试或在 Google Cloud 控制台检查 Vertex AI 配额。", true),
+    500: entry("Vertex AI 内部错误", "稍后重试。", true),
+    503: entry("Vertex AI 暂时不可用", "稍后重试。", true)
   })
 });
 
@@ -260,6 +271,14 @@ const PROVIDER_ALIASES = Object.freeze({
   dashscope: "Qwen",
   deepseek: "DeepSeek",
   gemini: "Gemini",
+  geminiomni: "Gemini",
+  "gemini-omni": "Gemini",
+  geminiimage: "Gemini",
+  "gemini-image": "Gemini",
+  "google-image": "Gemini",
+  veo: "Veo",
+  vertex: "Veo",
+  vertexai: "Veo",
   mimo: "MiMo",
   claude: "Claude",
   anthropic: "Claude"

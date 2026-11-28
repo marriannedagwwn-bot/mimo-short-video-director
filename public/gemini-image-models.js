@@ -1,3 +1,33 @@
+// Google AI Studio 原生生图模型清单、尺寸/比例映射与前端展示标签（前后端共用唯一来源）。
+
+export const GEMINI_IMAGE_PROVIDER = "GeminiImage";
+export const GEMINI_IMAGE_DEFAULT_MODEL = "gemini-nano-banana-2.1";
+export const GEMINI_IMAGE_MODELS = Object.freeze([
+  "gemini-nano-banana-2.1",
+  "gemini-3.1-flash-image",
+  "gemini-3-pro-image",
+  "gemini-3.1-flash-lite-image",
+  "gemini-2.5-flash-image"
+]);
+
+export const GEMINI_IMAGE_MODEL_LABELS = Object.freeze({
+  "gemini-nano-banana-2.1": "Nano Banana 2.1",
+  "gemini-3.1-flash-image": "Nano Banana 2",
+  "gemini-3-pro-image": "Nano Banana Pro",
+  "gemini-3.1-flash-lite-image": "Nano Banana 2 Lite",
+  "gemini-2.5-flash-image": "Nano Banana"
+});
+
+export const IMAGE_GENERATION_PROVIDERS = Object.freeze(["Jimeng", GEMINI_IMAGE_PROVIDER, "LibTV"]);
+export const IMAGE_GENERATION_PROVIDER_LABELS = Object.freeze({
+  Jimeng: "即梦（Jimeng）",
+  [GEMINI_IMAGE_PROVIDER]: "Google Nano Banana"
+});
+export const IMAGE_GENERATION_PROVIDER_SHORT_LABELS = Object.freeze({
+  Jimeng: "即梦",
+  [GEMINI_IMAGE_PROVIDER]: "Google Nano Banana"
+});
+
 export const GEMINI_IMAGE_SUPPORTED_ASPECT_RATIOS = Object.freeze([
   "1:1",
   "2:3",
@@ -10,6 +40,54 @@ export const GEMINI_IMAGE_SUPPORTED_ASPECT_RATIOS = Object.freeze([
   "16:9",
   "21:9"
 ]);
+
+export const GEMINI_IMAGE_SIZE_TIERS = Object.freeze(["512", "1K", "2K", "4K"]);
+
+export function normalizeImageGenerationProvider(value) {
+  const normalized = String(value || "").trim().toLowerCase();
+  if (!normalized) return "";
+  if (normalized === "libtv") return "LibTV";
+  if (normalized === "jimeng" || normalized === "即梦") return "Jimeng";
+  if ([
+    "geminiimage",
+    "gemini-image",
+    "gemini_image",
+    "googleimage",
+    "google-image",
+    "nanobanana",
+    "nano-banana"
+  ].includes(normalized)) {
+    return GEMINI_IMAGE_PROVIDER;
+  }
+  return "";
+}
+
+export function geminiImageModelLabel(model = "") {
+  const key = String(model || "").trim();
+  return GEMINI_IMAGE_MODEL_LABELS[key] || "";
+}
+
+export function imageGenerationProviderLabel(provider = "") {
+  const normalized = normalizeImageGenerationProvider(provider) || String(provider || "").trim();
+  return IMAGE_GENERATION_PROVIDER_LABELS[normalized] || normalized || "即梦（Jimeng）";
+}
+
+export function imageGenerationProviderShortLabel(provider = "") {
+  const normalized = normalizeImageGenerationProvider(provider) || String(provider || "").trim();
+  return IMAGE_GENERATION_PROVIDER_SHORT_LABELS[normalized] || normalized || "即梦";
+}
+
+export function normalizeGeminiImageSize(value = "") {
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+  const upper = raw.toUpperCase();
+  if (GEMINI_IMAGE_SIZE_TIERS.includes(upper)) return upper;
+  return "";
+}
+
+export function geminiImageSupportsImageSize(model = "") {
+  return String(model || "").trim() !== "gemini-2.5-flash-image";
+}
 
 function gcd(a, b) {
   let x = Math.abs(Math.round(a));
@@ -50,4 +128,23 @@ export function geminiImageAspectRatioFromSize(size = "") {
     }
   }
   return closest;
+}
+
+// Gemini Pro does not expose the lower 512 tier. The original Flash image model has no size setting.
+export function canvasGeminiImageSizes(model) {
+  if (!geminiImageSupportsImageSize(model)) return [];
+  return model === "gemini-3-pro-image" ? GEMINI_IMAGE_SIZE_TIERS.filter(size => size !== "512") : GEMINI_IMAGE_SIZE_TIERS;
+}
+
+// Explicit pixel dimensions keep the requested composition when submitting Jimeng's single size field.
+const imageDimensions = Object.freeze({
+  "16:9": ["2560x1440", "3840x2160"],
+  "9:16": ["1440x2560", "2160x3840"],
+  "1:1": ["2048x2048", "3072x3072"],
+  "4:3": ["2304x1728", "3456x2592"],
+  "3:4": ["1728x2304", "2592x3456"]
+});
+export const CANVAS_IMAGE_RATIOS = Object.freeze(Object.keys(imageDimensions));
+export function jimengCanvasDimensions(ratio, tier) {
+  return imageDimensions[ratio]?.[["2K","3K"].indexOf(tier)] || "";
 }

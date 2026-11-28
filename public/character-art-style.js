@@ -19,7 +19,13 @@ export const CHARACTER_ART_STYLE_STORAGE_KEY = "directorCharacterArtStyle";
 export const DEFAULT_CHARACTER_ART_STYLE = "二维日系动画";
 
 // 页面下拉里的预设；用户也可以自己写。
-export const CHARACTER_ART_STYLE_PRESETS = Object.freeze(["二维日系动画", "三维卡通动画", "水彩绘本", "黏土定格动画"]);
+export const CHARACTER_ART_STYLE_PRESETS = Object.freeze([
+  "二维日系动画",
+  "日系治愈2D番剧动画（柔和暖棕细线、赛璐璐暖光）",
+  "三维卡通动画",
+  "水彩绘本",
+  "黏土定格动画"
+]);
 
 // 一句画风描述足够；它会逐字出现在每条单镜提示词里，太长会挤占提示词。
 export const CHARACTER_ART_STYLE_MAX_CHARS = 200;

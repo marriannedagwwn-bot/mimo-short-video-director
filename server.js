@@ -1,16 +1,20 @@
 import http from "node:http";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { finishLibTvLogin, libTvCatalog, libTvImageFormats, libTvVideoResolutions, localLibTvRequest, startLibTvLogin } from "./src/libtv-connection.js";
-import { libTvImageClient } from "./src/libtv-media.js";
-import { isMediaOutputAspectRatio } from "./public/animation-plan-settings.js";
-import { CANVAS_IMAGE_RATIOS, canvasImageRatioFromSize, jimengCanvasDimensions } from "./public/canvas-image-dimensions.js";
 import { pipeline } from "node:stream/promises";
 import { metaVideoReferenceIssue } from "./public/meta-video.js";
+import { GEMINI_OMNI_REFERENCE_UNSUPPORTED_CODE, geminiOmniReferenceIssue } from "./public/gemini-omni-video.js";
+import {
+  VEO_CONSTRAINT_UNSUPPORTED_CODE,
+  VEO_REFERENCE_UNSUPPORTED_CODE,
+  veoDurationConstraintIssue,
+  veoReferenceIssue
+} from "./public/veo-video.js";
+import { resolveVertexAccessToken } from "./workers/vertex-auth.mjs";
 import { metaVideoStatus } from "./src/meta-video-client.js";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
-import { loadEnv, getConfig, resolveDefaultLlmProvider } from "./src/config.js";
+import { loadEnv, getConfig, resolveDefaultLlmProvider, resolveDefaultImageProvider } from "./src/config.js";
 import { initializeSystemProxy } from "./src/system-proxy.js";
 import { MimoClient } from "./src/mimo-client.js";
 import { QwenClient } from "./src/qwen-client.js";
@@ -18,6 +22,11 @@ import { GeminiClient, GEMINI_FILE_API_MAX_BYTES, GEMINI_INLINE_VIDEO_BYTES } fr
 import { DeepSeekClient } from "./src/deepseek-client.js";
 import { ClaudeClient } from "./src/claude-client.js";
 import { JimengImageClient, JimengImageConfigError, JimengImageProviderError, buildCharacterReferenceImagePrompt } from "./src/jimeng-client.js";
+import { GeminiImageClient, GeminiImageConfigError, GeminiImageProviderError } from "./src/gemini-image-client.js";
+import { isMediaOutputAspectRatio } from "./public/animation-plan-settings.js";
+import { IMAGE_GENERATION_PROVIDERS, GEMINI_IMAGE_SUPPORTED_ASPECT_RATIOS, CANVAS_IMAGE_RATIOS, canvasGeminiImageSizes, geminiImageAspectRatioFromSize, jimengCanvasDimensions, normalizeImageGenerationProvider } from "./public/gemini-image-models.js";
+import { finishLibTvLogin, libTvCatalog, libTvImageFormats, libTvVideoResolutions, localLibTvRequest, startLibTvLogin } from "./src/libtv-connection.js";
+import { libTvImageClient } from "./src/libtv-media.js";
 import { WorkflowService } from "./src/workflow.js";
 import {
   ANIMATION_PLAN_VERSION_UNSUPPORTED,
@@ -30,7 +39,8 @@ import {
 } from "./public/storyboard-plan.js";
 import { CHARACTER_BOUNDARY_WARNING_PREFIX, characterPromptBoundaryMismatch, characterReferenceBoundaryMismatch, ensureCharacterPromptMatchesBoundary, ensureStoryCandidateContract, ensureStoryEntryCandidateContract, ensureThemeVariantsMatchProfile, extractFixedCharacterName, InputError, OutputContractError, requireAnimationPlanAspectRatio } from "./src/validation.js";
 import { ONE_SENTENCE_EDIT_TARGETS, chosenRoleImageCount, oneSentenceEditDependents, oneSentenceEditInvalidation } from "./src/one-sentence-edit.js";
-import { generateShotVideo, shotVideoGenerationPromptText, ShotVideoConfigError } from "./src/shot-video-generator.js";
+import { generateShotVideo, PREVIOUS_SHOT_REFERENCE_FRAME_COUNT, shotVideoGenerationPromptText, ShotVideoConfigError } from "./src/shot-video-generator.js";
+import { synthesizeShotDialogueAudio, ttsProviderCatalog } from "./src/shot-dialogue-tts.js";
 import { resolveAuthoritativeShotVideoInput, resolveAuthoritativeShotVideoReferenceAssets, resolvePreviousShotFrameReference, resolveTrustedGeneratedVideoPath, shotVideoCharacterBoundaryWarning } from "./src/shot-video-continuity.js";
 import {
   isShotVideoGenerationModeSupported,
@@ -216,9 +226,10 @@ const qwenClient = config.qwen.enabled ? new QwenClient(config.qwen) : null;
 const deepseekClient = config.deepseek.enabled ? new DeepSeekClient(config.deepseek) : null;
 // 构造时校验 CLAUDE_API_EFFORT，写错就在这里启动失败，不回退。
 const claudeClient = config.claude.enabled ? new ClaudeClient(config.claude) : null;
-const defaultImageProvider = "Jimeng";
-const defaultImageModel = config.jimeng.model;
 const jimengClient = config.jimeng.enabled ? new JimengImageClient(config.jimeng) : null;
+const geminiImageClient = config.geminiImage.enabled ? new GeminiImageClient(config.geminiImage) : null;
+const defaultImageProvider = resolveDefaultImageProvider(config);
+const defaultImageModel = defaultImageProvider === "LibTV" ? "lib-image-2" : defaultImageProvider === "GeminiImage" ? config.geminiImage.model : config.jimeng.model;
 const stageDefaults = buildStageDefaults(config, { mimoClient, qwenClient });
 const modelStages = buildModelStages(stageDefaults, config);
 const clients = {
@@ -453,6 +464,18 @@ const routes = {
     // 角色参考的写法偏差只提醒、照常生成（2026-10-25）；缺固定角色参考仍在这里抛错。
     const boundaryWarning = shotVideoCharacterBoundaryWarning(request.characterReferences, visualGuardrails, request.shot);
     const setting = shotVideoRequestSetting(body);
+    if (Object.hasOwn(body, "localH3SkipContextIr") && body.localH3SkipContextIr !== undefined && typeof body.localH3SkipContextIr !== "boolean") {
+      throw new ProductionStateError("localH3SkipContextIr 必须是布尔值。", {
+        code: "SHOT_VIDEO_CONFIG_INVALID",
+        httpStatus: 400
+      });
+    }
+    if (body.localH3SkipContextIr === true && setting.provider !== "LocalH3") {
+      throw new ProductionStateError("跳过 Context-IR 直出选项仅适用于本地 H3（LocalH3）。", {
+        code: "SHOT_VIDEO_CONFIG_INVALID",
+        httpStatus: 400
+      });
+    }
     ensureCharacterPromptMatchesBoundary(shotVideoGenerationPromptText(request), visualGuardrails, {
       requireRequiredTraits: false,
       promptScope: "multi_character"
@@ -1010,6 +1033,7 @@ async function runScriptVariants(trusted) {
       provider: settings.provider,
       model: settings.model,
       effort: settings.effort,
+      ...(settings.thinkingLevel ? { thinkingLevel: settings.thinkingLevel } : {}),
       providerCalls: Number(call.providerCalls) || 0,
       rejectedAttempts: Array.isArray(call.rejections) ? call.rejections.length : 0
     }
@@ -1671,12 +1695,19 @@ function resolveImageGenerationSetting(body = {}) {
     throw new JimengImageConfigError("图片生成模型覆盖格式无效。");
   }
   const requestedProvider = String(rawOverride?.provider || "").trim();
-  const provider = requestedProvider ? ["LibTV", "Jimeng"].find(name => name.toLowerCase() === requestedProvider.toLowerCase()) : defaultImageProvider;
+  const provider = requestedProvider ? normalizeImageGenerationProvider(requestedProvider) : defaultImageProvider;
   if (requestedProvider && !provider) {
-    throw new JimengImageConfigError(`不支持的图片生成供应商「${requestedProvider}」，只支持 即梦和 LibTV。`);
+    throw new JimengImageConfigError(`不支持的图片生成供应商「${requestedProvider}」，只支持 ${IMAGE_GENERATION_PROVIDERS.join("、")}。`);
   }
   const overrideModel = String(rawOverride?.model || "").trim();
   if (provider === "LibTV") return { provider, model: overrideModel || "lib-image-2", maxImages: 4 };
+  if (provider === "GeminiImage") {
+    return {
+      provider: "GeminiImage",
+      model: overrideModel || config.geminiImage.model,
+      maxImages: config.geminiImage.maxImages
+    };
+  }
   return {
     provider: "Jimeng",
     model: overrideModel || config.jimeng.model,
@@ -1687,13 +1718,15 @@ function resolveImageGenerationSetting(body = {}) {
 function canvasImageOutput(input, setting, defaultPixels) {
   const { outputAspectRatio:ratio, imageSize:tier } = input;
   if (ratio === undefined && tier === undefined) return {};
-  if (ratio !== undefined && !(setting.provider === "LibTV" ? isMediaOutputAspectRatio(ratio) : CANVAS_IMAGE_RATIOS.includes(ratio))) {
+  const ratios = setting.provider === "GeminiImage" ? GEMINI_IMAGE_SUPPORTED_ASPECT_RATIOS : CANVAS_IMAGE_RATIOS;
+  if (ratio !== undefined && !(setting.provider === "LibTV" ? isMediaOutputAspectRatio(ratio) : ratios.includes(ratio))) {
     throw new ProductionStateError("图片输出画幅无效。", {code:"IMAGE_RATIO_INVALID", httpStatus:400});
   }
   if (setting.provider === "Jimeng") {
-    const size = jimengCanvasDimensions(ratio || canvasImageRatioFromSize(defaultPixels), tier ?? "2K");
+    const size = jimengCanvasDimensions(ratio || geminiImageAspectRatioFromSize(defaultPixels), tier ?? "2K");
     if (size) return {size};
-  } else if (tier === undefined || (typeof tier === "string" && tier.length > 0 && tier.length <= 24)) {
+  } else if (tier === undefined || (typeof tier === "string" && tier.length > 0 && tier.length <= 24 &&
+      (setting.provider === "LibTV" || canvasGeminiImageSizes(setting.model).includes(tier)))) {
     return {...(ratio ? {size:ratio} : {}), ...(tier ? {imageSize:tier} : {})};
   }
   throw new ProductionStateError("所选生图模型不支持这个分辨率。", {code:"IMAGE_SIZE_INVALID", httpStatus:400});
@@ -1701,6 +1734,12 @@ function canvasImageOutput(input, setting, defaultPixels) {
 
 function requireConfiguredImageClient(provider = defaultImageProvider) {
   if (provider === "LibTV") return libTvImageClient;
+  if (provider === "GeminiImage") {
+    if (!geminiImageClient) {
+      throw new GeminiImageConfigError("未配置 Google 生图服务（GEMINI_API_KEY）。请在 .env 中设置 GEMINI_API_KEY。");
+    }
+    return geminiImageClient;
+  }
   if (!jimengClient) {
     throw new JimengImageConfigError("未配置即梦文生图服务。请在 .env 中设置 JIMENG_API_KEY。");
   }
@@ -1822,7 +1861,7 @@ async function executeLocationReferenceImagesTask(input, context) {
   };
 }
 
-// 流式/并发出图：收图 → 落盘 → 心跳。角色参考图与场景参考图共用，支持 Jimeng 与 LibTV。
+// 流式/并发出图：收图 → 落盘 → 心跳。角色参考图与场景参考图共用，支持 Jimeng 与 GeminiImage。
 async function streamImageGenerationIntoTask({ client, imageProvider, input, context, productionMedia, request, fileLabel, outputFormat = "", resultFields, codes }) {
   if (imageProvider === "LibTV") request.libTvRunId = productionMedia.runId;
   const ready = [];
@@ -1897,7 +1936,7 @@ function shotVideoPromptTaskDefinition({ projectId, runId, input }) {
   return artifactRouteTaskDefinition({
     projectId, runId, kind: "shotVideoPrompt", pool: "workflow",
     artifactId: storyboardPromptArtifactId(variantId, shotId), artifactType: "shotVideoPrompt",
-    dependencyIds: [planArtifactId], modelStages: ["animationPlan"], rawInput: input,
+    dependencyIds: [planArtifactId], modelStages: ["shotVideoPrompt"], rawInput: input,
     prepareInput: (run) => {
       const entry = requireCurrentArtifact(run, planArtifactId);
       assertCompatibleProductionContext(input.productionContext, { projectId, runId, entry });
@@ -1930,9 +1969,35 @@ function shotVideoTaskDefinition({ projectId, runId, input }) {
     const issue = metaVideoReferenceIssue(input.referenceAssets || []);
     if (issue) throw new ProductionStateError(issue, { code: "META_VIDEO_REFERENCE_UNSUPPORTED", httpStatus: 400 });
   }
+  if (setting.provider === "GeminiOmni") {
+    const extraImageCount = input.continuityReferenceMode === "previous_shot_frames"
+      ? PREVIOUS_SHOT_REFERENCE_FRAME_COUNT
+      : 0;
+    const issue = geminiOmniReferenceIssue(input.referenceAssets || [], { extraImageCount });
+    if (issue) throw new ProductionStateError(issue, { code: GEMINI_OMNI_REFERENCE_UNSUPPORTED_CODE, httpStatus: 400 });
+  }
+  if (setting.provider === "Veo") {
+    const extraImageCount = input.continuityReferenceMode === "previous_shot_frames"
+      ? PREVIOUS_SHOT_REFERENCE_FRAME_COUNT
+      : 0;
+    const issue = veoReferenceIssue(input.referenceAssets || [], { model: setting.model, extraImageCount });
+    if (issue) throw new ProductionStateError(issue, { code: VEO_REFERENCE_UNSUPPORTED_CODE, httpStatus: 400 });
+  }
   if (setting.provider === "LocalH3" && (input.referenceAssets || []).some((asset) => String(asset?.mediaType || "").toLowerCase() === "video")) {
     throw new ProductionStateError(LOCAL_H3_VIDEO_REFERENCE_UNSUPPORTED_MESSAGE, {
       code: LOCAL_H3_VIDEO_REFERENCE_UNSUPPORTED_CODE,
+      httpStatus: 400
+    });
+  }
+  if (Object.hasOwn(input, "localH3SkipContextIr") && input.localH3SkipContextIr !== undefined && typeof input.localH3SkipContextIr !== "boolean") {
+    throw new ProductionStateError("localH3SkipContextIr 必须是布尔值。", {
+      code: "SHOT_VIDEO_CONFIG_INVALID",
+      httpStatus: 400
+    });
+  }
+  if (input.localH3SkipContextIr === true && setting.provider !== "LocalH3") {
+    throw new ProductionStateError("跳过 Context-IR 直出选项仅适用于本地 H3（LocalH3）。", {
+      code: "SHOT_VIDEO_CONFIG_INVALID",
       httpStatus: 400
     });
   }
@@ -1957,9 +2022,27 @@ function shotVideoTaskDefinition({ projectId, runId, input }) {
         ["visualGuardrails", "visualGuardrails"]
       ]);
       assertCompatibleProductionContext(input.productionContext, { projectId, runId, entry: planEntry });
+      const planShots = planEntry.content?.shotPlan || [];
+      if (setting.provider === "Veo") {
+        const targetShot = planShots.find((shot) => String(shot?.shotId || "") === shotId);
+        if (targetShot) {
+          const hasImages = (Array.isArray(input.referenceAssets) && input.referenceAssets.length > 0)
+            || input.continuityReferenceMode === "previous_shot_frames";
+          const durationIssue = veoDurationConstraintIssue({
+            durationSeconds: targetShot.durationSeconds,
+            resolution: resolution.value,
+            hasReferenceImages: hasImages
+          });
+          if (durationIssue) {
+            throw new ProductionStateError(durationIssue, {
+              code: VEO_CONSTRAINT_UNSUPPORTED_CODE,
+              httpStatus: 400
+            });
+          }
+        }
+      }
       const dependencies = [lineageRef(planEntry.lineage)];
       if (input.continuityReferenceMode === "previous_shot_frames") {
-        const planShots = planEntry.content?.shotPlan || [];
         const index = planShots.findIndex((shot) => String(shot.shotId) === shotId);
         if (index > 0) {
           const previousId = shotVideoArtifactIdFor(variantId, planShots[index - 1].shotId);
@@ -2219,7 +2302,8 @@ function modelSnapshotFor(input, stages = []) {
       provider: settings.provider,
       model: settings.model,
       maxCompletionTokens: settings.maxCompletionTokens,
-      requestTimeoutMs: settings.requestTimeoutMs
+      requestTimeoutMs: settings.requestTimeoutMs,
+      ...(settings.thinkingLevel ? { thinkingLevel: settings.thinkingLevel } : {})
     }];
   }));
 }
@@ -2410,11 +2494,11 @@ const server = http.createServer(async (request, response) => {
     if (await handleBrowserWorkspace(request, response, url)) return;
     if (await handleProductionPackageDownload(request, response, url)) return;
     if (request.method === "GET" && url.pathname === "/api/health") {
-      const [providerHealth, stageHealth, imageProvider] = await Promise.all([
+      const [providerHealth, stageHealth] = await Promise.all([
         healthByProvider(clients, config, localLibTvRequest(request)),
-        healthByStage(clients, stageDefaults),
-        jimengClient ? jimengClient.checkHealth() : { reachable: false, modelAvailable: false, status: 0 }
+        healthByStage(clients, stageDefaults)
       ]);
+      const imageProviderHealth = providerHealth[defaultImageProvider] || { configured: false, reachable: false, modelAvailable: false, status: 0 };
       const analysisStage = stageDefaults.analysis || {};
       const storyStage = stageDefaults.fullStory || {};
       const animationStage = stageDefaults.animationPlan || {};
@@ -2426,7 +2510,7 @@ const server = http.createServer(async (request, response) => {
       const shotVideoHealth = providerHealth[shotVideoStage.provider] || {};
       const fullStageHealth = {
         ...stageHealth,
-        imageGeneration: compactHealth(imageProvider),
+        imageGeneration: compactHealth(imageProviderHealth),
         shotVideo: {
           reachable: Boolean(shotVideoHealth.reachable),
           modelAvailable: Boolean(
@@ -2462,11 +2546,12 @@ const server = http.createServer(async (request, response) => {
         stageHealth: fullStageHealth,
         // AI 导演第一步「去配乐与转写」的本机工具（Bandit、whisper、ffmpeg）是否齐全；缺什么写在 reason 里，页面照抄。
         sourceTranscript: await sourceTranscriptHealth(),
-        imageProvider: "Jimeng",
-        imageModel: config.jimeng.model,
-        imageProviderConfigured: config.jimeng.enabled,
-        imageProviderReachable: imageProvider.reachable,
-        imageModelAvailable: imageProvider.modelAvailable,
+        tts: ttsProviderCatalog(process.env),
+        imageProvider: defaultImageProvider,
+        imageModel: defaultImageModel,
+        imageProviderConfigured: Boolean(imageProviderHealth.configured),
+        imageProviderReachable: Boolean(imageProviderHealth.reachable),
+        imageModelAvailable: Boolean(imageProviderHealth.modelAvailable),
         mediaMode: analysisMedia.mediaMode,
         nativeVideoMaxBytes: analysisMedia.nativeVideoMaxBytes,
         productionState: {
@@ -2560,6 +2645,41 @@ const server = http.createServer(async (request, response) => {
         ok: true,
         mode: workflow.mode,
         result: outcome.result
+      });
+    }
+    if (request.method === "POST" && url.pathname === "/api/shot-video/synthesize-dialogue-audio") {
+      const body = await readJson(request, { limit: 30 * 1024 * 1024 });
+      const productionMedia = await resolveProductionMediaContext(body, { required: true });
+      const authoritativeInput = resolveAuthoritativeShotVideoInput({
+        planArtifactId: productionMedia.planArtifactId,
+        planEntry: productionMedia.planEntry,
+        currentShotId: body.shotId || body.shot?.shotId,
+        promptOverride: body.promptOverride,
+        requestedSchemaVersion: body.animationPromptSchemaVersion,
+        selectedVariantId: body.selectedVariantId,
+        requirePromptOverride: false
+      });
+      const fullStory = productionMedia.latestArtifacts?.[`fullStory:${authoritativeInput.planVariantId}`]?.content || null;
+      const audio = await synthesizeShotDialogueAudio({
+        shot: authoritativeInput.shot,
+        fullStory,
+        characterReferences: authoritativeInput.characterReferences,
+        provider: body.provider,
+        model: body.model,
+        voice: body.voice,
+        voiceBySpeaker: body.voiceBySpeaker,
+        speed: body.speed,
+        emotion: body.emotion,
+        stylePrompt: body.stylePrompt,
+        useCharacterVoiceClone: body.useCharacterVoiceClone !== false,
+        linesOverride: body.linesOverride
+      });
+      return json(response, 200, {
+        ok: true,
+        mode: workflow.mode,
+        audio,
+        result: { audio },
+        usage: null
       });
     }
     if (request.method === "POST" && routes[url.pathname]) {
@@ -2658,31 +2778,37 @@ server.listen(config.port, () => {
     console.log("全局角色边界签名：测试包模式（保留 sourceDigest / boundaryDigest 校验）");
   }
   console.log(`运行模式：${workflow.mode === "live" ? `${stageDefaults.analysis.provider} (${stageDefaults.analysis.model}) / 剧情 ${stageDefaults.fullStory.provider} ${stageDefaults.fullStory.model} / 动画 ${stageDefaults.animationPlan.provider} ${stageDefaults.animationPlan.model}` : "演示数据（配置 .env 后接入模型服务）"}`);
-  // Qwen、MiMo 与 Claude 是流式，只判空闲、不设总时长；只有非流式的 DeepSeek 有总超时。
-  console.log(`生成请求超时：连续 ${Math.round(config.qwen.streamIdleTimeoutMs / 1000)} 秒无数据（Qwen）/ 连续 ${Math.round(config.mimo.streamIdleTimeoutMs / 1000)} 秒无数据（MiMo）/ 总时长 ${Math.round(config.deepseek.requestTimeoutMs / 60000)} 分钟（DeepSeek）/ 连续 ${Math.round(config.claude.streamIdleTimeoutMs / 1000)} 秒无数据（Claude）`);
+  // Qwen、MiMo、Claude 与 Gemini 是流式，只判空闲、不设总时长；只有非流式的 DeepSeek 有总超时。
+  console.log(`生成请求超时：连续 ${Math.round(config.qwen.streamIdleTimeoutMs / 1000)} 秒无数据（Qwen）/ 连续 ${Math.round(config.mimo.streamIdleTimeoutMs / 1000)} 秒无数据（MiMo）/ 总时长 ${Math.round(config.deepseek.requestTimeoutMs / 60000)} 分钟（DeepSeek）/ 连续 ${Math.round(config.claude.streamIdleTimeoutMs / 1000)} 秒无数据（Claude）/ 连续 ${Math.round(config.gemini.streamIdleTimeoutMs / 1000)} 秒无数据（Gemini）`);
 });
 
 function buildStageDefaults(config, { mimoClient = null, qwenClient = null } = {}) {
   const provider = resolveDefaultLlmProvider(config);
   // 按阶段换成别家时，上限取那一家自己的阶段配置，不沿用默认供应商这一档（src/stage-token-caps.js）。
   // 同一张阶段表给每家各算一次，只取上限；模型名等其余字段仍只用默认供应商那份。
-  return withReferenceRewriteDefault(withProviderTokenCaps(stageDefaultsFor(provider, config), {
+  return withDirectorAgentDefault(withReferenceRewriteDefault(withProviderTokenCaps(stageDefaultsFor(provider, config), {
     Qwen: stageDefaultsFor("Qwen", config),
     MiMo: stageDefaultsFor("MiMo", config),
     DeepSeek: stageDefaultsFor("DeepSeek", config),
     Claude: stageDefaultsFor("Claude", config),
     Gemini: stageDefaultsFor("Gemini", config)
-  }));
+  }), provider, config), provider, config);
 }
 
 function stageDefaultsFor(provider, config) {
   const source = config[provider.toLowerCase()];
+  const geminiStage = (stage) => (provider === "Gemini" ? source?.stages?.[stage] : null);
+  const pickModel = (stage, fallbackModel) => geminiStage(stage)?.model || fallbackModel;
+  const pickExtra = (stage) => {
+    const level = geminiStage(stage)?.thinkingLevel;
+    return level ? { thinkingLevel: level } : {};
+  };
   return {
-    analysis: stageSetting(provider, source.analysisModel || source.videoModel || source.model, source.analysisMaxCompletionTokens || source.maxCompletionTokens),
-    reconstruction: stageSetting(provider, source.reconstructionModel || source.videoModel || source.model, source.reconstructionMaxCompletionTokens || source.maxCompletionTokens),
-    brief: stageSetting(provider, source.briefModel || source.model, source.briefMaxCompletionTokens || source.maxCompletionTokens),
-    visualGuardrails: stageSetting(provider, source.visualModel || source.videoModel || source.model, source.visualMaxCompletionTokens || source.maxCompletionTokens),
-    variants: stageSetting(provider, source.variantsModel || source.model, source.variantsMaxCompletionTokens || source.maxCompletionTokens),
+    analysis: stageSetting(provider, pickModel("analysis", source.analysisModel || source.videoModel || source.model), source.analysisMaxCompletionTokens || source.maxCompletionTokens, pickExtra("analysis")),
+    reconstruction: stageSetting(provider, pickModel("reconstruction", source.reconstructionModel || source.videoModel || source.model), source.reconstructionMaxCompletionTokens || source.maxCompletionTokens, pickExtra("reconstruction")),
+    brief: stageSetting(provider, pickModel("brief", source.briefModel || source.model), source.briefMaxCompletionTokens || source.maxCompletionTokens, pickExtra("brief")),
+    visualGuardrails: stageSetting(provider, pickModel("visualGuardrails", source.visualModel || source.videoModel || source.model), source.visualMaxCompletionTokens || source.maxCompletionTokens, pickExtra("visualGuardrails")),
+    variants: stageSetting(provider, pickModel("variants", source.variantsModel || source.model), source.variantsMaxCompletionTokens || source.maxCompletionTokens, pickExtra("variants")),
     // 候选对照评审沿用候选阶段的 provider/model，也就是**写这些候选的那个模型**。
     // 自己批自己会偏松——§2.13 在剧情体检上实测过同一现象（同一份剧情自评
     // 「AI 可执行性 8.0 / 物理可信度 8.0」，外部模型读同一份给 6.8 / 6.8）。
@@ -2695,14 +2821,16 @@ function stageDefaultsFor(provider, config) {
     // 只动这一个阶段，不碰全局默认（原分镜终审单独放宽 requestTimeoutMs 也是这个做法，该阶段已删除）。
     storyCandidateReview: stageSetting(
       provider,
-      source.variantsModel || source.model,
-      Math.max(Number(source.variantsMaxCompletionTokens || source.maxCompletionTokens) || 0, 32768)
+      pickModel("storyCandidateReview", source.variantsModel || source.model),
+      Math.max(Number(source.variantsMaxCompletionTokens || source.maxCompletionTokens) || 0, 32768),
+      pickExtra("storyCandidateReview")
     ),
     // 命题定向修订沿用候选阶段的 provider/model，与对照评审同规格。
-    storyCandidateRevision: stageSetting(provider, source.variantsModel || source.model, source.variantsMaxCompletionTokens || source.maxCompletionTokens),
-    fullStory: stageSetting(provider, source.storyModel || source.model, source.storyMaxCompletionTokens || source.maxCompletionTokens),
-    animationPlan: stageSetting(provider, source.animationModel || source.storyModel || source.model, source.animationMaxCompletionTokens || source.maxCompletionTokens),
-    characterReference: stageSetting(provider, source.characterReferenceModel || source.videoModel || source.model, source.characterReferenceMaxCompletionTokens || source.maxCompletionTokens),
+    storyCandidateRevision: stageSetting(provider, pickModel("storyCandidateRevision", source.variantsModel || source.model), source.variantsMaxCompletionTokens || source.maxCompletionTokens, pickExtra("storyCandidateRevision")),
+    fullStory: stageSetting(provider, pickModel("fullStory", source.storyModel || source.model), source.storyMaxCompletionTokens || source.maxCompletionTokens, pickExtra("fullStory")),
+    animationPlan: stageSetting(provider, pickModel("animationPlan", source.animationModel || source.storyModel || source.model), source.animationMaxCompletionTokens || source.maxCompletionTokens, pickExtra("animationPlan")),
+    shotVideoPrompt: stageSetting(provider, pickModel("shotVideoPrompt", source.animationModel || source.storyModel || source.model), source.animationMaxCompletionTokens || source.maxCompletionTokens, pickExtra("shotVideoPrompt")),
+    characterReference: stageSetting(provider, pickModel("characterReference", source.characterReferenceModel || source.videoModel || source.model), source.characterReferenceMaxCompletionTokens || source.maxCompletionTokens, pickExtra("characterReference")),
     // 剧情体检沿用剧情阶段的 provider。它是纯文本阶段（不在 requiresMediaModel 里），
     // 用户随时可以按阶段 override 换成别家。
     //
@@ -2720,36 +2848,42 @@ function stageDefaultsFor(provider, config) {
     // **不动 requestTimeoutMs**：实测单次 70–139 秒，全局 900000 有足够余量。
     storyQualityReview: stageSetting(
       provider,
-      source.storyModel || source.model,
-      Math.max(Number(source.storyMaxCompletionTokens || source.maxCompletionTokens) || 0, 32768)
+      pickModel("storyQualityReview", source.storyModel || source.model),
+      Math.max(Number(source.storyMaxCompletionTokens || source.maxCompletionTokens) || 0, 32768),
+      pickExtra("storyQualityReview")
     ),
     // 按问题修改沿用剧情 provider，token 上限与体检同规格：输出本身不长（实测单次 20–70 秒），
     // 但思考段可能很长，截断会让整份修改作废。
     storyQualityRepair: stageSetting(
       provider,
-      source.storyModel || source.model,
-      Math.max(Number(source.storyMaxCompletionTokens || source.maxCompletionTokens) || 0, 32768)
+      pickModel("storyQualityRepair", source.storyModel || source.model),
+      Math.max(Number(source.storyMaxCompletionTokens || source.maxCompletionTokens) || 0, 32768),
+      pickExtra("storyQualityRepair")
     ),
     // 一句话修改（2026-10-11）：沿用默认文本模型，不改思考设置。输出只有几处替换，
     // 但开思考的模型推理段可能很长，与按问题修改同规格把上限抬到 ≥32768，截断会让整份修改稿作废。
     oneSentenceEdit: stageSetting(
       provider,
-      source.model,
-      Math.max(Number(source.maxCompletionTokens) || 0, 32768)
+      pickModel("oneSentenceEdit", source.model),
+      Math.max(Number(source.maxCompletionTokens) || 0, 32768),
+      pickExtra("oneSentenceEdit")
     ),
     // 导演助手（2026-10-09）：沿用默认文本模型。输出只有一个动作编号加一两句话，
     // 调用时一律关闭思考（src/thinking-override.js），8192 足够。
     directorAgent: stageSetting(provider, source.model, 8192),
     // 参考片仿写（2026-10-24）：这里只为了让每家各算一份上限（Claude 128000、MiMo 131072）；
-    // 供应商、型号与 effort 在 buildStageDefaults 里固定成 Claude Opus 5.5 xhigh，不跟随默认供应商。
-    referenceRewrite: stageSetting(provider, source.model, source.maxCompletionTokens)
+    // 非 Gemini 默认路由下固定成 Claude Opus 5.5 xhigh；DEFAULT_LLM_PROVIDER=Gemini 时按规划用 Gemini 4 Argon High。
+    referenceRewrite: stageSetting(provider, pickModel("referenceRewrite", source.model), source.maxCompletionTokens, pickExtra("referenceRewrite"))
   };
 }
 
-// 参考片仿写的默认设置不跟随 DEFAULT_LLM_PROVIDER（10-23 对照实验只有 Claude Opus 5.5 xhigh 复现了效果）。
-// Claude 没配置时页面显示这一步不可用、调用前 InputError，不自动换 MiMo；用户可在模型设置里显式改成 MiMo。
-function withReferenceRewriteDefault(defaults) {
+// 参考片仿写的默认设置：非 Gemini 默认路由下固定为 Claude Opus 5.5 xhigh；
+// 当 DEFAULT_LLM_PROVIDER=Gemini 且 Gemini 已配置时，使用 Gemini 4 Argon High（用户确认）。
+function withReferenceRewriteDefault(defaults, defaultProvider = "", config = {}) {
   const current = defaults[REFERENCE_REWRITE_STAGE] || {};
+  if (defaultProvider === "Gemini" && config.gemini?.enabled) {
+    return defaults;
+  }
   const capByProvider = current.maxCompletionTokensByProvider || {};
   return {
     ...defaults,
@@ -2763,11 +2897,35 @@ function withReferenceRewriteDefault(defaults) {
   };
 }
 
+// 导演助手要求强制关闭思考，Gemini 4 暂不支持；当默认供应商为 Gemini 时回落到已配置的可关闭思考供应商。
+function withDirectorAgentDefault(defaults, defaultProvider = "", config = {}) {
+  if (defaultProvider !== "Gemini") return defaults;
+  const fallbackProvider = config.mimo?.enabled
+    ? "MiMo"
+    : config.qwen?.enabled
+      ? "Qwen"
+      : config.deepseek?.enabled
+        ? "DeepSeek"
+        : "MiMo";
+  const fallbackModel = config[fallbackProvider.toLowerCase()]?.model || "";
+  const current = defaults.directorAgent || {};
+  const capByProvider = current.maxCompletionTokensByProvider || {};
+  return {
+    ...defaults,
+    directorAgent: {
+      ...current,
+      provider: fallbackProvider,
+      model: fallbackModel,
+      maxCompletionTokens: capByProvider[fallbackProvider] ?? current.maxCompletionTokens
+    }
+  };
+}
+
 function buildModelStages(stageDefaults, config) {
   const shotVideo = shotVideoDefaultSetting();
   return {
     ...stageDefaults,
-    imageGeneration: stageSetting("Jimeng", config.jimeng.model, null),
+    imageGeneration: stageSetting(defaultImageProvider, defaultImageModel, null),
     shotVideo: stageSetting(shotVideo.provider, shotVideo.model, null)
   };
 }
@@ -2840,15 +2998,17 @@ function shotVideoRequestSetting(body = {}) {
 
 // requestTimeoutMs 恒为 null：原来只有已删除的静态帧编译器、分镜终审与定向修订三个阶段单独放宽过它。
 // 字段保留，workflow 读 override.requestTimeoutMs 的通路不变。
-function stageSetting(provider, model, maxCompletionTokens) {
+function stageSetting(provider, model, maxCompletionTokens, extra = {}) {
   const tokenNumber = maxCompletionTokens === null || maxCompletionTokens === undefined || maxCompletionTokens === ""
     ? null
     : Number(maxCompletionTokens);
+  const thinkingLevel = String(extra?.thinkingLevel || "").trim().toLowerCase();
   return {
     provider,
     model,
     maxCompletionTokens: Number.isFinite(tokenNumber) ? Math.round(tokenNumber) : null,
-    requestTimeoutMs: null
+    requestTimeoutMs: null,
+    ...(thinkingLevel ? { thinkingLevel } : {})
   };
 }
 
@@ -2888,16 +3048,67 @@ async function healthByProvider(clients, config, localAccountAccess = false) {
       videoCatalog.MetaAI.reason = error.message;
     }
   }
+  if (videoCatalog.GeminiOmni.configured) {
+    const geminiOmniRuntime = shotVideoRuntimeConfig("GeminiOmni");
+    try {
+      const probeUrl = `${new URL(geminiOmniRuntime.endpoint).origin}/v1beta/models/${encodeURIComponent(geminiOmniRuntime.model)}`;
+      const probeResponse = await fetch(probeUrl, {
+        headers: { "x-goog-api-key": geminiOmniRuntime.apiKey },
+        signal: AbortSignal.timeout(5000),
+        redirect: "error"
+      });
+      await probeResponse.arrayBuffer().catch(() => {});
+      Object.assign(videoCatalog.GeminiOmni, {
+        reachable: probeResponse.ok,
+        modelAvailable: probeResponse.ok,
+        status: probeResponse.status
+      });
+    } catch {
+      Object.assign(videoCatalog.GeminiOmni, {
+        reachable: false,
+        modelAvailable: false,
+        status: 0
+      });
+    }
+  }
+  if (videoCatalog.Veo.configured) {
+    try {
+      await resolveVertexAccessToken(shotVideoRuntimeConfig("Veo"));
+      Object.assign(videoCatalog.Veo, { reachable: true, status: 200 });
+    } catch (error) {
+      const statusMatch = /^HTTP\s+(\d{3})\b/u.exec(String(error?.message || ""));
+      Object.assign(videoCatalog.Veo, {
+        reachable: false,
+        status: Number(error?.httpStatus) || (statusMatch ? Number(statusMatch[1]) : 0),
+        reason: error?.message || "Vertex AI 凭据校验失败"
+      });
+    }
+  }
+  const [jimengHealth, geminiImageHealth] = await Promise.all([
+    jimengClient ? jimengClient.checkHealth(config.jimeng.model) : { reachable: false, modelAvailable: false, status: 0, modelIds: [] },
+    geminiImageClient ? geminiImageClient.checkHealth(config.geminiImage.model) : { reachable: false, modelAvailable: false, status: 0, modelIds: [] }
+  ]);
   return {
     ...Object.fromEntries(entries),
     Jimeng: {
+      configured: config.jimeng.enabled,
       roleImageSize: config.jimeng.size,
       maxImages: config.jimeng.maxImages,
-      configured: config.jimeng.enabled,
       defaultModel: config.jimeng.model,
-      reachable: false,
-      modelAvailable: config.jimeng.enabled,
-      status: 0
+      reachable: Boolean(jimengHealth.reachable),
+      modelAvailable: Boolean(jimengHealth.modelAvailable),
+      status: Number(jimengHealth.status) || 0,
+      modelIds: Array.isArray(jimengHealth.modelIds) ? jimengHealth.modelIds : []
+    },
+    GeminiImage: {
+      configured: config.geminiImage.enabled,
+      imageSize: config.geminiImage.imageSize,
+      maxImages: config.geminiImage.maxImages,
+      defaultModel: config.geminiImage.model,
+      reachable: Boolean(geminiImageHealth.reachable),
+      modelAvailable: Boolean(geminiImageHealth.modelAvailable),
+      status: Number(geminiImageHealth.status) || 0,
+      modelIds: Array.isArray(geminiImageHealth.modelIds) ? geminiImageHealth.modelIds : []
     },
     ...videoCatalog
   };
@@ -3271,6 +3482,7 @@ async function shotVideoHistory(body = {}) {
         provider: video.provider || entry.content.result?.provider || "",
         model: video.model || entry.content.result?.model || "",
         resolution: typeof video.resolution === "string" ? video.resolution : "",
+        ...(video.aspectRatio ? {aspectRatio:video.aspectRatio} : {}),
         measuredWidth: Number(video.measuredWidth) || 0,
         measuredHeight: Number(video.measuredHeight) || 0,
         measuredDurationSeconds: Number(video.measuredDurationSeconds) || 0,
@@ -4414,6 +4626,7 @@ function streamErrorStatus(error = {}, stage = "") {
   if (
     error instanceof InputError
     || error instanceof JimengImageConfigError
+    || error instanceof GeminiImageConfigError
     || error instanceof ShotVideoConfigError
   ) return 400;
   if (error.name === "AbortError" || error.name === "TimeoutError") return 504;

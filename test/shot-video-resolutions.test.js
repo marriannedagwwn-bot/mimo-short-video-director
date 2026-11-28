@@ -7,8 +7,10 @@ import {
   shotVideoResolutionOptions
 } from "../public/shot-video-resolutions.js";
 import {
+  GEMINI_OMNI_VIDEO_MODELS,
   MINIMAX_VIDEO_MODELS,
   SEEDANCE_VIDEO_MODELS,
+  VEO_VIDEO_MODELS,
   resolveShotVideoRequestResolution,
   shotVideoConfiguredResolution,
   shotVideoProviderCatalog,
@@ -23,11 +25,17 @@ test("每个已登记的视频模型都有确定的清单；代码默认值在�
     "doubao-seedance-2-0-260128": ["480p", "720p", "1080p"],
     "doubao-seedance-2-0-fast-260128": ["480p", "720p"],
     "doubao-seedance-2-0-mini-260615": ["480p", "720p"],
-    "MiniMax-H3": ["768P", "2K"]
+    "MiniMax-H3": ["768P", "2K"],
+    "gemini-omni-1.2-flash": ["360p", "720p", "1080p"],
+    "veo-3.1-generate-001": ["720p", "1080p"],
+    "veo-3.1-fast-generate-001": ["720p", "1080p"],
+    "veo-3.1-lite-generate-001": ["720p", "1080p"]
   };
   const registered = [
     ...SEEDANCE_VIDEO_MODELS.map((model) => ["Seedance", model]),
-    ...MINIMAX_VIDEO_MODELS.map((model) => ["MiniMax", model])
+    ...MINIMAX_VIDEO_MODELS.map((model) => ["MiniMax", model]),
+    ...GEMINI_OMNI_VIDEO_MODELS.map((model) => ["GeminiOmni", model]),
+    ...VEO_VIDEO_MODELS.map((model) => ["Veo", model])
   ];
   assert.deepEqual(registered.map(([, model]) => model).sort(), Object.keys(expected).sort(), "新登记的模型要在这里写清楚分辨率清单");
   for (const [provider, model] of registered) {
@@ -77,7 +85,7 @@ test("没选分辨率时的默认值与来源：环境变量、代码默认、�
   assert.equal(shotVideoRuntimeConfig("Seedance", {}).resolution, "720p");
   assert.equal(shotVideoRuntimeConfig("MiniMax", {}).resolution, "2K");
   // 已删除的供应商没有运行配置：明确报错，不回落成任何一家的默认值。
-  assert.throws(() => shotVideoRuntimeConfig("Kling", {}, "kling-v3"), /不支持镜头视频供应商「Kling」：只支持 Seedance、MiniMax、LocalH3（本地 H3）、Meta AI 或 LibTV/u);
+  assert.throws(() => shotVideoRuntimeConfig("Kling", {}, "kling-v3"), /不支持镜头视频供应商「Kling」：只支持 Seedance、MiniMax、LocalH3（本地 H3）、Meta AI、Gemini Omni、Veo 或 LibTV/u);
 });
 
 test("/api/health 用的供应商目录给出每个模型的默认分辨率", () => {
@@ -85,7 +93,9 @@ test("/api/health 用的供应商目录给出每个模型的默认分辨率", ()
   assert.deepEqual(catalog.Seedance.resolutionDefaults["doubao-seedance-2-0-260128"], { value: "1080p", source: "env", error: "" });
   assert.match(catalog.Seedance.resolutionDefaults["doubao-seedance-2-0-fast-260128"].error, /不适用于/u);
   assert.deepEqual(catalog.MiniMax.resolutionDefaults["MiniMax-H3"], { value: "768P", source: "env", error: "" });
-  assert.deepEqual(Object.keys(catalog), ["Seedance", "MiniMax", "LocalH3", "MetaAI", "LibTV"], "目录里是 Seedance、MiniMax 与本地 H3");
+  assert.deepEqual(catalog.GeminiOmni.resolutionDefaults["gemini-omni-1.2-flash"], { value: "720p", source: "code_default", error: "" });
+  assert.deepEqual(catalog.Veo.resolutionDefaults["veo-3.1-generate-001"], { value: "720p", source: "code_default", error: "" });
+  assert.deepEqual(Object.keys(catalog), ["Seedance", "MiniMax", "LocalH3", "MetaAI", "GeminiOmni", "Veo", "LibTV"], "目录里是 Seedance、MiniMax、本地 H3、MetaAI、GeminiOmni、Veo 与 LibTV");
 });
 
 test("校验一次请求：合法就用；不在清单、模型没有这个参数、默认值配错，各自报错（400）", () => {

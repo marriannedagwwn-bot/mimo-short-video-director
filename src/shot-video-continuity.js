@@ -12,6 +12,9 @@ import {
   SHOT_VIDEO_CONTINUITY_PREVIOUS_SHOT_FRAMES
 } from "../public/shot-video-continuity.js";
 import { lineageRef, ProductionStateError } from "./production-lineage.js";
+import { isGoogleVideoPromptTarget, isMiniMaxH3PromptTarget } from "./storyboard-prompts.js";
+
+export const DIALOGUE_DRIVE_AUDIO_SOURCE = "dialogue_drive_audio";
 import { characterReferenceBoundaryMismatch, InputError } from "./validation.js";
 import {
   characterReferenceAudioClips,
@@ -42,7 +45,8 @@ export function resolveAuthoritativeShotVideoInput({
   currentShotId,
   promptOverride,
   requestedSchemaVersion,
-  selectedVariantId
+  selectedVariantId,
+  requirePromptOverride = true
 } = {}) {
   const plan = planEntry?.content;
   // 2026-10-11 起只支持 4.0 自主分镜：旧 2.0/3.0 Plan 不再当成镜头来源读取。
@@ -82,13 +86,15 @@ export function resolveAuthoritativeShotVideoInput({
   }
   const override = String(promptOverride || "").trim();
   // 4.0 分镜本身没有 videoPrompt：每镜的视频提示词由单镜写稿单独生成并确认，随请求作为 promptOverride 带来。
-  if (!override) throw new ProductionStateError("请先生成并确认此镜头的视频提示词", { code: "SHOT_VIDEO_PROMPT_REQUIRED" });
+  if (requirePromptOverride && !override) {
+    throw new ProductionStateError("请先生成并确认此镜头的视频提示词", { code: "SHOT_VIDEO_PROMPT_REQUIRED" });
+  }
   const shot = structuredClone(storyboardShotForVideo(matches[0]));
-  shot.videoPrompt = override;
+  if (override) shot.videoPrompt = override;
   return {
     shot,
-    // 上面已要求必须带 promptOverride，所以来源恒为 runtime_override（回执字段取值不变）。
-    promptSource: "runtime_override",
+    // 上面在 requirePromptOverride=true 时已要求必须带 promptOverride，所以视频生成来源恒为 runtime_override（回执字段取值不变）。
+    promptSource: override ? "runtime_override" : "plan_shot_only",
     promptSchemaVersion: authoritativeSchemaVersion,
     characterReferences: structuredClone(plan?.characterReferencePrompts || []),
     planVariantId
@@ -152,6 +158,21 @@ export function resolveAuthoritativeShotVideoReferenceAssets(referenceAssets, pl
       );
     }
     const dataUrl = String(asset?.dataUrl || "").trim();
+    if (source === DIALOGUE_DRIVE_AUDIO_SOURCE) {
+      const declaredType = String(asset?.mediaType || "audio").trim().toLowerCase();
+      if (declaredType !== "audio" || !/^data:audio\//iu.test(dataUrl)) {
+        throw new ProductionStateError(
+          `referenceAssets[${index}] 声明为对白驱动音频（dialogue_drive_audio），但缺少有效的 audio data URL。`,
+          { code: "SHOT_VIDEO_DIALOGUE_DRIVE_AUDIO_INVALID", httpStatus: 400 }
+        );
+      }
+      return {
+        ...structuredClone(asset),
+        mediaType: "audio",
+        name: "本镜对白驱动音频",
+        source: DIALOGUE_DRIVE_AUDIO_SOURCE
+      };
+    }
     if (source === "character_audio_reference") {
       const matches = signedCharacterAudio.filter((reference) => reference.dataUrl === dataUrl);
       if (matches.length !== 1) {
@@ -425,8 +446,14 @@ function manifestGroupKey(artifact = {}) {
   ].join(" ");
 }
 
-function manifestClause(artifact, label, { hasCharacterReference = false, hasLocationReference = false, endLabel = "" } = {}) {
+function manifestClause(artifact, label, {
+  hasCharacterReference = false,
+  hasLocationReference = false,
+  endLabel = "",
+  googleOrdered = false
+} = {}) {
   const source = String(artifact.source || "");
+  const gap = googleOrdered ? "" : " ";
   if ([PREVIOUS_SHOT_FRAME_SOURCE, SHOT_VIDEO_CONTINUITY_PREVIOUS_SHOT_FRAMES].includes(source)) {
     const shotId = manifestSafeTerm(artifact.sourceShotId, 16) || "上一镜";
     // 五张帧里只有最后一张是「上一镜结束时的状态」，另外四张是过程。抽帧按
@@ -455,17 +482,25 @@ function manifestClause(artifact, label, { hasCharacterReference = false, hasLoc
     const sceneRule = hasLocationReference
       ? "这批帧只用于承接道具状态与光线，地点的样子以场景参考图为准"
       : "这批帧只用于承接场景、道具与光线";
-    return `${label} 是上一镜 ${shotId} 从头到尾的均匀抽帧，${continuationRule}；${sceneRule}${appearanceRule}，不要复制它的构图与动作`;
+    return `${label}${gap}是上一镜 ${shotId} 从头到尾的均匀抽帧，${continuationRule}；${sceneRule}${appearanceRule}，不要复制它的构图与动作`;
   }
   // 场景参考图（2026-10-25）管的是地点固定的样子与位置；镜头角度归本镜描述，图里的人不进本镜
   // （图常常是从别的镜头截的，里面有人）。道具会随剧情变（布盖上了、伞拿走了），所以只说固定的房屋、门、墙和树。
   if (source === "location_reference") {
     const name = manifestSafeTerm(artifact.sourceLocationName, 40);
     const subject = name ? `「${name}」` : "本镜地点";
+    if (googleOrdered) {
+      return `${label}是${subject}的环境参考图：只采用其中的固定房屋、门、墙、围栏、树木与光线氛围；镜头角度和景别按本镜描述，不要照抄它的构图和道路透视方向，也不要保留图里原本出现的人物、无关空车或临时摆件`;
+    }
     return `${label} 是${subject}的场景参考图：这个地点固定的房屋、门、墙和树的样子与位置以它为准；镜头角度和景别按本镜的描述，不要照抄它的构图；图里如果有人物，不要带进本镜`;
   }
   if (source === "character_reference") {
     const name = manifestSafeTerm(artifact.sourceCharacterName, 40);
+    if (googleOrdered) {
+      return name
+        ? `${label}是「${name}」的角色参考图，是该角色长相与服装的唯一依据（只采用角色外观与服装，不要保留三视图或白底排版）`
+        : `${label}是角色参考图，是该角色长相与服装的唯一依据（只采用角色外观与服装，不要保留三视图或白底排版）`;
+    }
     return name
       ? `${label} 是「${name}」的角色参考图，是该角色长相与服装的唯一依据`
       : `${label} 是角色参考图，是角色长相与服装的唯一依据`;
@@ -481,14 +516,64 @@ function manifestClause(artifact, label, { hasCharacterReference = false, hasLoc
   // 在该角色不发声的时间里重复。这是 Prompt 约束，**没有确定性校验兜底**——判断成片里
   // 有没有把样音当环境声播放需要听觉判断。真正的兜底是上游那道说话人闸门：
   // 该角色不是本镜明确说话人时，这段音频根本不会被发送。
+  if (source === DIALOGUE_DRIVE_AUDIO_SOURCE) {
+    return `${label}${gap}是本镜的原始对白驱动音频，所有角色的台词发声、语气节奏与口型表演必须严格以它为准直接执行，不要额外再合成冲突的对白人声`;
+  }
   if (source === "character_audio_reference") {
     const name = manifestSafeTerm(artifact.sourceCharacterName, 40);
     const subject = name ? `「${name}」` : "该角色";
-    return `${label} 是${subject}的声音样本，${subject}在本镜确实会发声；只用它决定${subject}发声时的音色，不要把它当作背景音或环境声播放，也不要在${subject}不发声的时间里重复它`;
+    return `${label}${gap}是${subject}的声音样本，${subject}在本镜确实会发声；只用它决定${subject}发声时的音色，不要把它当作背景音或环境声播放，也不要在${subject}不发声的时间里重复它`;
   }
   // 原来还有「本镜已选的首帧 / 尾帧画面」两种来源，已随首尾帧出图删除；
   // 其余来源（含已删除的那两种）一律按用户上传素材描述，不写入任何文件名。
-  return `${label} 是用户上传的参考素材`;
+  return `${label}${gap}是用户上传的参考素材`;
+}
+
+function googleOrderedReferenceLabel(mediaType, first, last) {
+  if (mediaType === "image") {
+    return first === last ? `第${first}张图` : `第${first}-${last}张图`;
+  }
+  const word = REFERENCE_MEDIA_WORDS[mediaType];
+  return first === last ? `${word}${first}` : `${word}${first}-${last}`;
+}
+
+function h3ReferenceTag(mediaType, first, last) {
+  const tagWord = mediaType === "video" ? "Video" : mediaType === "audio" ? "Audio" : "Picture";
+  return first === last ? `<${tagWord} ${first}>` : `<${tagWord} ${first}-${last}>`;
+}
+
+function h3ManifestClause(artifact, label, {
+  hasCharacterReference = false,
+  hasLocationReference = false,
+  endLabel = ""
+} = {}) {
+  const source = String(artifact.source || "");
+  if ([PREVIOUS_SHOT_FRAME_SOURCE, SHOT_VIDEO_CONTINUITY_PREVIOUS_SHOT_FRAMES].includes(source)) {
+    const shotId = manifestSafeTerm(artifact.sourceShotId, 16) || "previous shot";
+    const continuation = endLabel
+      ? `evenly sampled frames from previous shot ${shotId} (${endLabel} is the final frame anchor to continue position and state)`
+      : `the final frame anchor from previous shot ${shotId} to continue position and state`;
+    const sceneScope = hasLocationReference ? "lighting and prop continuity" : "scene, prop, and lighting continuity";
+    const appearanceScope = hasCharacterReference ? "; character appearance follows the character reference rather than sampled frames" : "";
+    return `${label} provides ${continuation} for ${sceneScope}${appearanceScope}, without copying its framing`;
+  }
+  if (source === "location_reference") {
+    const name = manifestSafeTerm(artifact.sourceLocationName, 40);
+    return `${label} is the environment reference for ${name || "the scene"} (fixed architecture, doors, walls, trees, and lighting mood only; use this shot's camera angle and exclude stray figures)`;
+  }
+  if (source === "character_reference") {
+    const name = manifestSafeTerm(artifact.sourceCharacterName, 40);
+    return `${label} is the character reference for ${name || "the character"} (sole authority for identity and costume)`;
+  }
+  if (source === DIALOGUE_DRIVE_AUDIO_SOURCE) {
+    return `${label} is the primary original dialogue audio track to copy verbatim (fully_copy)`;
+  }
+  if (source === "character_audio_reference") {
+    const name = manifestSafeTerm(artifact.sourceCharacterName, 40);
+    return `${label} is a voice-timbre reference for ${name || "the speaker"} (reference only during speaking moments; do not loop as ambient sound)`;
+  }
+  const kindWord = String(artifact.mediaType || "asset");
+  return `${label} is a user-supplied reference ${kindWord}`;
 }
 
 /**
@@ -496,8 +581,10 @@ function manifestClause(artifact, label, { hasCharacterReference = false, hasLoc
  * Input is the already-assembled, already-validated artifact list; ordering and
  * numbering come from that array so the text always matches what the provider receives.
  */
-export function buildReferenceManifestText(inputArtifacts = []) {
+export function buildReferenceManifestText(inputArtifacts = [], options = {}) {
   const artifacts = Array.isArray(inputArtifacts) ? inputArtifacts : [];
+  const googleOrdered = isGoogleVideoPromptTarget({ provider: options?.provider });
+  const h3Target = isMiniMaxH3PromptTarget({ provider: options?.provider });
   const perTypeCount = { image: 0, video: 0, audio: 0 };
   const numbered = [];
   for (const artifact of artifacts) {
@@ -518,14 +605,37 @@ export function buildReferenceManifestText(inputArtifacts = []) {
   );
 
   const clauses = [];
+  const h3DriveAudioTags = [];
   let run = null;
   const flush = () => {
     if (!run) return;
-    const word = REFERENCE_MEDIA_WORDS[run.mediaType];
-    const label = run.first === run.last ? `${word}${run.first}` : `${word}${run.first}-${run.last}`;
-    // 抽帧成组时点名末帧的编号；单张时它自己就是末帧，由 manifestClause 处理。
-    const endLabel = run.first === run.last ? "" : `${word}${run.last}`;
-    clauses.push(manifestClause(run.artifact, label, { hasCharacterReference, hasLocationReference, endLabel }));
+    if (h3Target) {
+      const label = h3ReferenceTag(run.mediaType, run.first, run.last);
+      const endLabel = run.first === run.last ? "" : h3ReferenceTag(run.mediaType, run.last, run.last);
+      if (run.mediaType === "audio" && String(run.artifact?.source || "") === DIALOGUE_DRIVE_AUDIO_SOURCE) {
+        h3DriveAudioTags.push(label);
+      }
+      clauses.push(h3ManifestClause(run.artifact, label, {
+        hasCharacterReference,
+        hasLocationReference,
+        endLabel
+      }));
+    } else {
+      const word = REFERENCE_MEDIA_WORDS[run.mediaType];
+      const label = googleOrdered
+        ? googleOrderedReferenceLabel(run.mediaType, run.first, run.last)
+        : (run.first === run.last ? `${word}${run.first}` : `${word}${run.first}-${run.last}`);
+      // 抽帧成组时点名末帧的编号；单张时它自己就是末帧，由 manifestClause 处理。
+      const endLabel = run.first === run.last
+        ? ""
+        : (googleOrdered ? googleOrderedReferenceLabel(run.mediaType, run.last, run.last) : `${word}${run.last}`);
+      clauses.push(manifestClause(run.artifact, label, {
+        hasCharacterReference,
+        hasLocationReference,
+        endLabel,
+        googleOrdered
+      }));
+    }
     run = null;
   };
   for (const entry of numbered) {
@@ -538,5 +648,12 @@ export function buildReferenceManifestText(inputArtifacts = []) {
     run = { key, mediaType: entry.mediaType, artifact: entry.artifact, first: entry.index, last: entry.index };
   }
   flush();
-  return `本次提供的参考素材：${clauses.join("；")}。`;
+  if (h3Target) {
+    const drivePrefix = h3DriveAudioTags.length
+      ? `[audio reuse + reference generation] Use ${h3DriveAudioTags.join(", ")} directly (fully_copy) as the primary original dialogue audio track; drive all character lip-sync, vocal delivery, facial performance, actions, and shot pacing strictly from ${h3DriveAudioTags.join(", ")} without generating conflicting synthetic speech.\n`
+      : "";
+    return `${drivePrefix}Reference alignment: ${clauses.join("; ")}.`;
+  }
+  const prefix = googleOrdered ? "本次提供的参考素材按顺序对应如下：" : "本次提供的参考素材：";
+  return `${prefix}${clauses.join("；")}。`;
 }

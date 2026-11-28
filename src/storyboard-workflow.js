@@ -5,7 +5,7 @@ import { currentDurableTaskContext, durableTaskHeartbeat } from "./durable-task-
 import { fullStoryCharacterFacts } from "./full-story-contract.js";
 import { storyCharacterNames, fullStoryCharacterRegistryInput, mergeFullStoryCharacterRegistry, mockFullStoryCharacterRegistry } from "./full-story-character-registry.js";
 import { fullStoryCharacterRegistryPrompt } from "./full-story-character-registry-prompt.js";
-import { STORYBOARD_LOCKED_DIALOGUE_KEPT_CONTENT, storyboardPrompt, storyboardPromptWithLockedDialogue, storyboardRetryPrompt, storyboardReviewRetryPrompt, storyboardSystem, shotPrompt, shotPromptRetryPrompt } from "./storyboard-prompts.js";
+import { STORYBOARD_LOCKED_DIALOGUE_KEPT_CONTENT, isMiniMaxH3PromptTarget, storyboardPrompt, storyboardPromptWithLockedDialogue, storyboardRetryPrompt, storyboardReviewRetryPrompt, storyboardSystem, shotPrompt, shotPromptRetryPrompt } from "./storyboard-prompts.js";
 import { STORY_MODE_FULL_TEXT } from "../public/story-entry.js";
 import { ModelPipelineError } from "./model-errors.js";
 import { storyboardReviewPrompt, validateStoryboardReview } from "./storyboard-review.js";
@@ -101,6 +101,7 @@ async function call(workflow, settings, stage, prompt, validate, { systemPrompt 
     return await workflow.modelCallCoordinator.runJson({
       client: settings.client, provider: settings.provider, stage,
       request: { prompt, systemPrompt, model: settings.model, maxCompletionTokens: settings.maxCompletionTokens, requestTimeoutMs: settings.requestTimeoutMs,
+        ...(settings.thinkingLevel ? { thinkingLevel: settings.thinkingLevel } : {}),
         ...(responseSchema ? { responseSchema } : {}), ...(claudeResponseSchema ? { claudeResponseSchema } : {}) },
       maxProviderCalls: STORYBOARD_PROVIDER_CALL_BUDGET,
       attemptObserver: async (attempt) => {
@@ -308,6 +309,28 @@ function unboundReferenceTokens(videoPrompt, requiredFragments) {
   return [...new Set(scanned.match(SHOT_PROMPT_REFERENCE_TOKEN) || [])];
 }
 
+function formatH3Timecode(seconds = 0) {
+  const safe = Math.max(0, Number(seconds) || 0);
+  const mins = String(Math.floor(safe / 60)).padStart(2, "0");
+  const secs = (safe % 60).toFixed(3).padStart(6, "0");
+  return `${mins}:${secs}`;
+}
+
+function miniMaxH3DialogueTagged(videoPrompt, lineText) {
+  const matches = [...String(videoPrompt || "").matchAll(/<d>([\s\S]*?)<\/d>/gu)];
+  return matches.some((match) => match[1].includes(lineText));
+}
+
+function miniMaxH3StructureValid(videoPrompt) {
+  const text = String(videoPrompt || "");
+  const iDesc = text.search(/(?:^|\n)integrated_multimodal_description:/u);
+  const iSound = text.search(/\n\s*\n?\s*overall_soundscape:/u);
+  const iMusic = text.search(/\n\s*\n?\s*non_diegetic_music:/u);
+  if (iDesc < 0 || iSound <= iDesc || iMusic <= iSound) return false;
+  const descSlice = text.slice(iDesc, iSound);
+  return /\[Shot 1\]/u.test(descSlice);
+}
+
 /**
  * 单镜视频提示词的判据，按先后顺序列出全部问题。
  * 生成（createSingleShotPrompt，2026-10-12 起一次报出全部）与一句话修改（2026-10-11）共用这一份，
@@ -320,9 +343,24 @@ export function shotVideoPromptViolations(value, projected) {
   if (!value || Object.keys(value).join(",") !== "videoPrompt" || typeof value.videoPrompt !== "string" || !value.videoPrompt.trim()) {
     return [issue("SHOT_PROMPT_STRUCTURE_INVALID", "单镜提示词结构无效：只允许一个非空字符串键 videoPrompt")];
   }
+  const h3Target = isMiniMaxH3PromptTarget(projected?.target);
   const issues = [];
-  for (const beat of projected.shot.beats) for (const line of beat.dialogue) if (!value.videoPrompt.includes(line.text)) issues.push(issue("SHOT_PROMPT_DIALOGUE_MISSING", `单镜提示词未逐字保留对白：${line.text}`));
-  if (projected.backgroundMusicMode === "none" && !value.videoPrompt.endsWith(NO_BACKGROUND_MUSIC_SENTENCE)) issues.push(issue("SHOT_PROMPT_BACKGROUND_MUSIC_SENTENCE", `关闭背景音乐时，单镜提示词必须以这句话逐字收尾：${NO_BACKGROUND_MUSIC_SENTENCE}`));
+  const dialogueLines = [];
+  for (const beat of projected.shot.beats) {
+    for (const line of beat.dialogue) {
+      dialogueLines.push(line.text);
+      if (!value.videoPrompt.includes(line.text)) issues.push(issue("SHOT_PROMPT_DIALOGUE_MISSING", `单镜提示词未逐字保留对白：${line.text}`));
+    }
+  }
+  if (projected.backgroundMusicMode === "none") {
+    if (h3Target) {
+      if (!/(?:^|\n)non_diegetic_music:\s*N\/A\s*$/u.test(value.videoPrompt)) {
+        issues.push(issue("SHOT_PROMPT_BACKGROUND_MUSIC_SENTENCE", "MiniMax H3 关闭背景音乐时，单镜提示词末尾必须只写：non_diegetic_music: N/A"));
+      }
+    } else if (!value.videoPrompt.endsWith(NO_BACKGROUND_MUSIC_SENTENCE)) {
+      issues.push(issue("SHOT_PROMPT_BACKGROUND_MUSIC_SENTENCE", `关闭背景音乐时，单镜提示词必须以这句话逐字收尾：${NO_BACKGROUND_MUSIC_SENTENCE}`));
+    }
+  }
   // 画风只在分镜签发了它时校验：每个镜头都要逐字写出同一个画风，否则没有角色参考图约束的
   // 空镜和场景会自己挑风格，和角色对不上。
   if (projected.artStyle && !value.videoPrompt.includes(projected.artStyle)) issues.push(issue("SHOT_PROMPT_ART_STYLE_MISSING", `单镜提示词必须逐字写出分镜的画风：${projected.artStyle}`));
@@ -335,13 +373,64 @@ export function shotVideoPromptViolations(value, projected) {
   const requiredVerbatim = [...projected.shot.beats.flatMap(beat => beat.dialogue.map(line => line.text)), projected.artStyle || "", ...characterNames];
   const tokens = unboundReferenceTokens(value.videoPrompt, requiredVerbatim);
   if (tokens.length) issues.push(issue("SHOT_PROMPT_UNBOUND_REFERENCE_TOKEN", `单镜提示词不能写素材编号：${tokens.join("、")}——附哪些参考素材、编号是几由生成视频时的素材清单决定，角色只用登记名称呼`));
+  if (h3Target) {
+    if (!miniMaxH3StructureValid(value.videoPrompt)) {
+      issues.push(issue(
+        "SHOT_PROMPT_H3_STRUCTURE_MISSING",
+        "MiniMax H3 提示词必须按顺序包含三段标题 integrated_multimodal_description:（内含 [Shot 1]）、overall_soundscape:、non_diegetic_music:"
+      ));
+    }
+    for (const text of dialogueLines) {
+      if (value.videoPrompt.includes(text) && !miniMaxH3DialogueTagged(value.videoPrompt, text)) {
+        issues.push(issue(
+          "SHOT_PROMPT_H3_DIALOGUE_TAG_MISSING",
+          `MiniMax H3 提示词里的对白必须放进 <d>[Language] ...</d> 标签中：${text}`
+        ));
+      }
+    }
+  }
   return issues;
+}
+
+function demoMiniMaxH3ShotVideoPrompt(projected) {
+  const speakerIds = new Map();
+  const speakerIdFor = (name) => {
+    const key = String(name || "").trim() || "Speaker";
+    if (!speakerIds.has(key)) speakerIds.set(key, `S${speakerIds.size + 1}`);
+    return speakerIds.get(key);
+  };
+  const shotsText = projected.shot.beats.map((beat, index) => {
+    const stylePrefix = index === 0
+      ? `${projected.artStyle ? `Visual style: ${projected.artStyle}. ` : ""}Stable lighting with fixed light direction. `
+      : `At ${formatH3Timecode(beat.startSeconds)}, the camera cuts to `;
+    const shotHeader = `[Shot ${index + 1}] ${index === 0 ? stylePrefix : stylePrefix}`;
+    const castClause = beat.characters.length
+      ? `Subjects present: ${beat.characters.join(", ")}. `
+      : "Empty scene without on-screen characters. ";
+    const visualClause = `Location: ${beat.location || "scene"}. Composition: ${beat.framing || "medium shot"}, camera: ${beat.camera || "Static Shot"}. Action: ${beat.visibleAction || "holds steady"}. `;
+    const dialogueClause = (beat.dialogue || []).map((line) => {
+      const id = speakerIdFor(line.speaker);
+      const lang = /[A-Za-z]/u.test(line.text) && !/[\u4e00-\u9fff]/u.test(line.text) ? "English" : "Chinese";
+      if (line.source === "offscreen") {
+        return `${line.speaker} (${id}) says in an off-screen voiceover: <d>[${lang}] ${line.text}</d> while on-screen characters keep their lips closed. `;
+      }
+      return `${line.speaker} (${id}) speaks in a clear natural voice: <d>[${lang}] ${line.text}</d> `;
+    }).join("");
+    return `${shotHeader}${castClause}${visualClause}${dialogueClause}`.trim();
+  }).join(" ");
+  const soundSummary = projected.shot.beats.map((beat) => beat.soundDesign).filter(Boolean).join("; ");
+  const soundscape = `overall_soundscape: ${soundSummary ? `Ambient room tone and physical action sounds synced to the beats (${soundSummary}).` : "Natural indoor/outdoor room tone and light physical foley."}`;
+  const music = projected.backgroundMusicMode === "none"
+    ? "non_diegetic_music: N/A"
+    : "non_diegetic_music: Subtle acoustic underscore at a moderate tempo supporting the scene pacing.";
+  return `integrated_multimodal_description: ${shotsText}\n\n${soundscape}\n\n${music}`;
 }
 
 // 演示模式的单镜稿：沿用原来的逐 beat 一行（一句话修改的测试夹具依赖其中「固定机位」、每句台词、
 // 画风各出现一次），每个 beat 补一句「画面里：……」写出出镜角色名。测试替身会把它当模型回复送回，
 // 所以它必须天然过 shotVideoPromptViolations，生成后照样过一遍。
 function demoShotVideoPrompt(projected) {
+  if (isMiniMaxH3PromptTarget(projected?.target)) return demoMiniMaxH3ShotVideoPrompt(projected);
   return (projected.artStyle ? `画风：${projected.artStyle}。\n` : "")
     + projected.shot.beats.map(beat => `${beat.startSeconds}–${beat.endSeconds}秒：${beat.characters.length ? `画面里：${beat.characters.join("、")}。` : ""}${beat.framing} ${beat.camera} ${beat.visibleAction} ${beat.dialogue.map(line => `${line.speaker}：${line.text}`).join("；")} ${beat.soundDesign}`).join("\n")
     + (projected.backgroundMusicMode === "none" ? `\n${NO_BACKGROUND_MUSIC_SENTENCE}` : "");
@@ -350,7 +439,9 @@ function demoShotVideoPrompt(projected) {
 export async function createSingleShotPrompt(workflow, input) {
   const { plan, shotId, planDigest, target } = input;
   const projected = singleShotPromptInput(plan, shotId, target);
-  const settings = workflow.resolveStage("animationPlan", input);
+  const hasShotPromptOverride = Boolean(input?.modelOverrides?.shotVideoPrompt || input?.modelSelection?.shotVideoPrompt);
+  const useShotPromptStage = workflow.hasExplicitShotVideoPromptDefault !== false || hasShotPromptOverride;
+  const settings = workflow.resolveStage(useShotPromptStage ? "shotVideoPrompt" : "animationPlan", input);
   let result;
   if (!workflow.hasLiveClient) {
     result = { videoPrompt: demoShotVideoPrompt(projected) };
@@ -366,7 +457,18 @@ export async function createSingleShotPrompt(workflow, input) {
       return value;
     }, { retryPromptFor: shotPromptRetryPrompt });
   }
-  return { schemaVersion: SHOT_VIDEO_PROMPT_VERSION, shotId, planDigest, target: structuredClone(target), writer: { provider: settings.provider, model: settings.model }, videoPrompt: result.videoPrompt };
+  return {
+    schemaVersion: SHOT_VIDEO_PROMPT_VERSION,
+    shotId,
+    planDigest,
+    target: structuredClone(target),
+    writer: {
+      provider: settings.provider,
+      model: settings.model,
+      ...(settings.thinkingLevel ? { thinkingLevel: settings.thinkingLevel } : {})
+    },
+    videoPrompt: result.videoPrompt
+  };
 }
 
 function mockStoryboardDesign(input) {

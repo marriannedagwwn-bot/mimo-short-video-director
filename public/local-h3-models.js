@@ -17,6 +17,19 @@ export const LOCAL_H3_MODEL_PRESETS = Object.freeze({
     unet: "minimax_h3_ref2va_pruned_int8_convrot",
     lora: "minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16",
     steps: 8
+  }),
+  minimax_h3_ref2va_pruned_int8_convrot_lightx2v_v11_8step: Object.freeze({
+    label: "ComfyUI INT8 · Ref2VA Turbo v1.1 · 8 步",
+    unet: "minimax_h3_ref2va_pruned_int8_convrot",
+    lora: "minimax_h3_ref2v_turbo_8step_v1.1_768p_comfyui_bf16",
+    sampler: "euler",
+    steps: 8
+  }),
+  minimax_h3_ref2va_bf16_lightx2v_native_v11_8step: Object.freeze({
+    label: "LightX2V BF16 · Ref2VA Turbo v1.1 · 8 步",
+    backend: "lightx2v",
+    lora: "minimax_h3_ref2v_turbo_8step_v1.1_768p_bf16",
+    steps: 8
   })
 });
 

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import { loadAppUi } from "./helpers/app-ui-harness.js";
-import { CHARACTER_ART_STYLE_STORAGE_KEY } from "../public/character-art-style.js";
+import { CHARACTER_ART_STYLE_PRESETS, CHARACTER_ART_STYLE_STORAGE_KEY } from "../public/character-art-style.js";
 import { CHARACTER_EXPRESSION_RULES_STORAGE_KEY } from "../public/character-expression-rules.js";
 
 function recordingFetch() {
@@ -18,11 +18,12 @@ const currentLineage = (artifactId, extra = {}) => ({
   artifactId, status: "current", revision: `${artifactId.replace(/:/gu, "-")}-r1`, contentDigest: "e".repeat(64), dependencies: [], ...extra
 });
 
-test("角色画风：第一次没有存档时填默认画风，下拉里是四个预设；读取时压掉多余空白", async () => {
+test("角色画风：第一次没有存档时填默认画风，下拉里是全部五个预设；读取时压掉多余空白", async () => {
   const app = await loadAppUi();
   app.restoreCharacterArtStyle();
   assert.equal(app.elements.characterArtStyle.value, "二维日系动画");
-  assert.equal((app.elements.characterArtStylePresets.innerHTML.match(/<option /gu) || []).length, 4);
+  assert.equal((app.elements.characterArtStylePresets.innerHTML.match(/<option /gu) || []).length, CHARACTER_ART_STYLE_PRESETS.length);
+  assert.ok(app.elements.characterArtStylePresets.innerHTML.includes("日系治愈2D番剧动画（柔和暖棕细线、赛璐璐暖光）"));
   app.elements.characterArtStyle.value = "  水彩\n绘本 ";
   assert.equal(app.characterArtStyle(), "水彩 绘本");
 });

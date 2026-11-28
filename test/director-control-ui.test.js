@@ -136,6 +136,60 @@ test("control failure unlocks retry without falsely switching paused state", asy
   assert.match(app.elements.error.textContent, /控制连接暂时失败/);
 });
 
+test("a lost progress request ends the running presentation without changing the server snapshot", async () => {
+  const restored = task("running", { progress: { currentStage: "sourceTranscript", completedStages: 0 } });
+  const waits = [];
+  const requests = [];
+  let reconnect;
+  const app = await loadAppUi({
+    windowSetTimeout: (callback) => waits.push(callback),
+    fetch: async (url) => {
+      requests.push(url);
+      if (url === "/api/production/run/load") return response({ projectId: "project", runId: "run", latestArtifacts: {} });
+      if (url.startsWith("/api/tasks?")) return { ok: true, json: async () => ({ ok: true, tasks: [restored] }) };
+      if (url.startsWith("/api/tasks/task-directorPipeline?")) {
+        if (reconnect) return reconnect;
+        throw new TypeError("Failed to fetch");
+      }
+      throw new Error(`unexpected ${url}`);
+    }
+  });
+  app.browserWorkspace.adopt({ id: "ws-test", generation: 1 });
+  app.setSourceLoadingForTest(false);
+  await app.restoreActiveProductionRun({ projectId: "project", runId: "run" });
+  await new Promise(setImmediate);
+  assert.equal(app.elements.run.classList.contains("running"), true);
+  waits.shift()();
+  await new Promise(setImmediate);
+  app.renderCurrentMainOutputs();
+  app.validateReady();
+  assert.equal(app.elements.error.textContent, "Failed to fetch");
+  assert.equal(app.state.taskSnapshots[restored.taskId].status, "running");
+  assert.match(app.elements.run.querySelector("span").textContent, /跟踪已结束.*重新连接/);
+  assert.equal(app.elements.run.disabled, false);
+  assert.equal(app.elements.run.classList.contains("running"), false);
+  assert.equal(app.elements.directorControls.classList.contains("active"), false);
+  for (const element of [app.elements.pauseDirector, app.elements.terminateDirector, app.elements.directorControlHint]) {
+    assert.equal(element.classList.contains("hidden"), true);
+  }
+  assert.equal(app.document.querySelector('[data-stage="transcript"]').querySelector("b").textContent, "跟踪已结束");
+
+  requests.length = 0;
+  const query = Promise.withResolvers();
+  reconnect = query.promise;
+  const pending = app.runWorkflow();
+  await app.runWorkflow();
+  assert.match(app.elements.run.querySelector("span").textContent, /正在重新连接/);
+  assert.equal(app.elements.run.disabled, true);
+  assert.equal(app.elements.pauseDirector.classList.contains("hidden"), true);
+  query.resolve(response({ ...restored, status: "completed", updatedAt: "2026-09-10T03:00:00Z" }));
+  await pending;
+  assert.equal(requests.length, 1);
+  assert.match(requests[0], /^\/api\/tasks\/task-directorPipeline\?/);
+  assert.equal(app.state.taskSnapshots[restored.taskId].status, "completed");
+  assert.equal(app.elements.run.querySelector("span").textContent, "启动 AI 导演");
+});
+
 test("a late control response cannot overwrite a replacement workspace or reset its controls", async () => {
   let resolveControl;
   const app = await loadAppUi({ fetch: async () => new Promise((resolve) => { resolveControl = resolve; }) });

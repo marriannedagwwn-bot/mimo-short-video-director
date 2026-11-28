@@ -10,3 +10,16 @@ export function shotRelatedCharacterReferences(shot = {}, characterReferences = 
   const visible = new Set(storyboardShotCharacterNames(shot));
   return references.filter(reference => visible.has(reference.characterName));
 }
+
+// 本镜出镜但尚未绑定参考图的角色名（2026-11-23）：镜头视频弹窗据此给出明确提醒，
+// 避免配角未设为人物参考图时被静默跳过、导致视频模型跨镜换脸。
+export function missingShotCharacterReferenceNames(shot = {}, characterReferences = []) {
+  if (!Array.isArray(shot?.beats)) throw new TypeError("只支持 4.0 分镜的镜头（缺少 beats）。");
+  const bound = new Set(
+    (Array.isArray(characterReferences) ? characterReferences : [])
+      .filter(reference => String(reference?.referenceImageDataUrl || "").trim())
+      .map(reference => String(reference?.characterName || "").trim())
+      .filter(Boolean)
+  );
+  return storyboardShotCharacterNames(shot).filter(name => !bound.has(name));
+}

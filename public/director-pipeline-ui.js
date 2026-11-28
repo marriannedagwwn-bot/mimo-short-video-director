@@ -124,16 +124,18 @@ export function formatDirectorCompletionStatus(task = {}, usageSuffix = "") {
   return `${parts.join(" · ")}${String(usageSuffix || "")}`;
 }
 
-export function directorControlView(task, { starting = false, pendingAction = "" } = {}) {
-  const active = ["queued", "running"].includes(task?.status);
+export function directorControlView(task, { starting = false, pendingAction = "", trackingEnded = false } = {}) {
+  const active = ["queued", "running"].includes(task?.status) && !trackingEnded;
   const controlState = task?.progress?.controlState || "running";
   const paused = active && controlState === "paused";
   const settling = ["pausing", "terminating"].includes(controlState);
   const labels = { pausing: "正在暂停当前阶段…", paused: "AI 导演已暂停", terminating: "正在终止 AI 导演…" };
+  const startLabel = trackingEnded ? "跟踪已结束，重新连接" : "启动 AI 导演";
+  const pendingLabel = trackingEnded ? "正在重新连接…" : "正在启动 AI 导演…";
   return {
-    visible: active || starting,
+    visible: active || (starting && !trackingEnded),
     label: active ? labels[controlState] || (task.status === "queued" ? "AI 导演排队中…" : "AI 导演工作中…")
-      : starting ? "正在启动 AI 导演…" : "启动 AI 导演",
+      : starting ? pendingLabel : startLabel,
     pauseLabel: paused ? "继续当前阶段" : "暂停当前阶段",
     pauseAction: paused ? "resume" : "pause",
     paused,

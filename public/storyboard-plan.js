@@ -43,10 +43,13 @@ export function shotPromptTarget(setting = {}) {
   return { provider: setting.provider, model: setting.model };
 }
 
-export function storyboardPromptMatches(value, {planDigest, provider, model, textProvider, textModel} = {}) {
+export function storyboardPromptMatches(value, {planDigest, provider, model, textProvider, textModel, textThinkingLevel} = {}) {
+  const expectedThinking = String(textThinkingLevel || "").trim().toLowerCase();
+  const actualThinking = String(value?.writer?.thinkingLevel || "").trim().toLowerCase();
   return value?.schemaVersion === SHOT_VIDEO_PROMPT_VERSION && value.planDigest === planDigest
     && value.target?.provider === provider && value.target?.model === model
-    && value.writer?.provider === textProvider && value.writer?.model === textModel;
+    && value.writer?.provider === textProvider && value.writer?.model === textModel
+    && actualThinking === expectedThinking;
 }
 
 export function storyboardUsesPreviousFrames(shot) {

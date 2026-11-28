@@ -1,5 +1,7 @@
 import { isMediaOutputAspectRatio } from "../public/animation-plan-settings.js";
 import { metaVideoReferenceIssue } from "../public/meta-video.js";
+import { geminiOmniReferenceIssue } from "../public/gemini-omni-video.js";
+import { veoDurationConstraintIssue, veoReferenceIssue } from "../public/veo-video.js";
 import fs from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
 import os from "node:os";
@@ -102,6 +104,14 @@ export async function generateShotVideo(options = {}) {
   const miniMaxH3Runtime = videoProvider === "MiniMax" && videoModel === "MiniMax-H3";
   // 本地 H3 与云端 H3 是同一个模型：混合参考素材总数同样最多 12 项（Context-IR 也按这个收）。
   const localH3Runtime = videoProvider === "LocalH3";
+  const hasSkipContextIr = Object.hasOwn(options, "localH3SkipContextIr") && options.localH3SkipContextIr !== undefined;
+  if (hasSkipContextIr && typeof options.localH3SkipContextIr !== "boolean") {
+    throw new ShotVideoConfigError("localH3SkipContextIr 必须是布尔值。");
+  }
+  const localH3SkipContextIr = options.localH3SkipContextIr === true;
+  if (localH3SkipContextIr && !localH3Runtime) {
+    throw new ShotVideoConfigError("跳过 Context-IR 直出选项仅适用于本地 H3（LocalH3）。");
+  }
   // 镜头时长由 Plan 唯一决定；这里只复核当前供应商能不能原样渲染它。
   // H3 保留自己的诊断码，其余供应商走统一能力表，都不做任何钳制。
   if (miniMaxH3Runtime) {
@@ -136,17 +146,37 @@ export async function generateShotVideo(options = {}) {
     const issue = metaVideoReferenceIssue(options.referenceAssets || []);
     if (issue) throw new ShotVideoConfigError(issue);
     if (!providerRuntime.localKeyConfigured) throw new ShotVideoConfigError("请先启动 Mac 上的 Meta AI 本地视频接口。");
-  } else if (videoProvider !== "LibTV" && !providerAuthConfigured(config, providerRuntime)) {
+  } else if (videoProvider !== "LibTV" && !(localH3Runtime && localH3SkipContextIr) && !providerAuthConfigured(config, providerRuntime)) {
     throw new ShotVideoConfigError(localH3Runtime
       ? "未配置 MINIMAX_API_KEY：本地 H3 出片前要先调 MiniMax 的 Context-IR 预处理提示词。"
-      : `未配置 ${videoProvider} API Key。请设置对应 provider API Key，或在 provider config 中提供认证信息。`);
+      : videoProvider === "GeminiOmni"
+        ? "未配置 GEMINI_API_KEY：Google Gemini Omni 视频生成复用 GEMINI_API_KEY，请在 .env 中配置。"
+        : videoProvider === "Veo"
+          ? "未配置 Vertex AI OAuth 凭据：请设置 VERTEX_SERVICE_ACCOUNT_KEY_FILE（或 GOOGLE_APPLICATION_CREDENTIALS）、VERTEX_ACCESS_TOKEN，或设置 VERTEX_USE_GCLOUD_AUTH=true。"
+          : `未配置 ${videoProvider} API Key。请设置对应 provider API Key，或在 provider config 中提供认证信息。`);
   }
   if (!videoEndpointConfigured(config, providerRuntime)) {
     throw new ShotVideoConfigError(localH3Runtime
       ? "未配置本地 H3 的 ComfyUI 地址（LOCAL_H3_COMFYUI_URL，经 SSH 隧道通常是 http://127.0.0.1:8188）。"
-      : `未配置 ${videoProvider} 全能参考视频生成服务。请设置对应 provider endpoint/API Key，或设置 provider config 指向有效 JSON。`);
+      : videoProvider === "Veo"
+        ? "未配置 VERTEX_PROJECT_ID（或 VEO_VIDEO_ENDPOINT）：请设置 Google Cloud 项目 ID 后再使用 Veo 3.1。"
+        : `未配置 ${videoProvider} 全能参考视频生成服务。请设置对应 provider endpoint/API Key，或设置 provider config 指向有效 JSON。`);
   }
   assertAllReferenceRequestSize(options);
+  if (videoProvider === "GeminiOmni") {
+    const extraImageCount = continuityReferenceMode === SHOT_VIDEO_CONTINUITY_PREVIOUS_SHOT_FRAMES
+      ? PREVIOUS_SHOT_REFERENCE_FRAME_COUNT
+      : 0;
+    const issue = geminiOmniReferenceIssue(options.referenceAssets || [], { extraImageCount });
+    if (issue) throw new ShotVideoConfigError(issue);
+  }
+  if (videoProvider === "Veo") {
+    const extraImageCount = continuityReferenceMode === SHOT_VIDEO_CONTINUITY_PREVIOUS_SHOT_FRAMES
+      ? PREVIOUS_SHOT_REFERENCE_FRAME_COUNT
+      : 0;
+    const issue = veoReferenceIssue(options.referenceAssets || [], { model: videoModel, extraImageCount });
+    if (issue) throw new ShotVideoConfigError(issue);
+  }
   // 本地 H3 第一版不接参考视频（服务端建任务前已拦一次，这里是直接调用本函数时的第二道，在解码素材之前）。
   if (localH3Runtime && (Array.isArray(options.referenceAssets) ? options.referenceAssets : []).some((asset) =>
     String(asset?.mediaType || String(asset?.dataUrl || "").match(/^data:([a-z]+)\//iu)?.[1] || "").toLowerCase() === "video")) {
@@ -163,6 +193,16 @@ export async function generateShotVideo(options = {}) {
     configPath,
     createError: (message, details) => new ProductionStateError(message, details)
   });
+  if (videoProvider === "Veo") {
+    const hasInputImages = (Array.isArray(options.referenceAssets) && options.referenceAssets.length > 0)
+      || continuityReferenceMode === SHOT_VIDEO_CONTINUITY_PREVIOUS_SHOT_FRAMES;
+    const durationIssue = veoDurationConstraintIssue({
+      durationSeconds: shot.durationSeconds,
+      resolution: resolution.value,
+      hasReferenceImages: hasInputImages
+    });
+    if (durationIssue) throw new ShotVideoConfigError(durationIssue);
+  }
 
   const outputRoot = options.outputRoot || path.resolve("public/generated-videos");
   const publicBasePath = options.publicBasePath || "/generated-videos";
@@ -209,10 +249,24 @@ export async function generateShotVideo(options = {}) {
     validateAllReferenceArtifacts(inputArtifacts, {
       maxTotal: miniMaxH3Runtime || localH3Runtime ? MINIMAX_H3_MAX_TOTAL_ASSETS : Number.POSITIVE_INFINITY
     });
+    if (videoProvider === "GeminiOmni") {
+      const issue = geminiOmniReferenceIssue(inputArtifacts);
+      if (issue) throw new ShotVideoConfigError(issue);
+    }
+    if (videoProvider === "Veo") {
+      const issue = veoReferenceIssue(inputArtifacts, { model: videoModel });
+      if (issue) throw new ShotVideoConfigError(issue);
+      const durationIssue = veoDurationConstraintIssue({
+        durationSeconds: shot.durationSeconds,
+        resolution: resolution.value,
+        hasReferenceImages: inputArtifacts.some((artifact) => artifact.mediaType === "image")
+      });
+      if (durationIssue) throw new ShotVideoConfigError(durationIssue);
+    }
     // 参考素材清单前置：服务端已经知道每张素材是什么，不写进正文模型就无从分辨。
     // 放在正文之前而不是之后，是为了让 backgroundMusicMode=none 的禁配乐句仍然是
     // 整条提示词的最后一句（CLAUDE.md 2.4 的逐字收尾语义）。
-    const referenceManifest = buildReferenceManifestText(inputArtifacts);
+    const referenceManifest = buildReferenceManifestText(inputArtifacts, { provider: videoProvider });
     //
     // 清单的安全性来自构造而不是事后校验：文本只由受控来源枚举、Plan 权威的
     // sourceCharacterName 和 lineage 解析出的 sourceShotId 拼成，上传素材的原始
@@ -243,7 +297,8 @@ export async function generateShotVideo(options = {}) {
         model: videoModel,
         aspectRatio,
         prompt: effectiveVideoPrompt,
-        resolution: resolution.explicit ? resolution.value : ""
+        resolution: resolution.explicit ? resolution.value : "",
+        localH3SkipContextIr
       });
       if (videoProvider === "MetaAI") request.metaRequestId = randomUUID();
       if (localH3Runtime && localH3ContextIr) request.contextIr = localH3ContextIr;
@@ -417,7 +472,8 @@ function buildShotVideoRequest(shot = {}, context = {}) {
       candidateCount,
       generationMode: "all_reference",
       // 只在用户这次明确选了分辨率时才有这个键（2026-10-10），没选时请求 JSON 与之前逐字相同。
-      ...(context.resolution ? { resolution: context.resolution } : {})
+      ...(context.resolution ? { resolution: context.resolution } : {}),
+      ...(context.localH3SkipContextIr ? { skipContextIr: true } : {})
     },
     acceptanceCriteria: shot.acceptanceCriteria || [],
     rawJob: shot
@@ -893,6 +949,7 @@ function providerAuthConfigured(config = {}, runtime = {}) {
   return Boolean(
     config.apiKey
     || runtime.apiKey
+    || runtime.authConfigured
     || config.headers?.Authorization
     || config.headers?.authorization
   );

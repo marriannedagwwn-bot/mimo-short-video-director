@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { loadEnv, getConfig, resolveDefaultLlmProvider } from "./config.js";
 import { MimoClient, ModelResponseError } from "./mimo-client.js";
 import { QwenClient } from "./qwen-client.js";
+import { GeminiClient } from "./gemini-client.js";
 import { WorkflowService } from "./workflow.js";
 import { PartialRepairDebugWriter } from "./partial-repair-debug.js";
 import { prepareVideoInput } from "./video-file.js";
@@ -78,10 +79,11 @@ export async function runVideoCommand(argv, { stdout = process.stdout, stderr = 
     const config = getConfig();
     const client = config.mimo.enabled ? new MimoClient(config.mimo) : null;
     const qwenClient = config.qwen.enabled ? new QwenClient(config.qwen) : null;
+    const geminiClient = config.gemini.enabled ? new GeminiClient(config.gemini) : null;
     await assertMimoState(client, config, options);
     const defaultProvider = resolveDefaultLlmProvider(config);
     const stageDefaults = buildCommandStageDefaults(config, defaultProvider);
-    const analysisMedia = defaultProvider === "Qwen" ? config.qwen : config.mimo;
+    const analysisMedia = defaultProvider === "Qwen" ? config.qwen : defaultProvider === "Gemini" ? config.gemini : config.mimo;
     const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
     const partialRepairDebugWriter = new PartialRepairDebugWriter({
       outputRoot: process.env.PARTIAL_REPAIR_DEBUG_DIR
@@ -92,12 +94,12 @@ export async function runVideoCommand(argv, { stdout = process.stdout, stderr = 
     const videoInput = await prepareVideoInput(options.videoPath, {
       frameCount: options.frameCount,
       nativeVideoMaxBytes: analysisMedia.nativeVideoMaxBytes,
-      includeNativeVideo: Boolean(qwenClient || client) && analysisMedia.mediaMode !== "frames"
+      includeNativeVideo: Boolean(qwenClient || client || geminiClient) && analysisMedia.mediaMode !== "frames"
     });
     stdout.write(`已抽取 ${videoInput.frames.length} 张关键帧；${videoInput.nativeVideo.reason}\n`);
 
     const workflow = new WorkflowService({
-      clients: { MiMo: client, Qwen: qwenClient },
+      clients: { MiMo: client, Qwen: qwenClient, Gemini: geminiClient },
       stageDefaults,
       partialRepairDebugWriter
     });
@@ -148,24 +150,29 @@ export async function runVideoCommand(argv, { stdout = process.stdout, stderr = 
 }
 
 function buildCommandStageDefaults(config, provider) {
-  const source = provider === "Qwen" ? config.qwen : config.mimo;
+  const source = config[provider.toLowerCase()];
+  const geminiStage = (stage) => (provider === "Gemini" ? source?.stages?.[stage] : null);
+  const pickModel = (stage, fallbackModel) => geminiStage(stage)?.model || fallbackModel;
+  const pickThinking = (stage) => geminiStage(stage)?.thinkingLevel || "";
   return {
-    analysis: commandStage(provider, source.analysisModel || source.videoModel || source.model, source.analysisMaxCompletionTokens || source.maxCompletionTokens),
-    reconstruction: commandStage(provider, source.reconstructionModel || source.videoModel || source.model, source.reconstructionMaxCompletionTokens || source.maxCompletionTokens),
-    brief: commandStage(provider, source.briefModel || source.model, source.briefMaxCompletionTokens || source.maxCompletionTokens),
-    visualGuardrails: commandStage(provider, source.visualModel || source.videoModel || source.model, source.visualMaxCompletionTokens || source.maxCompletionTokens),
-    variants: commandStage(provider, source.variantsModel || source.model, source.variantsMaxCompletionTokens || source.maxCompletionTokens),
-    fullStory: commandStage(provider, source.storyModel || source.model, source.storyMaxCompletionTokens || source.maxCompletionTokens),
-    animationPlan: commandStage(provider, source.animationModel || source.storyModel || source.model, source.animationMaxCompletionTokens || source.maxCompletionTokens),
-    characterReference: commandStage(provider, source.characterReferenceModel || source.videoModel || source.model, source.characterReferenceMaxCompletionTokens || source.maxCompletionTokens)
+    analysis: commandStage(provider, pickModel("analysis", source.analysisModel || source.videoModel || source.model), source.analysisMaxCompletionTokens || source.maxCompletionTokens, pickThinking("analysis")),
+    reconstruction: commandStage(provider, pickModel("reconstruction", source.reconstructionModel || source.videoModel || source.model), source.reconstructionMaxCompletionTokens || source.maxCompletionTokens, pickThinking("reconstruction")),
+    brief: commandStage(provider, pickModel("brief", source.briefModel || source.model), source.briefMaxCompletionTokens || source.maxCompletionTokens, pickThinking("brief")),
+    visualGuardrails: commandStage(provider, pickModel("visualGuardrails", source.visualModel || source.videoModel || source.model), source.visualMaxCompletionTokens || source.maxCompletionTokens, pickThinking("visualGuardrails")),
+    variants: commandStage(provider, pickModel("variants", source.variantsModel || source.model), source.variantsMaxCompletionTokens || source.maxCompletionTokens, pickThinking("variants")),
+    fullStory: commandStage(provider, pickModel("fullStory", source.storyModel || source.model), source.storyMaxCompletionTokens || source.maxCompletionTokens, pickThinking("fullStory")),
+    animationPlan: commandStage(provider, pickModel("animationPlan", source.animationModel || source.storyModel || source.model), source.animationMaxCompletionTokens || source.maxCompletionTokens, pickThinking("animationPlan")),
+    shotVideoPrompt: commandStage(provider, pickModel("shotVideoPrompt", source.animationModel || source.storyModel || source.model), source.animationMaxCompletionTokens || source.maxCompletionTokens, pickThinking("shotVideoPrompt")),
+    characterReference: commandStage(provider, pickModel("characterReference", source.characterReferenceModel || source.videoModel || source.model), source.characterReferenceMaxCompletionTokens || source.maxCompletionTokens, pickThinking("characterReference"))
   };
 }
 
-function commandStage(provider, model, maxCompletionTokens) {
+function commandStage(provider, model, maxCompletionTokens, thinkingLevel = "") {
   return {
     provider,
     model,
-    maxCompletionTokens: Number.isFinite(Number(maxCompletionTokens)) ? Math.round(Number(maxCompletionTokens)) : null
+    maxCompletionTokens: Number.isFinite(Number(maxCompletionTokens)) ? Math.round(Number(maxCompletionTokens)) : null,
+    ...(thinkingLevel ? { thinkingLevel } : {})
   };
 }
 

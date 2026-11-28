@@ -7,6 +7,7 @@
 //   - 单镜提示词：这一镜的提示词、分段与台词，以及必须逐字保留的几项。
 // 举例一律用占位写法，不给可以照抄的具体内容。
 import { NO_BACKGROUND_MUSIC_SENTENCE } from "./validation.js";
+import { isMiniMaxH3PromptTarget } from "./storyboard-prompts.js";
 import { storyboardShotCharacterNames } from "../public/storyboard-plan.js";
 import {
   ONE_SENTENCE_EDIT_MAX_PATCHES,
@@ -173,13 +174,18 @@ ${outputSection(`{"path": ["shotPlan", "3", "beats", "0", "visibleAction"], "fin
 // ---- 单镜视频提示词 ----
 
 export function oneSentenceShotPromptEditPrompt({ instruction, shotId, videoPrompt, projected, characterNames = [] }) {
+  const h3Prompt = isMiniMaxH3PromptTarget(projected?.target)
+    || /(?:^|\n)integrated_multimodal_description:/u.test(String(videoPrompt || ""));
   const dialogue = projected.shot.beats.flatMap((beat) => beat.dialogue.map((line) => line.text));
-  // 与 shotVideoPromptViolations 逐项对应：台词、出镜角色名、画风、无配乐收尾句。
+  // 与 shotVideoPromptViolations 逐项对应：台词、出镜角色名、画风、无配乐收尾句（H3 保留三段标题、<d> 与 N/A）。
   const keep = [
-    ...dialogue.map((text) => `台词原话：${text}`),
+    ...dialogue.map((text) => h3Prompt ? `台词原话（必须保留在 <d>...</d> 内）：${text}` : `台词原话：${text}`),
     ...storyboardShotCharacterNames(projected.shot).map((name) => `角色名：${name}`),
     ...(projected.artStyle ? [`画风：${projected.artStyle}`] : []),
-    ...(projected.backgroundMusicMode === "none" ? [`最后一句必须仍是：${NO_BACKGROUND_MUSIC_SENTENCE}`] : [])
+    ...(projected.backgroundMusicMode === "none"
+      ? [h3Prompt ? "末尾配乐段必须逐字保留：non_diegetic_music: N/A" : `最后一句必须仍是：${NO_BACKGROUND_MUSIC_SENTENCE}`]
+      : []),
+    ...(h3Prompt ? ["结构段标题（含 [Shot 1]）：integrated_multimodal_description: / overall_soundscape: / non_diegetic_music:"] : [])
   ];
   return `${header({ target: "shotPrompt", instruction, shotId })}
 
@@ -190,6 +196,7 @@ ${commonRules({ cannot: [
     "加一个分镜里这一镜没有的角色；",
     "让这一镜出镜的角色从提示词里消失（要删角色请改分镜）；",
     "写 @图片、参考图N 之类的素材编号（附哪些素材、编号是几由生成视频时的素材清单决定）；",
+    ...(h3Prompt ? ["写 <Subject N>、<Picture N>、<Video N>、<Audio N> 之类的未绑定编号，或破坏 MiniMax H3 的三段标题（integrated_multimodal_description / overall_soundscape / non_diegetic_music）与 <d>...</d> 对白标签（主体叙述应保持英文，改词与原段语言一致）；"] : []),
     "加一句这一镜没有的台词，或者改动、删掉下面「必须逐字保留」里的任何一项。"
   ] })}
 

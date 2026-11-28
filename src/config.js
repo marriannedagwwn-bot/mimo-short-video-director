@@ -1,11 +1,18 @@
 import {
   ANALYSIS_OUTPUT_TOKEN_DEFAULT,
   CLAUDE_OUTPUT_TOKEN_CEILING,
+  GEMINI_OUTPUT_TOKEN_CEILING,
   MIMO_OUTPUT_TOKEN_CEILING,
   QWEN_OUTPUT_TOKEN_CEILING
 } from "./output-token-ceilings.js";
 import { CLAUDE_DEFAULT_BASE_URL, CLAUDE_DEFAULT_MODEL } from "./claude-client.js";
 import { GEMINI_DEFAULT_MODEL, GEMINI_INLINE_VIDEO_BYTES } from "./gemini-client.js";
+import { GEMINI_4_STAGE_DEFAULTS, normalizeGeminiThinkingLevel } from "../public/gemini-models.js";
+import {
+  GEMINI_IMAGE_DEFAULT_MODEL,
+  normalizeGeminiImageSize,
+  normalizeImageGenerationProvider
+} from "../public/gemini-image-models.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -147,6 +154,12 @@ export function getConfig() {
   const jimengApiKey = process.env.JIMENG_API_KEY?.trim() || process.env.ARK_API_KEY?.trim() || process.env.VOLCENGINE_ARK_API_KEY?.trim() || "";
   const jimengMaxImages = Math.round(clampNumber(process.env.JIMENG_MAX_IMAGES, 6, 1, 15));
   const jimengTimeoutMs = Math.round(clampNumber(process.env.JIMENG_TIMEOUT_MS, 300000, 30000, 900000));
+  const geminiImageApiKey = process.env.GEMINI_IMAGE_API_KEY?.trim() || process.env.GEMINI_API_KEY?.trim() || "";
+  const geminiImageBaseUrl = process.env.GEMINI_IMAGE_BASE_URL?.trim() || "https://generativelanguage.googleapis.com/v1beta";
+  const geminiImageModel = process.env.GEMINI_IMAGE_MODEL?.trim() || GEMINI_IMAGE_DEFAULT_MODEL;
+  const geminiImageSize = normalizeGeminiImageSize(process.env.GEMINI_IMAGE_SIZE) || "2K";
+  const geminiImageMaxImages = Math.round(clampNumber(process.env.GEMINI_IMAGE_MAX_IMAGES, 6, 1, 6));
+  const geminiImageTimeoutMs = Math.round(clampNumber(process.env.GEMINI_IMAGE_TIMEOUT_MS, 180000, 30000, 600000));
   // 单价由用户在 .env 里按模型 ID 配置；没配的模型只报 token，不报金额。
   // 单条格式错误只跳过该条并告警，不因为一个笔误拖垮启动。
   const { prices: modelPrices, invalid: invalidModelPrices } = parseModelPrices(
@@ -161,6 +174,8 @@ export function getConfig() {
     modelPrices,
     // 默认工作流 provider，由 resolveDefaultLlmProvider() 裁决；留空保持「配了 Qwen 就用 Qwen」。
     defaultLlmProvider: process.env.DEFAULT_LLM_PROVIDER?.trim() || "",
+    // 默认图片生成 provider，由 resolveDefaultImageProvider() 裁决。
+    defaultImageProvider: process.env.DEFAULT_IMAGE_PROVIDER?.trim() || "",
     durableTasks: {
       localStallMs: Math.round(clampNumber(process.env.DURABLE_TASK_LOCAL_STALL_MS, 300_000, 25, 3_600_000)),
       providerGraceMs: Math.round(clampNumber(process.env.DURABLE_TASK_PROVIDER_GRACE_MS, 120_000, 0, 600_000)),
@@ -251,16 +266,7 @@ export function getConfig() {
       totalPixels: qwenTotalPixels,
       enabled: Boolean(qwenBaseUrl && (process.env.QWEN_API_KEY?.trim() || process.env.DASHSCOPE_API_KEY?.trim()))
     },
-    gemini: {
-      apiKey: process.env.GEMINI_API_KEY?.trim() || "",
-      enabled: Boolean(process.env.GEMINI_API_KEY?.trim()),
-      model: process.env.GEMINI_MODEL?.trim() || GEMINI_DEFAULT_MODEL,
-      maxCompletionTokens: Math.round(clampNumber(process.env.GEMINI_MAX_OUTPUT_TOKENS, 65536, 1024, 65536)),
-      streamIdleTimeoutMs: Math.round(clampNumber(process.env.GEMINI_STREAM_IDLE_TIMEOUT_MS, 120000, 10000, 900000)),
-      analysisMaxCompletionTokens: ANALYSIS_OUTPUT_TOKEN_DEFAULT,
-      mediaMode: "auto",
-      nativeVideoMaxBytes: GEMINI_INLINE_VIDEO_BYTES
-    },
+    gemini: buildGeminiConfig(),
     deepseek: {
       baseUrl: deepseekBaseUrl,
       apiKey: deepseekApiKey,
@@ -315,28 +321,122 @@ export function getConfig() {
       maxImages: jimengMaxImages,
       timeoutMs: jimengTimeoutMs,
       enabled: Boolean(jimengBaseUrl && jimengApiKey)
+    },
+    geminiImage: {
+      baseUrl: geminiImageBaseUrl,
+      apiKey: geminiImageApiKey,
+      model: geminiImageModel,
+      imageSize: geminiImageSize,
+      maxImages: geminiImageMaxImages,
+      timeoutMs: geminiImageTimeoutMs,
+      enabled: Boolean(geminiImageBaseUrl && geminiImageApiKey)
     }
+  };
+}
+
+const GEMINI_STAGE_ENV_KEYS = Object.freeze({
+  analysis: ["GEMINI_ANALYSIS_MODEL", "GEMINI_ANALYSIS_THINKING_LEVEL"],
+  reconstruction: ["GEMINI_RECONSTRUCTION_MODEL", "GEMINI_RECONSTRUCTION_THINKING_LEVEL"],
+  brief: ["GEMINI_BRIEF_MODEL", "GEMINI_BRIEF_THINKING_LEVEL"],
+  visualGuardrails: ["GEMINI_VISUAL_MODEL", "GEMINI_VISUAL_THINKING_LEVEL"],
+  characterReference: ["GEMINI_CHARACTER_REFERENCE_MODEL", "GEMINI_CHARACTER_REFERENCE_THINKING_LEVEL"],
+  variants: ["GEMINI_VARIANTS_MODEL", "GEMINI_VARIANTS_THINKING_LEVEL"],
+  storyCandidateReview: ["GEMINI_CANDIDATE_REVIEW_MODEL", "GEMINI_CANDIDATE_REVIEW_THINKING_LEVEL"],
+  storyCandidateRevision: ["GEMINI_CANDIDATE_REVISION_MODEL", "GEMINI_CANDIDATE_REVISION_THINKING_LEVEL"],
+  referenceRewrite: ["GEMINI_REFERENCE_REWRITE_MODEL", "GEMINI_REFERENCE_REWRITE_THINKING_LEVEL"],
+  fullStory: ["GEMINI_STORY_MODEL", "GEMINI_STORY_THINKING_LEVEL"],
+  storyQualityReview: ["GEMINI_QUALITY_REVIEW_MODEL", "GEMINI_QUALITY_REVIEW_THINKING_LEVEL"],
+  storyQualityRepair: ["GEMINI_QUALITY_REPAIR_MODEL", "GEMINI_QUALITY_REPAIR_THINKING_LEVEL"],
+  oneSentenceEdit: ["GEMINI_ONE_SENTENCE_EDIT_MODEL", "GEMINI_ONE_SENTENCE_EDIT_THINKING_LEVEL"],
+  animationPlan: ["GEMINI_ANIMATION_MODEL", "GEMINI_ANIMATION_THINKING_LEVEL"],
+  shotVideoPrompt: ["GEMINI_SHOT_PROMPT_MODEL", "GEMINI_SHOT_PROMPT_THINKING_LEVEL"]
+});
+
+function buildGeminiConfig() {
+  const apiKey = process.env.GEMINI_API_KEY?.trim() || "";
+  const model = process.env.GEMINI_MODEL?.trim() || GEMINI_DEFAULT_MODEL;
+  const thinkingLevel = normalizeGeminiThinkingLevel(process.env.GEMINI_THINKING_LEVEL, { strict: true });
+  const maxCompletionTokens = Math.round(clampNumber(
+    process.env.GEMINI_MAX_OUTPUT_TOKENS,
+    GEMINI_OUTPUT_TOKEN_CEILING,
+    1024,
+    GEMINI_OUTPUT_TOKEN_CEILING
+  ));
+  // Gemini 4 High 的思考 token 计入 maxOutputTokens，16384 易被长参考片分析截断，默认给 32768。
+  const analysisMaxCompletionTokens = Math.round(clampNumber(
+    process.env.GEMINI_ANALYSIS_MAX_OUTPUT_TOKENS,
+    32768,
+    1024,
+    GEMINI_OUTPUT_TOKEN_CEILING
+  ));
+  const stages = {};
+  for (const [stage, spec] of Object.entries(GEMINI_4_STAGE_DEFAULTS)) {
+    const [modelEnv, thinkingEnv] = GEMINI_STAGE_ENV_KEYS[stage] || [];
+    const stageModel = (modelEnv && process.env[modelEnv]?.trim()) || spec.model || model;
+    const rawLevel = thinkingEnv && process.env[thinkingEnv]?.trim();
+    const stageLevel = rawLevel
+      ? normalizeGeminiThinkingLevel(rawLevel, { model: stageModel, strict: true })
+      : normalizeGeminiThinkingLevel(thinkingLevel || spec.thinkingLevel, { model: stageModel, strict: Boolean(rawLevel) });
+    stages[stage] = { model: stageModel, thinkingLevel: stageLevel };
+  }
+  return {
+    apiKey,
+    enabled: Boolean(apiKey),
+    model,
+    thinkingLevel,
+    maxCompletionTokens,
+    streamIdleTimeoutMs: Math.round(clampNumber(process.env.GEMINI_STREAM_IDLE_TIMEOUT_MS, 120000, 10000, 900000)),
+    analysisMaxCompletionTokens,
+    mediaMode: "auto",
+    nativeVideoMaxBytes: GEMINI_INLINE_VIDEO_BYTES,
+    stages
   };
 }
 
 // 默认阶段路由用哪一家：未设置 DEFAULT_LLM_PROVIDER 时保持原行为（配了 Qwen 就用 Qwen，否则 MiMo）。
 // 显式指定的那家没配置就直接启动失败，不静默换成另一家（CLAUDE.md §2.7「不得静默切换 provider」）。
-// 两家都没配置时是演示模式，没有真实 provider 可选，偏好不生效，沿用原来的 MiMo 标签。
+// 全部都未配置时是演示模式，没有真实 provider 可选，偏好不生效，沿用原来的 MiMo 标签。
 // DeepSeek 与 Claude 不能做默认：默认路由覆盖需要图片/视频输入的阶段，而它们在本工作流只接纯文本。
 export function resolveDefaultLlmProvider(config) {
   const fallback = config.qwen?.enabled ? "Qwen" : "MiMo";
   const requested = String(config.defaultLlmProvider || "").trim();
   if (!requested) return fallback;
   const provider = normalizeCompilerProvider(requested);
-  if (provider !== "Qwen" && provider !== "MiMo") {
-    throw new Error(`DEFAULT_LLM_PROVIDER 只能是 Qwen 或 MiMo，收到「${requested}」。DeepSeek 与 Claude 在本工作流只接纯文本，不能作为默认 provider。`);
+  if (provider !== "Qwen" && provider !== "MiMo" && provider !== "Gemini") {
+    throw new Error(`DEFAULT_LLM_PROVIDER 只能是 Qwen、MiMo 或 Gemini，收到「${requested}」。DeepSeek 与 Claude 在本工作流只接纯文本，不能作为默认 provider。`);
   }
-  if (!config.qwen?.enabled && !config.mimo?.enabled) return fallback;
-  if (!config[provider === "Qwen" ? "qwen" : "mimo"]?.enabled) {
-    const missing = provider === "Qwen" ? "QWEN_BASE_URL 或 QWEN_API_KEY" : "MIMO_BASE_URL";
+  if (!config.qwen?.enabled && !config.mimo?.enabled && !config.gemini?.enabled) return fallback;
+  const configKey = provider.toLowerCase();
+  if (!config[configKey]?.enabled) {
+    const missing = provider === "Qwen"
+      ? "QWEN_BASE_URL 或 QWEN_API_KEY"
+      : provider === "Gemini"
+        ? "GEMINI_API_KEY"
+        : "MIMO_BASE_URL";
     throw new Error(`DEFAULT_LLM_PROVIDER=${provider}，但 ${provider} 没有配置（缺少 ${missing}）。补全配置，或删掉 DEFAULT_LLM_PROVIDER 恢复原默认路由。`);
   }
   return provider;
+}
+
+export function resolveDefaultImageProvider(config) {
+  const requested = String(config.defaultImageProvider || "").trim();
+  if (requested) {
+    const provider = normalizeImageGenerationProvider(requested);
+    if (!provider) {
+      throw new Error(`DEFAULT_IMAGE_PROVIDER 只能是 Jimeng、GeminiImage 或 LibTV，收到「${requested}」。`);
+    }
+    if (!config.jimeng?.enabled && !config.geminiImage?.enabled) return provider;
+    if (provider === "Jimeng" && !config.jimeng?.enabled) {
+      throw new Error("DEFAULT_IMAGE_PROVIDER=Jimeng，但 Jimeng 没有配置（缺少 JIMENG_BASE_URL 或 JIMENG_API_KEY）。");
+    }
+    if (provider === "GeminiImage" && !config.geminiImage?.enabled) {
+      throw new Error("DEFAULT_IMAGE_PROVIDER=GeminiImage，但 Google 生图没有配置（缺少 GEMINI_API_KEY）。");
+    }
+    return provider;
+  }
+  if (config.jimeng?.enabled) return "Jimeng";
+  if (config.geminiImage?.enabled) return "GeminiImage";
+  return "Jimeng";
 }
 
 // 路径里的 ~ 换成本机用户目录；空值返回空串。
@@ -375,6 +475,7 @@ function normalizeCompilerProvider(value) {
   if (provider.toLowerCase() === "qwen") return "Qwen";
   if (provider.toLowerCase() === "mimo") return "MiMo";
   if (provider.toLowerCase() === "deepseek") return "DeepSeek";
+  if (provider.toLowerCase() === "gemini") return "Gemini";
   if (["claude", "anthropic"].includes(provider.toLowerCase())) return "Claude";
   return provider;
 }

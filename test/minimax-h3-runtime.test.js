@@ -462,3 +462,168 @@ test("MiniMax 不收的音频格式当场说清楚，而不是换回一句 2013"
     output: path.join(root, "reject.mp4")
   }), /只接受 WAV 与 MP3[\s\S]*audio\/mp4/u);
 });
+
+test("下载成片遇到瞬断或 503 时自动重试且绝不重复提交任务；403/404 立刻失败不重试", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "minimax-h3-download-retry-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const imagePath = path.join(root, "image.png");
+  await fs.writeFile(imagePath, "image");
+
+  let submitCount = 0;
+  let downloadAttempts = 0;
+  let failDownloadStatus = 0;
+  const fakeVideoBytes = Buffer.from("ftypmp42-fake-video-payload");
+
+  const cdnServer = http.createServer((req, res) => {
+    downloadAttempts += 1;
+    if (failDownloadStatus) {
+      res.writeHead(failDownloadStatus, { "content-type": "text/plain" });
+      return res.end("forbidden");
+    }
+    if (downloadAttempts === 1) {
+      // 模拟 TCP/OSS 瞬断
+      req.socket.destroy();
+      return;
+    }
+    if (downloadAttempts === 2) {
+      res.writeHead(503, { "content-type": "text/plain" });
+      return res.end("temporarily unavailable");
+    }
+    res.writeHead(200, { "content-type": "video/mp4" });
+    res.end(fakeVideoBytes);
+  });
+  await new Promise((resolve) => cdnServer.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => cdnServer.close(resolve)));
+  const cdnPort = cdnServer.address().port;
+
+  const apiServer = http.createServer(async (req, res) => {
+    for await (const _chunk of req) { /* drain */ }
+    res.writeHead(200, { "content-type": "application/json" });
+    if (req.method === "POST") {
+      submitCount += 1;
+      return res.end(JSON.stringify({ task_id: `dl-task-${submitCount}` }));
+    }
+    res.end(JSON.stringify({
+      task: { id: "dl-task-1", status: "Success", content: { url: `http://127.0.0.1:${cdnPort}/video.mp4` } }
+    }));
+  });
+  await new Promise((resolve) => apiServer.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => apiServer.close(resolve)));
+  const apiPort = apiServer.address().port;
+
+  const configPath = path.join(root, "provider.json");
+  await fs.writeFile(configPath, JSON.stringify({
+    videoEndpoint: `http://127.0.0.1:${apiPort}/v2/video_generation`,
+    providerPreset: "minimax_h3_video_generation",
+    videoModel: "MiniMax-H3",
+    apiKey: "test-key",
+    pollIntervalMs: 5,
+    downloadRetryBaseMs: 5
+  }));
+
+  const outputPath = path.join(root, "recovered.mp4");
+  await executeGenericHttpWorker({
+    config: configPath,
+    request: {
+      taskId: "dl-retry",
+      capability: "all_reference_video_generation",
+      outputKey: "preview.dl-retry",
+      provider: "MiniMax",
+      model: "MiniMax-H3",
+      prompt: "阿岚抬头望向窗外。",
+      inputArtifacts: [{ path: imagePath, mediaType: "image", role: "reference_image" }],
+      parameters: { durationSeconds: 5, aspectRatio: "16:9" }
+    },
+    output: outputPath
+  });
+
+  assert.equal(submitCount, 1, "只允许提交一次计费任务");
+  assert.equal(downloadAttempts, 3, "第 1 次断连 + 第 2 次 503 后第 3 次成功");
+  assert.deepEqual(await fs.readFile(outputPath), fakeVideoBytes);
+
+  // 非可重试的 403 只请求 1 次立刻失败
+  submitCount = 0;
+  downloadAttempts = 0;
+  failDownloadStatus = 403;
+  await assert.rejects(() => executeGenericHttpWorker({
+    config: configPath,
+    request: {
+      taskId: "dl-403",
+      capability: "all_reference_video_generation",
+      outputKey: "preview.dl-403",
+      provider: "MiniMax",
+      model: "MiniMax-H3",
+      prompt: "阿岚抬头望向窗外。",
+      inputArtifacts: [{ path: imagePath, mediaType: "image", role: "reference_image" }],
+      parameters: { durationSeconds: 5, aspectRatio: "16:9" }
+    },
+    output: path.join(root, "forbidden.mp4")
+  }), /下载产物失败 HTTP 403/u);
+  assert.equal(submitCount, 1);
+  assert.equal(downloadAttempts, 1, "403 不得重试");
+});
+
+test("轮询任务状态遇到偶发连接中断时不重提任务，下轮继续直到出片", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "minimax-h3-poll-retry-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const imagePath = path.join(root, "image.png");
+  await fs.writeFile(imagePath, "image");
+
+  let submitCount = 0;
+  let pollCount = 0;
+  const fakeVideoBytes = Buffer.from("ftypmp42-polled-video");
+
+  const apiServer = http.createServer(async (req, res) => {
+    for await (const _chunk of req) { /* drain */ }
+    if (req.url === "/result.mp4") {
+      res.writeHead(200, { "content-type": "video/mp4" });
+      return res.end(fakeVideoBytes);
+    }
+    if (req.method === "POST") {
+      submitCount += 1;
+      res.writeHead(200, { "content-type": "application/json" });
+      return res.end(JSON.stringify({ task_id: "poll-task-1" }));
+    }
+    pollCount += 1;
+    if (pollCount === 1) {
+      req.socket.destroy();
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({
+      task: { id: "poll-task-1", status: "Success", content: { url: `http://127.0.0.1:${apiServer.address().port}/result.mp4` } }
+    }));
+  });
+  await new Promise((resolve) => apiServer.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => apiServer.close(resolve)));
+
+  const configPath = path.join(root, "provider.json");
+  await fs.writeFile(configPath, JSON.stringify({
+    videoEndpoint: `http://127.0.0.1:${apiServer.address().port}/v2/video_generation`,
+    providerPreset: "minimax_h3_video_generation",
+    videoModel: "MiniMax-H3",
+    apiKey: "test-key",
+    pollIntervalMs: 5,
+    downloadRetryBaseMs: 5
+  }));
+
+  const outputPath = path.join(root, "polled.mp4");
+  await executeGenericHttpWorker({
+    config: configPath,
+    request: {
+      taskId: "poll-retry",
+      capability: "all_reference_video_generation",
+      outputKey: "preview.poll-retry",
+      provider: "MiniMax",
+      model: "MiniMax-H3",
+      prompt: "阿岚抬头望向窗外。",
+      inputArtifacts: [{ path: imagePath, mediaType: "image", role: "reference_image" }],
+      parameters: { durationSeconds: 5, aspectRatio: "16:9" }
+    },
+    output: outputPath
+  });
+
+  assert.equal(submitCount, 1);
+  assert.equal(pollCount, 2);
+  assert.deepEqual(await fs.readFile(outputPath), fakeVideoBytes);
+});

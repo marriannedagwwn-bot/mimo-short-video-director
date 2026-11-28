@@ -2,12 +2,42 @@ import { existsSync } from "node:fs";
 import { META_VIDEO_ENDPOINT, META_VIDEO_KEY_FILE } from "./meta-video-client.js";
 import { META_VIDEO_MODEL } from "../public/meta-video.js";
 import {
+  GEMINI_OMNI_INTERACTIONS_ENDPOINT,
+  GEMINI_OMNI_MAX_DURATION_SECONDS,
+  GEMINI_OMNI_MAX_IMAGE_TOTAL_BYTES,
+  GEMINI_OMNI_MIN_DURATION_SECONDS,
+  GEMINI_OMNI_REFERENCE_UNSUPPORTED_CODE,
+  GEMINI_OMNI_VIDEO_MODELS
+} from "../public/gemini-omni-video.js";
+import {
+  VEO_ALLOWED_DURATIONS,
+  VEO_DEFAULT_LOCATION,
+  VEO_DEFAULT_MODEL,
+  VEO_MAX_IMAGE_TOTAL_BYTES,
+  VEO_REFERENCE_UNSUPPORTED_CODE,
+  VEO_VIDEO_MODELS
+} from "../public/veo-video.js";
+import {
   canonicalShotVideoResolution,
   isShotVideoResolutionOption,
   shotVideoCodeDefaultResolution,
   shotVideoResolutionOptions
 } from "../public/shot-video-resolutions.js";
 import { LOCAL_H3_MODEL_PRESETS, LOCAL_H3_VIDEO_MODELS, localH3ModelPreset } from "../public/local-h3-models.js";
+
+export {
+  GEMINI_OMNI_INTERACTIONS_ENDPOINT,
+  GEMINI_OMNI_MAX_DURATION_SECONDS,
+  GEMINI_OMNI_MIN_DURATION_SECONDS,
+  GEMINI_OMNI_REFERENCE_UNSUPPORTED_CODE,
+  GEMINI_OMNI_VIDEO_MODELS,
+  VEO_ALLOWED_DURATIONS,
+  VEO_DEFAULT_LOCATION,
+  VEO_DEFAULT_MODEL,
+  VEO_MAX_IMAGE_TOTAL_BYTES,
+  VEO_REFERENCE_UNSUPPORTED_CODE,
+  VEO_VIDEO_MODELS
+};
 
 export const SEEDANCE_VIDEO_MODELS = Object.freeze([
   "doubao-seedance-2-0-260128",
@@ -30,8 +60,8 @@ export const MINIMAX_H3_ENDPOINT = "https://api.minimaxi.com/v2/video_generation
 
 // 镜头视频供应商包括云端 API、本地 ComfyUI 和用户选定的 Meta AI 标签页。
 // 2026-10-11 删除的可灵与自定义 VideoHTTP 不在其中；本地 H3 不读自由格式的请求体模板，不是 VideoHTTP 的翻版。
-export const SHOT_VIDEO_PROVIDERS = Object.freeze(["Seedance", "MiniMax", "LocalH3", "MetaAI", "LibTV"]);
-export const SHOT_VIDEO_PROVIDER_NAMES_TEXT = "Seedance、MiniMax、LocalH3（本地 H3）、Meta AI 或 LibTV";
+export const SHOT_VIDEO_PROVIDERS = Object.freeze(["Seedance", "MiniMax", "LocalH3", "MetaAI", "GeminiOmni", "Veo", "LibTV"]);
+export const SHOT_VIDEO_PROVIDER_NAMES_TEXT = "Seedance、MiniMax、LocalH3（本地 H3）、Meta AI、Gemini Omni、Veo 或 LibTV";
 
 // 本地 H3 出片前先调 MiniMax 托管的 Context-IR 改写提示词（与云端 H3 同一个预处理），
 // 默认等它 10 分钟；ComfyUI 出片默认等 30 分钟（A100 40G 上 20 步实测 5 秒约 7 分钟、9 秒约 20 分钟，
@@ -69,6 +99,8 @@ export function normalizeShotVideoProvider(value = "") {
   const normalized = String(value || "").trim().toLowerCase();
   if (normalized === "libtv") return "LibTV";
   if (["metaai", "meta ai"].includes(normalized)) return "MetaAI";
+  if (["veo", "veo3", "veo-3", "veo-3.1", "veo3.1", "vertex-veo", "vertex_veo", "vertexveo"].includes(normalized)) return "Veo";
+  if (["geminiomni", "gemini-omni", "gemini_omni", "gemini-video", "geminivideo", "google", "googlevideo", "google-video"].includes(normalized)) return "GeminiOmni";
   if (["seedance", "volcengine", "ark", "modelark", "dreamina"].includes(normalized)) return "Seedance";
   // 「h3」仍指云端 MiniMax H3；本地 H3 只认带 local 的写法，免得两者混成一家。
   if (["minmax", "minimax", "minimaxi", "hailuo", "hailuoai", "h3"].includes(normalized)) return "MiniMax";
@@ -80,8 +112,10 @@ export function inferShotVideoProvider({ model = "", preset = "" } = {}) {
   const modelName = String(model || "").trim();
   const presetName = String(preset || "").trim().toLowerCase();
   if (modelName === META_VIDEO_MODEL) return "MetaAI";
+  if (VEO_VIDEO_MODELS.includes(modelName) || /^veo-/iu.test(modelName) || presetName === "vertex_veo_predict") return "Veo";
+  if (GEMINI_OMNI_VIDEO_MODELS.includes(modelName) || /^gemini-omni-/iu.test(modelName) || presetName === "gemini_omni_interactions") return "GeminiOmni";
   if (/^(?:doubao|dreamina)-seedance-/iu.test(modelName) || /(?:seedance|modelark|dreamina)/u.test(presetName)) return "Seedance";
-  if (LOCAL_H3_VIDEO_MODELS.includes(modelName) || presetName === "local_h3_comfyui") return "LocalH3";
+  if (LOCAL_H3_VIDEO_MODELS.includes(modelName) || ["local_h3_comfyui", "local_h3_lightx2v"].includes(presetName)) return "LocalH3";
   if (/^minimax-h3$/iu.test(modelName) || /(?:minimax|hailuo|h3_video)/u.test(presetName)) return "MiniMax";
   return "";
 }
@@ -141,6 +175,56 @@ export function shotVideoRuntimeConfig(provider, env = process.env, requestedMod
   if (normalized === "MetaAI") {
     return { provider: normalized, model: clean(requestedModel) || META_VIDEO_MODEL, endpoint: META_VIDEO_ENDPOINT, localKeyConfigured: existsSync(META_VIDEO_KEY_FILE), pollTimeoutMs: 17 * 60000 };
   }
+  if (normalized === "GeminiOmni") {
+    const model = clean(requestedModel || env.GEMINI_OMNI_VIDEO_MODEL) || GEMINI_OMNI_VIDEO_MODELS[0];
+    return {
+      provider: "GeminiOmni",
+      configPath: "",
+      endpoint: clean(env.GEMINI_OMNI_VIDEO_ENDPOINT) || GEMINI_OMNI_INTERACTIONS_ENDPOINT,
+      model,
+      apiKey: clean(env.GEMINI_API_KEY),
+      providerPreset: "gemini_omni_interactions",
+      timeoutMs: String(positiveIntegerEnv(env.GEMINI_OMNI_VIDEO_TIMEOUT_MS, 120_000)),
+      pollIntervalMs: String(positiveIntegerEnv(env.GEMINI_OMNI_VIDEO_POLL_INTERVAL_MS, 5000)),
+      pollTimeoutMs: String(positiveIntegerEnv(env.GEMINI_OMNI_VIDEO_POLL_TIMEOUT_MS, 15 * 60 * 1000)),
+      resolution: clean(env.GEMINI_OMNI_VIDEO_RESOLUTION) || shotVideoCodeDefaultResolution("GeminiOmni", model),
+      maxInputDataUrlBytes: String(GEMINI_OMNI_MAX_IMAGE_TOTAL_BYTES)
+    };
+  }
+  if (normalized === "Veo") {
+    const model = clean(requestedModel || env.VEO_VIDEO_MODEL) || VEO_DEFAULT_MODEL;
+    const projectId = clean(env.VERTEX_PROJECT_ID || env.GOOGLE_CLOUD_PROJECT || env.GCLOUD_PROJECT);
+    const location = clean(env.VERTEX_LOCATION || env.GOOGLE_CLOUD_LOCATION) || VEO_DEFAULT_LOCATION;
+    const accessToken = clean(env.VERTEX_ACCESS_TOKEN);
+    const serviceAccountKeyFile = clean(env.VERTEX_SERVICE_ACCOUNT_KEY_FILE || env.GOOGLE_APPLICATION_CREDENTIALS);
+    const useGcloudAuth = booleanEnv(env.VERTEX_USE_GCLOUD_AUTH, false);
+    const customEndpoint = clean(env.VEO_VIDEO_ENDPOINT);
+    const endpoint = customEndpoint || (projectId
+      ? `https://${location}-aiplatform.googleapis.com/v1/projects/${projectId}/locations/${location}/publishers/google/models/${model}:predictLongRunning`
+      : "");
+    const oauthTokenUrl = clean(env.VERTEX_OAUTH_TOKEN_URL) || "https://oauth2.googleapis.com/token";
+    const authConfigured = Boolean(accessToken || (serviceAccountKeyFile && existsSync(serviceAccountKeyFile)) || useGcloudAuth);
+    return {
+      provider: "Veo",
+      configPath: "",
+      endpoint,
+      model,
+      projectId,
+      location,
+      accessToken,
+      serviceAccountKeyFile,
+      useGcloudAuth,
+      oauthTokenUrl,
+      authConfigured,
+      providerPreset: "vertex_veo_predict",
+      generateAudio: booleanEnv(env.VEO_GENERATE_AUDIO, true),
+      timeoutMs: String(positiveIntegerEnv(env.VEO_VIDEO_TIMEOUT_MS, 120_000)),
+      pollIntervalMs: String(positiveIntegerEnv(env.VEO_VIDEO_POLL_INTERVAL_MS, 10_000)),
+      pollTimeoutMs: String(positiveIntegerEnv(env.VEO_VIDEO_POLL_TIMEOUT_MS, 15 * 60 * 1000)),
+      resolution: clean(env.VEO_VIDEO_RESOLUTION) || shotVideoCodeDefaultResolution("Veo", model),
+      maxInputDataUrlBytes: String(VEO_MAX_IMAGE_TOTAL_BYTES)
+    };
+  }
   if (normalized === "MiniMax") {
     const model = clean(requestedModel || env.MINIMAX_VIDEO_MODEL) || MINIMAX_VIDEO_MODELS[0];
     return {
@@ -172,14 +256,15 @@ export function shotVideoRuntimeConfig(provider, env = process.env, requestedMod
       // 本地 H3 没有供应商配置文件：配置只有地址与超时，工作流固定在仓库里（workers/comfyui/）。
       configPath: "",
       // ComfyUI 的地址，经 SSH 隧道通常是 http://127.0.0.1:8188。隧道由用户在项目外维持。
-      endpoint: clean(env.LOCAL_H3_COMFYUI_URL),
+      endpoint: localH3ModelPreset(model)?.backend === "lightx2v"
+        ? (clean(env.LOCAL_H3_LIGHTX2V_URL) || "http://127.0.0.1:8189") : clean(env.LOCAL_H3_COMFYUI_URL),
       model,
       // Context-IR 走 MiniMax 开放平台，用的是 MiniMax 的 Key 与区域地址（与云端 H3 同一个账户）。
       apiKey: clean(env.MINIMAX_API_KEY),
       contextIrEndpoint: minimaxApiOrigin(env) ? `${minimaxApiOrigin(env)}/v2/h3_context_ir` : "",
       contextIrPollTemplate: minimaxApiOrigin(env) ? `${minimaxApiOrigin(env)}/v2/query/video_generation/{taskId}` : "",
       contextIrTimeoutMs: String(contextIrTimeoutMs),
-      providerPreset: "local_h3_comfyui",
+      providerPreset: localH3ModelPreset(model)?.backend === "lightx2v" ? "local_h3_lightx2v" : "local_h3_comfyui",
       pollIntervalMs: String(positiveIntegerEnv(env.LOCAL_H3_POLL_INTERVAL_MS, LOCAL_H3_POLL_INTERVAL_MS)),
       comfyPollTimeoutMs: String(comfyPollTimeoutMs),
       // 生成器按它给 Durable 看门狗排期，所以是两步之和：Context-IR + ComfyUI 出片。
@@ -239,7 +324,9 @@ function positiveIntegerEnv(value, fallback) {
 // 分辨率从哪个环境变量读（2026-10-10）。本地 H3 只有 768P 一档，没有对应的环境变量。
 export const SHOT_VIDEO_RESOLUTION_ENV_NAMES = Object.freeze({
   Seedance: "SEEDANCE_VIDEO_RESOLUTION",
-  MiniMax: "MINIMAX_VIDEO_RESOLUTION"
+  MiniMax: "MINIMAX_VIDEO_RESOLUTION",
+  GeminiOmni: "GEMINI_OMNI_VIDEO_RESOLUTION",
+  Veo: "VEO_VIDEO_RESOLUTION"
 });
 
 // 某个视频模型在「没选分辨率」时会用哪个值、从哪来（2026-10-10）。优先级与 worker 合并配置的顺序一致：
@@ -317,14 +404,16 @@ const SHOT_VIDEO_MODELS_BY_PROVIDER = Object.freeze({
   Seedance: SEEDANCE_VIDEO_MODELS,
   MiniMax: MINIMAX_VIDEO_MODELS,
   MetaAI: [META_VIDEO_MODEL],
-  LocalH3: LOCAL_H3_VIDEO_MODELS
+  LocalH3: LOCAL_H3_VIDEO_MODELS,
+  GeminiOmni: GEMINI_OMNI_VIDEO_MODELS,
+  Veo: VEO_VIDEO_MODELS
 });
 
 export function shotVideoProviderCatalog(env = process.env) {
   return Object.fromEntries(SHOT_VIDEO_PROVIDERS.map((provider) => {
     const runtime = shotVideoRuntimeConfig(provider, env);
     const modelIds = SHOT_VIDEO_MODELS_BY_PROVIDER[provider];
-    const directConfigured = Boolean(runtime.endpoint && runtime.apiKey && runtime.model);
+    const directConfigured = Boolean(runtime.endpoint && (runtime.apiKey || runtime.authConfigured) && runtime.model);
     const configured = Boolean(runtime.localKeyConfigured || runtime.configPath || directConfigured);
     return [provider, {
       configured,
@@ -348,7 +437,9 @@ export function shotVideoProviderCatalog(env = process.env) {
 const SHOT_VIDEO_DURATION_SUPPORT = Object.freeze({
   MiniMax: Object.freeze({ min: 4, max: 15, integer: true }),
   Seedance: Object.freeze({ min: 4, max: 15, integer: true }),
-  LocalH3: Object.freeze({ min: 4, max: 15, integer: true })
+  LocalH3: Object.freeze({ min: 4, max: 15, integer: true }),
+  GeminiOmni: Object.freeze({ min: GEMINI_OMNI_MIN_DURATION_SECONDS, max: GEMINI_OMNI_MAX_DURATION_SECONDS, integer: true }),
+  Veo: Object.freeze({ discrete: VEO_ALLOWED_DURATIONS })
 });
 
 /** 返回该供应商/模型的时长能力；返回 null 表示项目层面不施加约束。 */
@@ -391,8 +482,11 @@ export function assertShotVideoDurationSupported(provider, model, durationSecond
 export function isShotVideoModelAllowed(provider, model) {
   const normalized = normalizeShotVideoProvider(provider);
   const modelName = clean(model);
+  // 实际模型、模式与参数在派发之前由 LibTV 的 get_model 校验。
   if (normalized === "LibTV") return Boolean(modelName) && modelName.length <= 150;
   if (normalized === "MetaAI") return modelName === META_VIDEO_MODEL;
+  if (normalized === "Veo") return VEO_VIDEO_MODELS.includes(modelName);
+  if (normalized === "GeminiOmni") return GEMINI_OMNI_VIDEO_MODELS.includes(modelName);
   if (normalized === "Seedance") return /^doubao-seedance-2-0(?:-(?:fast|mini))?-\d{6}$/iu.test(modelName);
   if (normalized === "MiniMax") return modelName === "MiniMax-H3";
   if (normalized === "LocalH3") return LOCAL_H3_VIDEO_MODELS.includes(modelName);

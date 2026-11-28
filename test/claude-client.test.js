@@ -119,7 +119,7 @@ test("配置了 Claude 也不改默认路由；Claude 不能当 DEFAULT_LLM_PROV
   assert.equal(resolveDefaultLlmProvider({ ...base, qwen: { enabled: true }, defaultLlmProvider: "" }), "Qwen");
   assert.throws(
     () => resolveDefaultLlmProvider({ ...base, defaultLlmProvider: "Claude" }),
-    /只能是 Qwen 或 MiMo.*Claude 在本工作流只接纯文本/u
+    /只能是 Qwen、MiMo 或 Gemini.*Claude 在本工作流只接纯文本/u
   );
 });
 

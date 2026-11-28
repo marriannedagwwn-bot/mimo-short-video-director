@@ -77,7 +77,7 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
   const active = () => nodes.get(view.materialId);
   const shot = () => plan.shotPlan.find(s => s.shotId === view.shotId);
   let visible = [], connecting, newPosition, menuShot, linkNew, pickingFor, ignorePortClick, disposed = false;
-  let copied = null;
+  let copied = null, editingImageLinks = false;
   const placed = new Map(), groups = new Map();
   const nodeName = n => n.type === "text" ? "文字节点" : "图片节点";
   const imageOf = n => n.asset?.dataUrl || n.slotImage;
@@ -154,11 +154,15 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
   }
   function paintCard(n,el) {
     const url = imageOf(n), loading = activity(n);
+    const replaceButton = n.type === "image" && url
+      ? `<button type="button" class="sc-replace-image" data-material-replace="${e(n.id)}" aria-label="替换素材"${locked() || loading ? " disabled" : ""}>
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m7 4-4 4h18M17 20l4-4H3"/></svg>
+        </button>` : "";
     const markup = '<button type="button" class="sc-material-card" data-material="'+e(n.id)+'" aria-busy="'+Boolean(loading)+'" aria-pressed="'+(view.materialId === n.id)+'"><span class="sc-material-label"><i aria-hidden="true">'+(n.type === 'text'?'≡':'▧')+'</i>'+nodeName(n)+'<small>'+e(n.slot?.type || n.home)+'</small></span>'+
       (n.type === 'image' && url ? '<img draggable="false" alt="'+e(n.label)+'" src="'+e(url)+'">' :
         n.type === 'text' && n.text ? '<span class="sc-text-excerpt">'+e(n.text)+'</span>' :
         '<span class="sc-material-placeholder" aria-hidden="true">'+materialIcon(n.type)+'</span>')+
-      '<strong>'+e(materialTitle(n))+'</strong>'+(loading ? nodeSkeleton(loading) : '')+'</button><button type="button" class="sc-port sc-out" data-output="'+e(n.id)+'" aria-label="连接'+e(n.label)+'到镜头" title="拖到镜头，或点选连接"></button>';
+      '<strong>'+e(materialTitle(n))+'</strong>'+(loading ? nodeSkeleton(loading) : '')+'</button>'+replaceButton+'<button type="button" class="sc-port sc-out" data-output="'+e(n.id)+'" aria-label="连接'+e(n.label)+'到镜头" title="拖到镜头，或点选连接"></button>';
     if (el._markup !== markup) { el.innerHTML = markup; el._markup = markup; }
     el.classList.toggle("sc-selected",view.materialId === n.id);
   }
@@ -196,13 +200,14 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
     selectionChanged(changed);
     render();
   }
-  function selectNode(n,focus = false) {
+  function selectNode(n,focus = false, showLinks = false) {
     if (!n) return;
     if (n.home !== view.shotId) {
       selectShot(n.home,false);
       if(n.home !== view.shotId) return;
     }
     const changed = view.materialId !== n.id || view.deselected;
+    editingImageLinks = n.type === "image" && showLinks;
     view.materialId = n.id; view.deselected = false; hideMenu(); selectionChanged(changed);
     render(); editor();
     if (focus) panel.querySelector("textarea")?.focus({preventScroll:true});
@@ -214,8 +219,7 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
     const gallery = choices.map((ref,i) => ref.image
       ? `<option value="${i}">${e(ref.name)}</option>` : "").join("");
     const pickImage = !n.slot && gallery ? `<select aria-label="从分镜选图" data-material-gallery${disabled}><option value="">从分镜选图</option>${gallery}</select>` : "";
-    const upload = n.custom && !imageOf(n) ? `<button type="button" data-material-upload${disabled}>＋ 上传图片</button>
-      <input hidden type="file" accept="image/png,image/jpeg,image/webp" data-material-file>` : "";
+    const upload = n.custom && !imageOf(n) ? `<button type="button" data-material-upload${disabled}>＋ 上传图片</button>` : "";
     const source = upload || pickImage ? `<div class="sc-node-actions">${upload}${pickImage}</div>` : "";
     if (!subject) return source;
     const params = imageTools.parameters(n);
@@ -267,25 +271,34 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
     if (!n) return;
     panel.dataset.activity = activity(n);
     const disabled = locked() || panel.dataset.activity ? " disabled" : "";
-    const picked = n.linkChoice || view.shotId;
+    const closeButton = '<button type="button" data-material-close aria-label="取消选中节点">×</button>';
+    const image = n.type === "image";
+    panel.classList.toggle("sc-image-editor", image && !editingImageLinks);
+    if (image && !editingImageLinks) {
+      panel.innerHTML = closeButton + imageEditor(n,disabled);
+    } else {
+      panel.innerHTML = `<header><div><small>${nodeName(n)}</small><strong>${e(materialTitle(n))}</strong></div>${closeButton}</header>${image ? "" : textEditor(n,disabled)}${connectionControls(n,disabled)}`;
+      panel.querySelector("[data-material-target]").value = n.linkChoice || view.shotId;
+    }
+    panel.insertAdjacentHTML("beforeend", `<p role="status" data-material-status>${e(n.error || "")}</p>`);
+    imageTools.refreshCredits?.();
+    dock();
+  }
+  function connectionControls(n,disabled) {
     const targets = [...n.targets].join("、");
     const flags = plan.shotPlan.map(s => `<option value="${e(s.shotId)}">${e(s.shotId)}${n.targets.has(s.shotId) ? " · 已连接" : ""}</option>`).join("");
-    const textEditor = `<div class="sc-node-actions">
+    return `<footer><span class="sc-linked" title="${e(targets)}">${targets ? "已连 "+e(targets) : "尚未连接"}</span>
+      <select data-material-target aria-label="目标镜头"${disabled}>${flags}</select>
+      <button type="button" data-material-link${disabled}>${n.targets.has(n.linkChoice || view.shotId) ? "断开" : "连接"}</button>
+      ${n.custom ? `<button type="button" data-material-delete aria-label="删除节点"${disabled}>删除</button>` : ""}
+    </footer>`;
+  }
+  function textEditor(n,disabled) {
+    return `<div class="sc-node-actions">
       <button type="button" data-material-script${disabled}>取用分镜文字</button>
       <button type="button" data-sc-presets="prompt"${disabled}>预设提示词</button>
       ${n.primary ? `<button type="button" data-material-draft${disabled}>${panel.dataset.activity || "按分镜起草"}</button>` : ""}
       </div><textarea data-material-text aria-label="节点文字" placeholder="写下动作、对白或画面要求…"${disabled}>${e(n.text)}</textarea>`;
-    const closeButton = '<button type="button" data-material-close aria-label="取消选中节点">×</button>';
-    panel.classList.toggle("sc-image-editor", n.type === "image");
-    panel.innerHTML = `${n.type === "image" ? closeButton + imageEditor(n,disabled) : `<header><div><small>${nodeName(n)}</small><strong>${e(materialTitle(n))}</strong></div>${closeButton}</header>${textEditor}`}
-      <footer><span class="sc-linked" title="${e(targets)}">${targets ? "已连 "+e(targets) : "尚未连接"}</span>
-        <select data-material-target aria-label="目标镜头"${disabled}>${flags}</select>
-        <button type="button" data-material-link${disabled}>${n.targets.has(picked) ? "断开" : "连接"}</button>
-        ${n.custom ? `<button type="button" data-material-delete aria-label="删除节点"${disabled}>删除</button>` : ""}
-      </footer><p role="status" data-material-status>${e(n.error || "")}</p>`;
-    panel.querySelector("[data-material-target]").value = picked;
-    imageTools.refreshCredits?.();
-    dock();
   }
   function openMenu(id, clientX, clientY, drop, linked = false) {
     if (locked()) return;
@@ -372,6 +385,19 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
     if (connected) n.targets.add(id); else n.targets.delete(id);
     render(); editor(); inputsChanged("image");
   }
+  function chooseImage(n) {
+    if (!n || locked() || activity(n)) return;
+    const picker = document.createElement("input");
+    picker.type = "file";
+    picker.accept = "image/png,image/jpeg,image/webp";
+    picker.addEventListener("change", () => {
+      const file = picker.files[0];
+      if (file && !disposed && nodes.has(n.id) && !locked() && !activity(n)) {
+        void replaceImage(n, () => readImage(file), "正在读取图片");
+      }
+    }, {once:true});
+    picker.click();
+  }
   async function replaceImage(n, makeAsset, label = "正在生成图片") {
     if (n.busy) return;
     n.busy = label; n.error = ""; render(); if (active() === n) editor(); inputsChanged("image");
@@ -420,10 +446,15 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
         stopPicking();
         changeLink(target,id,true);
         selectShot(id,false);
-      } else selectNode(target);
+      } else selectNode(target,false,d.output !== undefined);
     }
     else if (d.materialClose !== undefined) close();
-    else if (n && d.materialUpload !== undefined) panel.querySelector("input[type=file]").click();
+    else if (d.materialReplace !== undefined) {
+      const target = nodes.get(d.materialReplace);
+      selectNode(target);
+      chooseImage(target);
+    }
+    else if (n && d.materialUpload !== undefined) chooseImage(n);
     else if (n && d.materialParameters !== undefined) openParameters(n,b);
     else if (n && d.materialCandidate !== undefined && !locked() && !activity(n)) {
       n.asset = n.imageCandidates[Number(d.materialCandidate)];
@@ -480,7 +511,6 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
     const n=active(), t=ev.target; if(!n || locked() || activity(n)) return;
     if(t.matches("[data-material-target]")) {n.linkChoice=t.value; editor();}
     if(t.matches("[data-material-subject]")) {n.choice=Number(t.value); n.imagePrompt=undefined; editor();}
-    if(t.matches("[data-material-file]") && t.files[0]) {const file=t.files[0]; void replaceImage(n,()=>readImage(file),"正在读取图片");}
     if(t.matches("[data-material-gallery]") && t.value!=="") {
       const nextChoice = Number(t.value);
       if (nextChoice !== (n.choice || 0)) n.imagePrompt = undefined;

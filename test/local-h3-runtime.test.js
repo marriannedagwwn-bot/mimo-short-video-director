@@ -26,6 +26,8 @@ import { shotPromptTarget } from "../public/storyboard-plan.js";
 
 const MODEL = "minimax_h3_ref2va_pruned_int8_convrot";
 const TURBO = "minimax_h3_ref2va_pruned_int8_convrot_turbo8";
+const COMFY_V11 = "minimax_h3_ref2va_pruned_int8_convrot_lightx2v_v11_8step";
+const NATIVE_V11 = "minimax_h3_ref2va_bf16_lightx2v_native_v11_8step";
 const UNET_FILE = "minimax_h3_ref2va_pruned_int8_convrot.safetensors";
 const LORA_FILE = "minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors";
 const EXPANDED_PROMPT = "subject_definitions:\n<Subject 1> is the girl in <Picture 1>.\n\nsummary:\nA rainy courtyard.";
@@ -175,7 +177,7 @@ test("供应商清单里有本地 H3：只有显式选择才用它，模型与�
   assert.equal(isShotVideoModelAllowed("LocalH3", "MiniMax-H3"), false);
   assert.equal(isShotVideoModelAllowed("MiniMax", MODEL), false);
   // 两档（2026-10-26）：第一项是默认档 20 步；表外的型号不收。
-  assert.deepEqual(LOCAL_H3_VIDEO_MODELS, [MODEL, TURBO]);
+  assert.deepEqual(LOCAL_H3_VIDEO_MODELS, [MODEL, TURBO, COMFY_V11, NATIVE_V11]);
   assert.equal(isShotVideoModelAllowed("LocalH3", TURBO), true);
   assert.equal(isShotVideoModelAllowed("LocalH3", "minimax_h3_ref2va_pruned_int8_convrot_turbo4"), false);
   assert.deepEqual(shotVideoResolutionOptions("LocalH3", TURBO), ["768P"]);
@@ -198,7 +200,7 @@ test("供应商清单里有本地 H3：只有显式选择才用它，模型与�
   const catalog = shotVideoProviderCatalog({ LOCAL_H3_COMFYUI_URL: "http://127.0.0.1:8188", MINIMAX_API_KEY: "k" });
   assert.equal(catalog.LocalH3.configured, true, "地址与 MiniMax Key 都有才算配置齐全");
   assert.deepEqual(catalog.LocalH3.resolutionDefaults[MODEL], { value: "768P", source: "code_default", error: "" });
-  assert.deepEqual(catalog.LocalH3.modelIds, [MODEL, TURBO]);
+  assert.deepEqual(catalog.LocalH3.modelIds, [MODEL, TURBO, COMFY_V11, NATIVE_V11]);
   assert.equal(catalog.LocalH3.defaultModel, MODEL);
   assert.deepEqual(catalog.LocalH3.resolutionDefaults[TURBO], { value: "768P", source: "code_default", error: "" });
   assert.equal(shotVideoProviderCatalog({ LOCAL_H3_COMFYUI_URL: "http://127.0.0.1:8188" }).LocalH3.configured, false);
@@ -258,6 +260,15 @@ test("档位：20 步档拼出的工作流与加档位之前逐字节相同；8 
     prompt: "扩写稿", width: 768, height: 1344, durationSeconds: 7, seed: 123,
     images: ["sub/ref-01.png", "sub/ref-02.jpg"], audios: ["sub/ref-03.mp3"], filenamePrefix: "mimo-local-h3/A04-x/shot"
   };
+  const native = shotVideoRuntimeConfig("LocalH3", { LOCAL_H3_LIGHTX2V_URL: "http://localhost:19000" }, NATIVE_V11);
+  assert.equal(native.endpoint, "http://localhost:19000");
+  const v11 = buildLocalH3Workflow(template, { ...args, preset: LOCAL_H3_MODEL_PRESETS[COMFY_V11] });
+  const type = (name) => Object.entries(v11).find(([, node]) => node.class_type === name);
+  const shift = type("MiniMaxH3SigmaShift");
+  assert.deepEqual(type("BasicScheduler")[1].inputs.model, [shift[0], 0]);
+  assert.deepEqual(type("BasicGuider")[1].inputs.model, [shift[0], 0]);
+  assert.equal(type("KSamplerSelect")[1].inputs.sampler_name, "euler");
+  assert.equal(type("LoraLoaderModelOnly")[1].inputs.lora_name, LOCAL_H3_MODEL_PRESETS[COMFY_V11].lora + ".safetensors");
   const standard = buildLocalH3Workflow(template, { ...args, preset: LOCAL_H3_MODEL_PRESETS[MODEL] });
   // 加档位之前（feat/local-h3 a2a6e16）用同样输入拼出的 JSON 的 SHA-256。
   assert.equal(sha256(JSON.stringify(standard)), "6f3098971ecf462de505c6572d0c1c0e3a73c74bf27489276933e23d4495030b");
@@ -558,4 +569,39 @@ test("页面：本地 H3 只列 768P、提示会先调 Context-IR；结果区能
   assert.equal(app.modelPickerText(MODEL), `20 步 · ${MODEL}`);
   assert.equal(app.modelPickerText(TURBO), `加速 LoRA 8 步 · ${TURBO}`);
   assert.equal(app.modelPickerText("doubao-seedance-2-0-260128"), "doubao-seedance-2-0-260128");
+});
+
+test("LightX2V v1.1 通过原生接口按顺序上传多图与音频并取回视频", async (t) => {
+  const files = await workspace(t, "lightx2v");
+  const calls = [];
+  const server = await listen(t, async (req, res) => {
+    calls.push(req.url);
+    if (req.url === "/v1/service/metadata") return sendJson(res, { model_cls: "minimax_h3", nproc_per_node: 1 });
+    if (req.url === "/v1/tasks/video/form") {
+      const body = new Response(await readBody(req), { headers: { "content-type": req.headers["content-type"] } });
+      const form = await body.formData();
+      assert.equal(form.get("task"), "ref2av");
+      assert.deepEqual(JSON.parse(form.get("size")), [768, 1344]);
+      assert.equal(form.get("num_frames"), "107");
+      assert.deepEqual(form.getAll("image_file").map((file) => file.name), ["character.png", "frame.jpg"]);
+      assert.equal(form.get("audio_file").name, "voice.mp3");
+      return sendJson(res, { task_id: "native-task" });
+    }
+    if (req.url === "/v1/tasks/native-task/status") return sendJson(res, { status: "completed" });
+    if (req.url === "/v1/tasks/native-task/result") { res.end("native video output"); return; }
+    sendJson(res, {}, 404);
+  });
+  const config = await writeConfig(files.root, { comfyBase: server, contextIrBase: server });
+  const request = localH3Request(files, {
+    model: NATIVE_V11,
+    parameters: { resolution: "768P", durationSeconds: 4, aspectRatio: "16:9", skipContextIr: true }
+  });
+  const output = path.join(files.root, "native.mp4");
+  const receipt = await executeGenericHttpWorker({ config, request, output, root: files.root });
+  assert.equal(receipt.providerTaskId, "native-task");
+  assert.equal(receipt.lightx2v.referenceImages, 2);
+  assert.equal(receipt.lightx2v.referenceAudios, 1);
+  assert.equal(receipt.lightx2v.steps, 8);
+  assert.equal(await fs.readFile(output, "utf8"), "native video output");
+  assert.deepEqual(calls, ["/v1/service/metadata", "/v1/tasks/video/form", "/v1/tasks/native-task/status", "/v1/tasks/native-task/result"]);
 });

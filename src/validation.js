@@ -178,7 +178,7 @@ function hasExplicitStandardNameSuffix(value, standardName) {
   ).test(candidate);
 }
 
-export function ensureOutputContract(value, contract) {
+export function ensureOutputContract(value, contract, options = {}) {
   if (contract === "animationPlan" && isStoryboardPlan(value)) return ensureStoryboardPlan(value);
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new OutputContractError(`${contract} 必须是对象`);
   if (contract === "animationPlan") throw legacyAnimationPlanContractError(value);
@@ -269,7 +269,7 @@ export function ensureOutputContract(value, contract) {
       if (value.beatSheet.length < 6) throw new OutputContractError("fullStory 至少需要 6 个剧情节拍");
       if (value.sceneScript.length < 6) throw new OutputContractError("fullStory 至少需要 6 个可拍摄分场");
     }
-    validateFullStorySceneContract(value);
+    validateFullStorySceneContract(value, options);
   }
   return value;
 }
@@ -292,11 +292,12 @@ function legacyAnimationPlanContractError(value) {
   return error;
 }
 
-function validateFullStorySceneContract(value) {
+function validateFullStorySceneContract(value, { deferRecurringRegistrationToCastPass = false } = {}) {
   const details = [];
   const seenSceneIds = new Map();
   const standardNames = collectFullStoryStandardCharacterNames(value.characterBible);
-  if (hasFullStoryCharacterRegistry(value)) {
+  const hasRegistry = hasFullStoryCharacterRegistry(value);
+  if (hasRegistry) {
     const names = [value.characterBible.protagonist.name, ...value.characterBible.supportingCharacters.map(row => row.name)];
     if (names.length !== new Set(names).size) throw new OutputContractError("完整角色表姓名不能重复");
     for (const scene of value.sceneScript) {
@@ -305,7 +306,13 @@ function validateFullStorySceneContract(value) {
       }
     }
   }
-  validateFullStoryRecurringCharactersAreRegistered(value.sceneScript, standardNames, details);
+  const deferRecurring = Boolean(deferRecurringRegistrationToCastPass && !hasRegistry);
+  if (!deferRecurring) {
+    validateFullStoryRecurringCharactersAreRegistered(value.sceneScript, standardNames, details);
+  }
+  const activeStandardNames = deferRecurring
+    ? collectFullStoryDeferredCastNames(value.sceneScript, standardNames)
+    : standardNames;
 
   value.sceneScript.forEach((scene, sceneIndex) => {
     const scenePath = `fullStory.sceneScript[${sceneIndex}]`;
@@ -356,14 +363,14 @@ function validateFullStorySceneContract(value) {
     const characterNames = validateFullStorySceneCharacters(
       scene.characters,
       `${scenePath}.characters`,
-      standardNames,
+      activeStandardNames,
       details,
       sceneId
     );
     const offscreenSoundSourceNames = validateFullStorySceneOffscreenSoundSources(
       scene.offscreenSoundSources,
       `${scenePath}.offscreenSoundSources`,
-      standardNames,
+      activeStandardNames,
       characterNames,
       details,
       sceneId
@@ -372,7 +379,7 @@ function validateFullStorySceneContract(value) {
       scene,
       scenePath,
       sceneId,
-      standardNames,
+      standardNames: activeStandardNames,
       characterNames,
       offscreenSoundSourceNames,
       details
@@ -709,6 +716,42 @@ function collectFullStoryStandardCharacterNames(characterBible = {}) {
       : [])
   ];
   return [...new Set(names.map((name) => String(name || "").trim()).filter(Boolean))];
+}
+
+/**
+ * full_story/1.2（完整角色表）两阶段生成中，第一轮产出的 1.1 中间稿紧接着会交给
+ * fullStoryCharacterRegistry，把 sceneScript 里所有实际出镜/发声的角色统一收进
+ * characterBible.supportingCharacters，并丢弃第一轮的 helpers[]。
+ *
+ * 中间稿阶段把跨场登记检查延后到第二轮，但仍把 sceneScript 里全部非后缀修饰的
+ * 干净角色名并入 activeStandardNames，保证第一轮对 visibleAction / shotAndSound
+ * 的泄漏扫描与名称后缀检查无盲区；第二轮合并成 1.2 后的最终签发仍走完整校验。
+ */
+function collectFullStoryDeferredCastNames(sceneScript, standardNames) {
+  const rawSceneNames = [];
+  if (Array.isArray(sceneScript)) {
+    for (const scene of sceneScript) {
+      if (!scene || typeof scene !== "object") continue;
+      const lists = [
+        Array.isArray(scene.characters) ? scene.characters : [],
+        Array.isArray(scene.offscreenSoundSources) ? scene.offscreenSoundSources : [],
+        Array.isArray(scene.dialogue) ? scene.dialogue.map((line) => line?.speaker) : []
+      ];
+      for (const list of lists) {
+        for (const item of list) {
+          if (typeof item !== "string") continue;
+          const normalized = item.trim();
+          if (normalized) rawSceneNames.push(normalized);
+        }
+      }
+    }
+  }
+  const uniqueSceneNames = [...new Set(rawSceneNames)];
+  const baseSceneNames = uniqueSceneNames.filter((name) => (
+    !standardNames.some((standardName) => hasExplicitStandardNameSuffix(name, standardName))
+    && !uniqueSceneNames.some((other) => other !== name && hasExplicitStandardNameSuffix(name, other))
+  ));
+  return [...new Set([...standardNames, ...baseSceneNames])];
 }
 
 function pushFullStorySceneViolation(details, detail) {

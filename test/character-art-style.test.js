@@ -23,9 +23,12 @@ const characterReference = { characterName: "小满", appearancePrompt: "小满�
 
 // ---- 画风本身 ----
 
-test("角色画风：默认二维日系动画；空串表示不指定；换行与连续空白压成一个空格；只拦类型与超长", () => {
+test("角色画风：默认二维日系动画；包含日系治愈2D番剧预设；空串表示不指定；换行与连续空白压成一个空格；只拦类型与超长", () => {
   assert.equal(DEFAULT_CHARACTER_ART_STYLE, "二维日系动画");
   assert.ok(CHARACTER_ART_STYLE_PRESETS.includes(DEFAULT_CHARACTER_ART_STYLE));
+  const healingPreset = "日系治愈2D番剧动画（柔和暖棕细线、赛璐璐暖光）";
+  assert.ok(CHARACTER_ART_STYLE_PRESETS.includes(healingPreset));
+  assert.equal(isValidCharacterArtStyle(healingPreset), true);
   assert.equal(normalizeCharacterArtStyle("  水彩\n绘本   风格 "), "水彩 绘本 风格");
   assert.equal(normalizeCharacterArtStyle(""), "");
   assert.equal(normalizeCharacterArtStyle(undefined), "");

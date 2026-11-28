@@ -7,7 +7,7 @@
 import { normalizeCharacterArtStyle } from "./character-art-style.js";
 
 const EMPTY_SCENE_HEAD = "生成一张场景参考图：只画地点本身，画面里不要出现任何人物或动物。";
-const EMPTY_SCENE_FRAMING = "构图：平视广角全景，看得清整个地点的布局和固定的房屋、门、墙和树；画面干净，不要文字和水印。";
+const EMPTY_SCENE_FRAMING = "构图：平视广角全景，看得清整个地点的布局和固定的房屋、门、墙和树；画面干净清爽、光影柔和不过度写实杂乱，适合叠加前景角色，不要文字和水印。";
 
 // 与角色参考图的 1728x2304 同属即梦 2K 档。尺寸与 JPEG 格式在即梦上还没真跑过，
 // 供应商拒绝就原样报错，不回退到别的尺寸。

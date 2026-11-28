@@ -19,10 +19,12 @@ const SEEDANCE_STANDARD = Object.freeze(["480p", "720p", "1080p"]);
 const SEEDANCE_LIGHT = Object.freeze(["480p", "720p"]);
 const MINIMAX_H3 = Object.freeze(["768P", "2K"]);
 const LOCAL_H3 = Object.freeze(["768P"]);
+const GEMINI_OMNI = Object.freeze(["360p", "720p", "1080p"]);
+const VEO = Object.freeze(["720p", "1080p"]);
 const NO_RESOLUTION = Object.freeze([]);
 
 // 没配环境变量、也没有供应商配置文件时用的值，与加选项之前 worker 的缺省值相同。
-const CODE_DEFAULTS = Object.freeze({ Seedance: "720p", MiniMax: "2K", LocalH3: "768P" });
+const CODE_DEFAULTS = Object.freeze({ Seedance: "720p", MiniMax: "2K", LocalH3: "768P", GeminiOmni: "720p", Veo: "720p" });
 
 // 本地 H3 768P 在两种画幅下的宽高（像素）。
 const LOCAL_H3_FRAME_SIZES = Object.freeze({
@@ -30,12 +32,14 @@ const LOCAL_H3_FRAME_SIZES = Object.freeze({
   "9:16": Object.freeze({ width: 768, height: 1344 })
 });
 
-// provider 传规整后的供应商名（Seedance / MiniMax / LocalH3）。
+// provider 传规整后的供应商名（Seedance / MiniMax / LocalH3 / GeminiOmni / Veo）。
 export function shotVideoResolutionOptions(provider, model) {
   const name = String(model || "").trim();
   if (provider === "Seedance") return /-(?:fast|mini)-/iu.test(name) ? SEEDANCE_LIGHT : SEEDANCE_STANDARD;
   if (provider === "MiniMax") return MINIMAX_H3;
   if (provider === "LocalH3") return LOCAL_H3;
+  if (provider === "GeminiOmni") return GEMINI_OMNI;
+  if (provider === "Veo") return VEO;
   return NO_RESOLUTION;
 }
 

@@ -279,7 +279,7 @@
     <div class="modal-card character-image-modal" role="dialog" aria-modal="true" aria-labelledby="characterImageModalTitle">
       <div class="modal-head">
         <div>
-          <p class="eyebrow">JIMENG 5.0 LITE</p>
+          <p class="eyebrow" id="characterImageEyebrow">IMAGE GENERATION</p>
           <h2 id="characterImageModalTitle">生成角色全身参考图</h2>
         </div>
         <button class="icon-button" id="closeCharacterImageModal" type="button" aria-label="关闭">×</button>
@@ -305,7 +305,7 @@
             <input id="characterImageInput" type="file" accept="image/*" hidden>
             <span>上传参考图片（可选）</span>
             <strong id="characterImageDropTitle">点击或拖入图片</strong>
-            <small id="characterImageDropHint">可以不上传，直接按文字设定出图；上传后即梦会参考这张图，只生成干净背景下的角色全身图。</small>
+            <small id="characterImageDropHint">可以不上传，直接按文字设定出图；上传后当前生图模型会参考这张图，只生成干净背景下的角色全身图。</small>
           </label>
           <div class="reference-image-preview hidden" id="characterImagePreviewWrap">
             <img id="characterImagePreview" alt="参考图片预览">
@@ -331,7 +331,7 @@
     <div class="modal-card character-image-modal location-image-modal" role="dialog" aria-modal="true" aria-labelledby="locationImageModalTitle">
       <div class="modal-head">
         <div>
-          <p class="eyebrow">JIMENG · 空景</p>
+          <p class="eyebrow" id="locationImageEyebrow">空景参考</p>
           <h2 id="locationImageModalTitle">生成场景参考图</h2>
         </div>
         <button class="icon-button" id="closeLocationImageModal" type="button" aria-label="关闭">×</button>
@@ -356,7 +356,7 @@
               <option value="4">4 张</option>
             </select>
           </label>
-          <p class="muted-note">按分镜里这个地点的布局、光线和画风出图，画面里不放人；布局里写到角色的句子不写进提示词。选了参照图时，这张图随请求一起发给即梦，房屋、墙、门窗和地面照它画（默认选同一场戏里出现过的地点）。挑中的图存进分镜后，生成这个地点的镜头视频时自动附上。</p>
+          <p class="muted-note">按分镜里这个地点的布局、光线和画风出图，画面里不放人；布局里写到角色的句子不写进提示词。选了参照图时，这张图随请求一起发给当前生图模型，房屋、墙、门窗和地面照它画（默认选同一场戏里出现过的地点）。挑中的图存进分镜后，生成这个地点的镜头视频时自动附上。</p>
         </div>
         <div class="modal-panel">
           <span class="block-label">生成提示词预览 · 可编辑</span>
@@ -432,6 +432,39 @@
               <input id="shotVideoIncludeLocationReferences" type="checkbox" checked>
               <span>加入本镜头的场景参考图</span>
             </label>
+            <div class="shot-video-h3-panel hidden" id="shotVideoH3Controls">
+              <label class="shot-video-reference-toggle hidden" id="shotVideoLocalH3SkipContextIrRow">
+                <input id="shotVideoLocalH3SkipContextIr" type="checkbox">
+                <span>跳过 MiniMax Context-IR，直接用当前英文 H3 规范提示词交给本地 ComfyUI 出片</span>
+              </label>
+              <div class="shot-video-tts-box" id="shotVideoDialogueDriveBox">
+                <div class="shot-video-tts-head">
+                  <strong>对白音频驱动（MiniMax H3 去电音）</strong>
+                  <small>先由语音模型生成纯净对白作为 <code>&lt;Audio 1&gt;</code>，避免直出说话带电音。</small>
+                </div>
+                <div class="shot-video-tts-row">
+                  <select id="shotVideoTtsProvider" aria-label="对白语音合成引擎"></select>
+                  <select id="shotVideoTtsVoice" aria-label="对白音色"></select>
+                  <select id="shotVideoTtsSpeed" aria-label="对白语速">
+                    <option value="0.9">0.9x</option>
+                    <option value="1" selected>1.0x</option>
+                    <option value="1.1">1.1x</option>
+                    <option value="1.2">1.2x</option>
+                  </select>
+                </div>
+                <div class="shot-video-tts-lines hidden" id="shotVideoTtsLines"></div>
+                <label class="shot-video-reference-toggle">
+                  <input id="shotVideoTtsVoiceClone" type="checkbox" checked>
+                  <span>角色已上传样音时自动克隆音色</span>
+                </label>
+                <div class="shot-video-tts-actions">
+                  <button class="outline-button" id="synthesizeShotDialogueAudio" type="button">合成对白驱动音频</button>
+                  <button class="outline-button hidden" id="clearShotDialogueDriveAudio" type="button">清除驱动音频</button>
+                </div>
+                <audio class="shot-video-tts-player hidden" id="shotVideoDialogueDrivePlayer" controls></audio>
+                <p class="shot-video-resolution-hint" id="shotVideoTtsStatus"></p>
+              </div>
+            </div>
             <label class="shot-video-reference-drop" id="shotVideoReferenceDrop" for="shotVideoReferenceInput">
               <span>添加全能参考素材</span>
               <strong>图片、视频或音频</strong>

@@ -158,7 +158,7 @@ test("镜头视频供应商是 Seedance / MiniMax / 本地 H3，没选过时兜�
   assert.equal(app.shotVideoSetting().provider, "Seedance");
   app.state.providers.LibTV = { connected:true, videos:[{id:"magi-2",name:"MAGI-2"}] };
   const choices = app.canvasMediaModelOptions("shotVideo");
-  assert.deepEqual([...new Set(choices.map(row => row.provider))], ["Seedance", "MiniMax", "LocalH3", "MetaAI", "LibTV"]);
+  assert.deepEqual([...new Set(choices.map(row => row.provider))], ["Seedance", "MiniMax", "LocalH3", "MetaAI", "GeminiOmni", "Veo", "LibTV"]);
   const magi = choices.find(row => row.provider === "LibTV");
   assert.equal(magi.name, "MAGI-2");
   await app.applyCanvasMediaModel("shotVideo", magi);

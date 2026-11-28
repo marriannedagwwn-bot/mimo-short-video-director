@@ -22,17 +22,22 @@ test("an explicitly requested provider that is not configured fails instead of s
     /DEFAULT_LLM_PROVIDER=MiMo，但 MiMo 没有配置（缺少 MIMO_BASE_URL）/
   );
   assert.throws(
-    () => resolveDefaultLlmProvider({ qwen: { enabled: false }, mimo: { enabled: true }, defaultLlmProvider: "Qwen" }),
-    /缺少 QWEN_BASE_URL 或 QWEN_API_KEY/
+    () => resolveDefaultLlmProvider({ qwen: { enabled: false }, mimo: { enabled: true }, gemini: { enabled: false }, defaultLlmProvider: "Gemini" }),
+    /缺少 GEMINI_API_KEY/
   );
 });
 
+test("DEFAULT_LLM_PROVIDER=Gemini selects Gemini when GEMINI_API_KEY is configured", () => {
+  assert.equal(resolveDefaultLlmProvider({ ...both, gemini: { enabled: true }, defaultLlmProvider: "gemini" }), "Gemini");
+});
+
 test("demo mode keeps working when .env carries a preference but every live provider is blanked", () => {
-  assert.equal(resolveDefaultLlmProvider({ qwen: { enabled: false }, mimo: { enabled: false }, defaultLlmProvider: "MiMo" }), "MiMo");
-  assert.equal(resolveDefaultLlmProvider({ qwen: { enabled: false }, mimo: { enabled: false }, defaultLlmProvider: "Qwen" }), "MiMo");
+  assert.equal(resolveDefaultLlmProvider({ qwen: { enabled: false }, mimo: { enabled: false }, gemini: { enabled: false }, defaultLlmProvider: "MiMo" }), "MiMo");
+  assert.equal(resolveDefaultLlmProvider({ qwen: { enabled: false }, mimo: { enabled: false }, gemini: { enabled: false }, defaultLlmProvider: "Qwen" }), "MiMo");
+  assert.equal(resolveDefaultLlmProvider({ qwen: { enabled: false }, mimo: { enabled: false }, gemini: { enabled: false }, defaultLlmProvider: "Gemini" }), "MiMo");
 });
 
 test("DeepSeek and unknown values are rejected as the default provider", () => {
-  assert.throws(() => resolveDefaultLlmProvider({ ...both, defaultLlmProvider: "DeepSeek" }), /只能是 Qwen 或 MiMo/);
-  assert.throws(() => resolveDefaultLlmProvider({ ...both, defaultLlmProvider: "openai" }), /只能是 Qwen 或 MiMo，收到「openai」/);
+  assert.throws(() => resolveDefaultLlmProvider({ ...both, defaultLlmProvider: "DeepSeek" }), /只能是 Qwen、MiMo 或 Gemini/);
+  assert.throws(() => resolveDefaultLlmProvider({ ...both, defaultLlmProvider: "openai" }), /只能是 Qwen、MiMo 或 Gemini，收到「openai」/);
 });

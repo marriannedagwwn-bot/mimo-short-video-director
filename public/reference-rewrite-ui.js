@@ -24,8 +24,13 @@ export function scriptVariantOriginalHtml(themeVariants, { escape }) {
   const dialogue = Array.isArray(original.dialogue) ? original.dialogue : [];
   const strengths = Array.isArray(original.strengths) ? original.strengths : [];
   const model = themeVariants?.model || {};
-  const meta = [model.provider, model.model, model.effort ? `effort ${model.effort}` : "", model.providerCalls > 1 ? `第 ${model.providerCalls} 次调用的结果` : ""]
-    .filter(Boolean).map(escape).join(" · ");
+  const meta = [
+    model.provider,
+    model.model,
+    model.effort ? `effort ${model.effort}` : "",
+    model.thinkingLevel ? `推理 ${model.thinkingLevel}` : "",
+    model.providerCalls > 1 ? `第 ${model.providerCalls} 次调用的结果` : ""
+  ].filter(Boolean).map(escape).join(" · ");
   return `<div class="script-variant-original">
     <h4>原片拆解</h4>
     <p class="script-variant-summary">${escape(original.summary)}</p>

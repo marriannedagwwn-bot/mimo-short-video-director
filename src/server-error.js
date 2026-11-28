@@ -6,9 +6,11 @@ import {
   CharacterRegistryError
 } from "./cast-errors.js";
 import { JimengImageConfigError, JimengImageProviderError } from "./jimeng-client.js";
+import { GeminiImageConfigError, GeminiImageProviderError } from "./gemini-image-client.js";
 import { ModelResponseError } from "./mimo-client.js";
 import { ModelPipelineError, sanitizePublicMetadata } from "./model-errors.js";
 import { describeProviderError } from "./provider-error-codes.js";
+import { ShotDialogueTtsError } from "./shot-dialogue-tts.js";
 import { ShotVideoConfigError, ShotVideoProviderError } from "./shot-video-generator.js";
 import { readSystemProxyError } from "./system-proxy.js";
 import { ProductionStateError } from "./production-lineage.js";
@@ -116,6 +118,16 @@ export function serializeServerError(error, {
     }));
   }
 
+  if (error instanceof ShotDialogueTtsError) {
+    return response(error.httpStatus || 400, observabilityBody({
+      error: error.message,
+      category: error.httpStatus >= 500 ? "provider" : "input",
+      code: error.code || "SHOT_DIALOGUE_TTS_ERROR",
+      origin: error.httpStatus >= 500 ? "provider" : "client",
+      details: sanitizePublicMetadata(error.details) || []
+    }));
+  }
+
   if (error instanceof ShotVideoConfigError) {
     return response(400, observabilityBody({
       error: error.message,
@@ -139,7 +151,7 @@ export function serializeServerError(error, {
     }));
   }
 
-  if (error instanceof JimengImageConfigError) {
+  if (error instanceof JimengImageConfigError || error instanceof GeminiImageConfigError) {
     return response(400, observabilityBody({
       error: error.message,
       category: "config",
@@ -157,6 +169,25 @@ export function serializeServerError(error, {
     const providerError = describeServerProviderError(error);
     return response(502, observabilityBody({
       error: "即梦图片生成服务调用失败",
+      detail: error.message,
+      category: "provider",
+      code: "IMAGE_PROVIDER_ERROR",
+      origin: "provider",
+      retryable: providerError ? providerError.retryable : isRetryableProviderStatus(error.status),
+      attempts,
+      providerError
+    }));
+  }
+
+  if (error instanceof GeminiImageProviderError) {
+    const attempts = providerRawAttempt(error, store, {
+      stage: "imageGeneration",
+      provider: "GeminiImage",
+      code: "IMAGE_PROVIDER_ERROR"
+    });
+    const providerError = describeServerProviderError(error);
+    return response(502, observabilityBody({
+      error: "Google 图片生成服务调用失败",
       detail: error.message,
       category: "provider",
       code: "IMAGE_PROVIDER_ERROR",
@@ -270,6 +301,9 @@ export function describeServerProviderError(error) {
   }
   if (error instanceof JimengImageProviderError) {
     return describeProviderError({ provider: "Jimeng", httpStatus: error.status, payload: error.raw || error.message });
+  }
+  if (error instanceof GeminiImageProviderError) {
+    return describeProviderError({ provider: "Gemini", httpStatus: error.status, payload: error.raw || error.message });
   }
   if (!(error instanceof ModelResponseError)) return null;
   return describeProviderError({

@@ -304,7 +304,7 @@ test("源码登记：路由只出修改稿、采纳在生产状态接口里、�
   const server = fs.readFileSync(new URL("../server.js", import.meta.url), "utf8");
   assert.match(server, /"\/api\/one-sentence-edit\/draft": \(body\) => oneSentenceEditDraft\(body\),/u);
   assert.match(server, /if \(pathname === "\/api\/production\/one-sentence-edit\/adopt"\) \{\n\s+return adoptOneSentenceEdit\(body\);/u);
-  assert.match(server, /oneSentenceEdit: stageSetting\(\n\s+provider,\n\s+source\.model,\n\s+Math\.max\(Number\(source\.maxCompletionTokens\) \|\| 0, 32768\)/u);
+  assert.match(server, /oneSentenceEdit: stageSetting\(\n\s+provider,\n\s+(?:pickModel\("oneSentenceEdit",\s*)?source\.model\)?,\n\s+Math\.max\(Number\(source\.maxCompletionTokens\) \|\| 0, 32768\)/u);
   assert.match(server, /MODEL_OUTPUT_LOG_SCOPES\.ONE_SENTENCE_EDIT,\n[^\n]*\n\s+MODEL_OUTPUT_LOG_SCOPES\.DIRECTOR_AGENT\n\];/u);
   assert.equal(MODEL_OUTPUT_LOG_SCOPES.ONE_SENTENCE_EDIT, ONE_SENTENCE_EDIT_STAGE);
   const workflow = fs.readFileSync(new URL("../src/workflow.js", import.meta.url), "utf8");

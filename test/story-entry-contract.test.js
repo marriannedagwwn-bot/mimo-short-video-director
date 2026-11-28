@@ -193,7 +193,8 @@ test("视频入口的完整剧情、角色边界与 4.0 分镜提示词与改动
   // 不放人声的地方、第二段写法示范），只动 directorGuidance，按同一份输入重算（docs/storyboard-style-full-series-2026-10-20.md）。
   // 2026-10-26 有意修改：directorGuidance 加「近景表情」一节，按同一份输入重算（docs/storyboard-closeup-expression-2026-10-26.md）。
   // 2026-11-23 有意修改：directorGuidance 收紧全片开场钩子（0-3 秒直入人物/道具）与过渡流程节奏，按同一份输入重算。
-  assert.equal(sha(storyboardPrompt({ durationWindow: { min: 51, max: 69 }, targetDurationSeconds: 60, targetAspectRatio: "16:9", fullStory: {} })), "da8b1e7cca77e57e7305d325cb3f74e605c8306fca29dfadd94cf68b580fae57");
+  // 2026-11-23 第二轮有意修改（A01/A02 Seedance 2.0 A/B 实测）：打破 Q 版日常片双人正面全身站桩，鼓励贴脸大头/胸以上半身中近景与浅景深虚化、1-2 秒物件闪光特写，并放开萌系治愈表情，按同一份输入重算。
+  assert.equal(sha(storyboardPrompt({ durationWindow: { min: 51, max: 69 }, targetDurationSeconds: 60, targetAspectRatio: "16:9", fullStory: {} })), "e6908df1e219ed7dd57abd28162f89f53a8dbf6842af0a9f09664b2833793fbd");
 });
 
 test("角色边界的共用判断规则仍逐字出现在视频版提示词里（防漂移）", () => {
