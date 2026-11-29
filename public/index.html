@@ -19,7 +19,6 @@
     <div class="topbar-actions">
       <div class="model-state" id="modelState"><span class="pulse"></span><span>正在检查模型</span></div>
       <button class="model-settings-button" id="openModelSettings" type="button">模型设置</button>
-      <button class="model-settings-button director-agent-toggle" id="directorAgentToggle" type="button" aria-controls="directorAgentPanel" aria-expanded="false">导演助手</button>
     </div>
   </header>
 
@@ -555,28 +554,71 @@
 
   <footer><span>母题导演台 · MVP</span><span>结构保真，表达原创</span></footer>
 
-  <!-- 导演助手（2026-10-09）：按进度提议下一步，点「确认执行」才执行；对话只在页面内存里，刷新即清空。 -->
-  <aside class="director-agent hidden" id="directorAgentPanel" aria-label="导演助手">
-    <div class="director-agent-head">
-      <div>
-        <p class="eyebrow">DIRECTOR AGENT</p>
-        <h2>导演助手</h2>
-        <p class="director-agent-entry" id="directorAgentEntry"></p>
+  <!-- 右下角悬浮气泡（2026-11-29）：全局入口，点击打开居中大弹窗进行故事规划与局部改稿。 -->
+  <button class="director-agent-fab" id="directorAgentToggle" type="button" aria-controls="directorAgentPanel" aria-expanded="false" aria-label="打开导演助手" title="导演助手 · 故事规划与局部改稿">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v8A2.5 2.5 0 0 1 17.5 17H9l-4.5 3.5V17H6.5A2.5 2.5 0 0 1 4 14.5v-8Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+    <span>导演助手</span>
+  </button>
+
+  <!-- 导演助手大弹窗（2026-11-29）：默认「故事规划」双栏共创，保留「局部改稿」（一句话修改）；状态只在页面内存里，刷新即清空。 -->
+  <div class="modal-backdrop director-agent-backdrop hidden" id="directorAgentPanel" aria-hidden="true">
+    <div class="modal-card director-agent-modal" role="dialog" aria-modal="true" aria-labelledby="directorAgentTitle">
+      <span class="da-glow da-glow-tr" aria-hidden="true"></span>
+      <span class="da-glow da-glow-bl" aria-hidden="true"></span>
+      <div class="director-agent-modal-head">
+        <div class="director-agent-modal-title-group">
+          <div class="director-agent-brand">
+            <p class="eyebrow">DIRECTOR ASSISTANT</p>
+            <h2 id="directorAgentTitle">导演助手</h2>
+          </div>
+          <div class="director-agent-tabs" role="tablist" aria-label="导演助手模式">
+            <button type="button" class="director-agent-tab is-active" data-director-tab="plan" role="tab" aria-selected="true">故事规划</button>
+            <button type="button" class="director-agent-tab" data-director-tab="edit" role="tab" aria-selected="false">局部改稿</button>
+          </div>
+        </div>
+        <div class="director-agent-modal-tools">
+          <button class="outline-button" id="directorPlanCopy" type="button">复制策划</button>
+          <button class="outline-button" id="directorPlanReset" type="button">新建规划</button>
+          <button class="icon-button" id="closeDirectorAgent" type="button" aria-label="关闭导演助手">×</button>
+        </div>
       </div>
-      <button class="icon-button" id="closeDirectorAgent" type="button" aria-label="收起导演助手">×</button>
+
+      <section class="director-plan-pane" id="directorPlanPane">
+        <div class="dp-body" id="directorPlanBody">
+          <div class="dp-chat-col">
+            <div class="dp-universe-bar" id="directorPlanUniverseBar"></div>
+            <div class="dp-messages" id="directorPlanMessages" aria-live="polite"></div>
+            <div class="dp-composer-shell">
+              <div class="dp-quick-row">
+                <button class="outline-button" id="directorPlanBringLeft" type="button">带入左侧已有正文</button>
+                <button class="outline-button" id="directorPlanDelegateAll" type="button">剩下的交给 AI，直接写故事</button>
+              </div>
+              <form class="director-agent-composer" id="directorPlanComposer">
+                <textarea id="directorPlanInput" rows="2" maxlength="1500" placeholder="说说你的故事念头、修改上一条决定，或随时插话讨论…"></textarea>
+                <button class="director-agent-send" id="directorPlanSend" type="submit" aria-label="发送" title="发送"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg></button>
+              </form>
+            </div>
+          </div>
+          <aside class="dp-sheet-col" id="directorPlanSheet" aria-label="实时策划单"></aside>
+        </div>
+        <div class="dp-draft-view hidden" id="directorPlanDraftView"></div>
+      </section>
+
+      <section class="director-edit-pane hidden" id="directorEditPane">
+        <div class="director-edit-head">
+          <p class="director-agent-entry" id="directorAgentEntry"></p>
+          <p class="director-edit-tip">说一句话即可对当前剧情、4.0 分镜或单镜提示词写局部修改稿（如「第 3 场改成雨停了」「A04 别让她回头」）。</p>
+        </div>
+        <ol class="director-agent-steps hidden" id="directorAgentSteps"></ol>
+        <p class="director-agent-busy hidden" id="directorAgentBusy"></p>
+        <div class="director-agent-messages" id="directorAgentMessages" aria-live="polite"></div>
+        <form class="director-agent-composer" id="directorAgentComposer">
+          <textarea id="directorAgentInput" rows="2" maxlength="500" placeholder="说出你要局部修改的内容，例如「把第 2 场台词改短一点」「A02 镜头别仰拍」…"></textarea>
+          <button class="director-agent-send" id="directorAgentSend" type="submit" aria-label="发送" title="发送"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg></button>
+        </form>
+      </section>
     </div>
-    <ol class="director-agent-steps" id="directorAgentSteps"></ol>
-    <p class="director-agent-busy hidden" id="directorAgentBusy"></p>
-    <div class="director-agent-messages" id="directorAgentMessages" aria-live="polite"></div>
-    <div class="director-agent-quick">
-      <button class="outline-button" type="button" data-agent-quick="next">下一步</button>
-      <button class="outline-button" type="button" data-agent-quick="status">现在到哪了</button>
-    </div>
-    <form class="director-agent-composer" id="directorAgentComposer">
-      <textarea id="directorAgentInput" rows="2" maxlength="500" placeholder="跟导演助手说，比如「下一步做什么」「先出主角的参考图」。每发一条会调用一次文本模型。"></textarea>
-      <button class="director-agent-send" id="directorAgentSend" type="submit">发送</button>
-    </form>
-  </aside>
+  </div>
   <script type="module" src="/app.js"></script>
 </body>
 </html>

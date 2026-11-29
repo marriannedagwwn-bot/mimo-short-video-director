@@ -1,0 +1,201 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import { loadAppUi } from "./helpers/app-ui-harness.js";
+
+// 故事规划助手（2026-11-29）UI 集成验证：
+// 1. 顶栏与分镜画布去掉重复的「导演助手」按钮，改由右下角悬浮气泡打开居中大弹窗；
+// 2. 初始化不自动弹出；打开/收起不写任何浏览器存储；
+// 3. 询问卡推荐项不会自动提交；自由改口坍缩旧询问卡；
+// 4. 成稿采纳回填左侧「粘贴完整故事」，触发既有的旧 Run 校验，请求不混入 api() 阶段用量。
+
+function stubFetch(routes = {}) {
+  const requests = [];
+  const fetch = async (path, options = {}) => {
+    const body = options.body ? JSON.parse(options.body) : null;
+    requests.push({ path, body });
+    const handler = routes[path];
+    const answer = typeof handler === "function" ? await handler(body) : await handler;
+    if (!answer) return { ok: false, status: 500, json: async () => ({ ok: false, error: "UI 测试桩：未匹配路由" }) };
+    return { ok: answer.status ? answer.status < 400 : true, status: answer.status || 200, json: async () => answer.json || answer };
+  };
+  return { fetch, requests };
+}
+
+test("UI 布局规范：顶栏与分镜画布去掉旧导演助手按钮，右下角悬浮气泡弹出居中大弹窗且默认不展开", async () => {
+  const html = await fs.readFile(new URL("../public/index.html", import.meta.url), "utf8");
+  const topbarSection = html.split('<div class="topbar-actions">')[1].split("</div>")[0];
+  assert.doesNotMatch(topbarSection, /directorAgentToggle/u);
+  assert.match(html, /class="director-agent-fab" id="directorAgentToggle"/u);
+  assert.match(html, /class="modal-backdrop director-agent-backdrop hidden" id="directorAgentPanel"/u);
+
+  const canvasJs = await fs.readFile(new URL("../public/storyboard-canvas.js", import.meta.url), "utf8");
+  assert.doesNotMatch(canvasJs, /data-sc-agent/u);
+
+  for (const file of ["director-plan-state.js", "director-plan-controller.js", "director-plan-ui.js"]) {
+    const src = await fs.readFile(new URL(`../public/${file}`, import.meta.url), "utf8");
+    assert.equal(/\b(?:localStorage|sessionStorage|indexedDB)\s*\./u.test(src), false, file);
+  }
+
+  const writes = [];
+  const app = await loadAppUi({ storage: { getItem: () => null, setItem: (k) => writes.push(k), removeItem() {} } });
+  app.elements.directorAgentPanel.className = "modal-backdrop director-agent-backdrop hidden";
+  assert.equal(app.elements.directorAgentPanel.classList.contains("hidden"), true);
+  app.setDirectorAgentOpen(true);
+  assert.equal(app.elements.directorAgentPanel.classList.contains("hidden"), false);
+  assert.equal(app.elements.directorAgentPanel.getAttribute("aria-hidden"), "false");
+  assert.equal(app.elements.directorAgentToggle.getAttribute("aria-expanded"), "true");
+  app.setDirectorAgentOpen(false);
+  assert.equal(app.elements.directorAgentPanel.classList.contains("hidden"), true);
+  assert.deepEqual(writes, []);
+});
+
+test("渐进规划全流程：承接左侧宇宙、推荐项不自动提交、可反悔可授权、成稿回填「粘贴完整故事」", async () => {
+  const network = stubFetch({
+    "/api/director-agent/plan/turn": (body) => {
+      if (!body.planState.premise) {
+        return {
+          ok: true,
+          result: {
+            planTurn: {
+              reply: "收到！我们先定核心阻力。",
+              planPatch: {},
+              planState: {
+                schemaVersion: "story_plan_state/1.0",
+                workingTitle: "雨夜的猫",
+                narrativeMode: "dramatic",
+                premise: "阿岚在雨夜帮助小猫",
+                openingPremises: ["刚下起大雨"],
+                confirmed: [{ id: "D1", topic: "起点", statement: "雨夜发现小猫" }],
+                delegated: [],
+                lockedDialogue: [],
+                openTopics: ["核心阻力"],
+                beatPreview: [{ order: 1, label: "开场", summary: "雨夜遇猫", status: "confirmed", approxSeconds: 15 }]
+              },
+              diff: { addedConfirmed: [{ id: "D1", topic: "起点", statement: "雨夜发现小猫" }], updatedConfirmed: [], removedConfirmed: [], addedDelegated: [] },
+              questions: [{
+                id: "Q1",
+                header: "核心阻力",
+                question: "小猫为什么不过来？",
+                allowDelegate: true,
+                options: [
+                  { id: "A", label: "太怕生往里缩", reason: "动作直观", recommended: true },
+                  { id: "B", label: "被水洼挡住", reason: "环境感强", recommended: false }
+                ]
+              }],
+              readiness: { status: "gathering", summary: "还差核心阻力", missingTopics: ["核心阻力"] }
+            }
+          },
+          usage: { calls: 1, promptTokens: 20, completionTokens: 30, totalTokens: 50 }
+        };
+      }
+      return {
+        ok: true,
+        result: {
+          planTurn: {
+            reply: "已记录你的选择，现在可以生成完整故事了。",
+            planPatch: {},
+            planState: {
+              schemaVersion: "story_plan_state/1.0",
+              workingTitle: "雨夜的猫",
+              narrativeMode: "dramatic",
+              premise: "阿岚在雨夜帮助小猫",
+              openingPremises: ["刚下起大雨"],
+              confirmed: [
+                { id: "D1", topic: "起点", statement: "雨夜发现小猫" },
+                { id: "D2", topic: "核心阻力", statement: "太怕生往里缩" }
+              ],
+              delegated: [{ id: "G1", topic: "收尾", scope: "AI 发挥" }],
+              lockedDialogue: ["别怕，毛巾在这。"],
+              openTopics: [],
+              beatPreview: [
+                { order: 1, label: "开场", summary: "雨夜遇猫", status: "confirmed", approxSeconds: 15 },
+                { order: 2, label: "破局", summary: "用干毛巾引出小猫", status: "delegated", approxSeconds: 45 }
+              ]
+            },
+            diff: { addedConfirmed: [{ id: "D2", topic: "核心阻力", statement: "太怕生往里缩" }], updatedConfirmed: [], removedConfirmed: [], addedDelegated: [] },
+            questions: [],
+            readiness: { status: "ready_for_draft", summary: "主干已齐", missingTopics: [] }
+          }
+        },
+        usage: { calls: 1, promptTokens: 25, completionTokens: 35, totalTokens: 60 }
+      };
+    },
+    "/api/director-agent/plan/draft": () => ({
+      ok: true,
+      result: {
+        draft: {
+          title: "雨夜的猫",
+          storyText: "**1　外　楼道口　雨夜　（0–30 秒）**\n\n阿岚蹲在屋檐下递出干毛巾。\n\n> 阿岚：别怕，毛巾在这。",
+          estimatedSeconds: 45,
+          suggestedFixedCharacter: "阿岚，社区修理师，热心细致",
+          suggestedVertical: "治愈系日常动画",
+          dialogueLines: [{ speaker: "阿岚", line: "别怕，毛巾在这。" }],
+          aiFilledDetails: ["补了干毛巾道具"],
+          notes: ["成稿可直接拆镜头"]
+        }
+      },
+      usage: { calls: 1, promptTokens: 40, completionTokens: 60, totalTokens: 100 }
+    })
+  });
+
+  const app = await loadAppUi({ fetch: network.fetch, confirm: () => true });
+  app.browserWorkspaceForTest.adopt({ id: "ws-plan", generation: 1 });
+  app.setSourceLoadingForTest(false);
+  app.setDirectorAgentStartedForTest(true);
+  app.elements.fixedCharacter.value = "阿岚，社区修理师";
+  app.elements.vertical.value = "治愈系日常";
+  app.elements.characterArtStyle.value = "二维日系动画";
+  app.state.modelOverrides = { storyPlanner: { provider: "Gemini", model: "gemini-4-argon", thinkingLevel: "medium" } };
+
+  const ctx = app.directorPlanCreatorContext();
+  assert.equal(ctx.fixedCharacter, "阿岚，社区修理师");
+  assert.equal(ctx.characterArtStyle, "二维日系动画");
+  assert.equal(ctx.targetDurationSeconds, null, "默认按剧情事件自然决定，不再硬按 60 秒");
+
+  // 第一轮输入：出询问卡，推荐项不自动变成已选答案
+  const t1 = await app.sendDirectorPlanTurn({ freeText: "雨夜捡到猫" });
+  assert.equal(t1.questions.length, 1);
+  assert.deepEqual(app.directorPlan.collectActiveAnswers(), [], "推荐项不能未点就自动选中");
+  assert.equal(network.requests[0].body.modelOverrides.storyPlanner.model, "gemini-4-argon");
+  assert.equal(app.state.stageUsage?.storyPlanner, undefined, "规划请求不混入 api() 阶段用量");
+
+  // 选中询问卡选项并提交第二轮
+  app.directorPlan.setQuestionChoice("Q1", {
+    choiceType: "option",
+    selectedOptionId: "A",
+    selectedLabel: "太怕生往里缩"
+  });
+  await app.sendDirectorPlanTurn({ freeText: "", useActiveAnswers: true });
+  assert.equal(app.directorPlan.messages[1].questionCardState, "answered");
+  assert.equal(app.directorPlan.planState.confirmed.length, 2);
+
+  // 生成成稿
+  const draft = await app.requestDirectorPlanDraftNow({ draftFormat: "sceneScript" });
+  assert.equal(draft.title, "雨夜的猫");
+  assert.equal(app.directorPlan.viewMode, "draft");
+  assert.equal(app.directorPlan.usageTotal.calls, 3);
+  assert.equal(app.directorPlan.usageTotal.totalTokens, 210);
+
+  // 采纳填入左侧故事正文：从 video 切回 story/fullStoryText 并回填正文、关闭弹窗
+  app.state.entryMode = "video";
+  app.state.production.runId = "";
+  app.elements.directorAgentPanel.className = "modal-backdrop director-agent-backdrop";
+  const adopted = await app.adoptDirectorPlanDraft({ autoStart: false });
+  assert.equal(adopted, true);
+  assert.equal(app.state.entryMode, "story");
+  assert.equal(app.state.storyMode, "fullStoryText");
+  assert.match(app.elements.storySourceText.value, /阿岚蹲在屋檐下递出干毛巾/u);
+  assert.equal(app.elements.directorAgentPanel.classList.contains("hidden"), true);
+  // 用户已填过的右侧字段不被覆盖
+  assert.equal(app.elements.fixedCharacter.value, "阿岚，社区修理师");
+
+  // 右侧原本空白时，采纳自动补填建议的角色与赛道，不覆写用户选定内容
+  app.elements.fixedCharacter.value = "";
+  app.elements.vertical.value = "";
+  app.state.production.runId = "";
+  const autoAdopted = await app.adoptDirectorPlanDraft({ autoStart: false });
+  assert.equal(autoAdopted, true);
+  assert.equal(app.elements.fixedCharacter.value, "阿岚，社区修理师，热心细致");
+  assert.equal(app.elements.vertical.value, "治愈系日常动画");
+});

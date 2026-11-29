@@ -73,6 +73,29 @@ import { ModelPipelineError } from "./model-errors.js";
 import { DIRECTOR_AGENT_STAGE, ensureDirectorAgentTurnContract, normalizeDirectorAgentTurnInput } from "./director-agent.js";
 import { DIRECTOR_AGENT_SYSTEM_PROMPT, directorAgentRetryPrompt, directorAgentTurnPrompt } from "./director-agent-prompts.js";
 import { DIRECTOR_AGENT_TURN_MODEL_SCHEMA_NAME, directorAgentTurnModelSchema } from "./contracts/director-agent-turn-model-schema.js";
+import { turnAllowsModifyingExistingConfirmed } from "../public/director-plan-state.js";
+import {
+  STORY_PLANNER_STAGE,
+  ensureDirectorPlanDraftContract,
+  ensureDirectorPlanTurnContract,
+  mockDirectorPlanDraft,
+  mockDirectorPlanTurn,
+  normalizeDirectorPlanDraftRequest,
+  normalizeDirectorPlanTurnRequest
+} from "./director-plan.js";
+import {
+  DIRECTOR_PLAN_SYSTEM_PROMPT,
+  directorPlanDraftPrompt,
+  directorPlanDraftRetryPrompt,
+  directorPlanTurnPrompt,
+  directorPlanTurnRetryPrompt
+} from "./director-plan-prompts.js";
+import {
+  DIRECTOR_PLAN_DRAFT_MODEL_SCHEMA_NAME,
+  DIRECTOR_PLAN_TURN_MODEL_SCHEMA_NAME,
+  directorPlanDraftModelSchema,
+  directorPlanTurnModelSchema
+} from "./contracts/director-plan-model-schema.js";
 import { isZhipuGlm53Model } from "./qwen-client.js";
 import { claudeThinkingOffProblem } from "./claude-client.js";
 import { normalizeGeminiThinkingLevel } from "../public/gemini-models.js";
@@ -635,6 +658,121 @@ export class WorkflowService {
         stageKey: DIRECTOR_AGENT_STAGE
       })
     };
+  }
+
+  async _runStoryPlannerJson({ input, prompt, retryPromptBuilder, responseSchema, validate, mockResult }) {
+    if (!this.hasLiveClient) {
+      return {
+        data: validate(mockResult()),
+        metadata: promiseCheckMetadata({
+          provider: "demo",
+          model: "demo",
+          providerCalls: 0,
+          stageKey: STORY_PLANNER_STAGE
+        })
+      };
+    }
+    const settings = this.resolveStage(STORY_PLANNER_STAGE, input);
+    this.assertStageClient(settings, stageLabel(STORY_PLANNER_STAGE));
+    let providerCalls = 0;
+    const rejections = [];
+    const outputLogWriter = this.stageModelOutputLogWriters?.get(STORY_PLANNER_STAGE) || null;
+    const recordAttempt = outputLogWriter?.enabled ? (attempt) => outputLogWriter.recordAttempt(attempt) : null;
+    let result;
+    try {
+      result = await this.modelCallCoordinator.runJson({
+        client: settings.client,
+        request: {
+          prompt,
+          systemPrompt: DIRECTOR_PLAN_SYSTEM_PROMPT,
+          model: settings.model,
+          maxCompletionTokens: settings.maxCompletionTokens,
+          requestTimeoutMs: settings.requestTimeoutMs,
+          ...(settings.thinkingLevel ? { thinkingLevel: settings.thinkingLevel } : {}),
+          responseSchema
+        },
+        provider: settings.provider || "",
+        stage: STORY_PLANNER_STAGE,
+        maxProviderCalls: 2,
+        attemptObserver: async (attempt) => {
+          providerCalls += 1;
+          if (!recordAttempt) return;
+          try {
+            await recordAttempt(attempt);
+          } catch {
+            // 观测失败不改变结论。
+          }
+        },
+        retryTokenLimit,
+        retryPrompt: ({ originalPrompt }) => {
+          const last = rejections[rejections.length - 1];
+          return last?.details?.length ? retryPromptBuilder({ originalPrompt, details: last.details }) : originalPrompt;
+        },
+        validate: (candidate) => {
+          try {
+            return validate(candidate);
+          } catch (error) {
+            if (error instanceof OutputContractError) {
+              rejections.push({ message: error.message, details: Array.isArray(error.details) ? error.details : [] });
+            }
+            throw error;
+          }
+        }
+      });
+    } catch (error) {
+      throw candidateReviewPipelineFailure(error, rejections);
+    }
+    return {
+      data: result,
+      metadata: promiseCheckMetadata({
+        provider: settings.provider || "",
+        model: settings.model || "",
+        providerCalls,
+        rejections,
+        stageKey: STORY_PLANNER_STAGE
+      })
+    };
+  }
+
+  /**
+   * 故事规划助手 · 单轮对话（2026-11-29）：渐进对齐剧情决定并生成 0–3 张询问卡。
+   * 不签发 Artifact、不建任务、不写盘；只在页面内存里推进。
+   */
+  async createDirectorPlanTurn(input) {
+    const turn = normalizeDirectorPlanTurnRequest(input);
+    const allowModifyExisting = turnAllowsModifyingExistingConfirmed(turn.userInput);
+    const { data, metadata } = await this._runStoryPlannerJson({
+      input,
+      prompt: directorPlanTurnPrompt(turn),
+      retryPromptBuilder: directorPlanTurnRetryPrompt,
+      responseSchema: { name: DIRECTOR_PLAN_TURN_MODEL_SCHEMA_NAME, schema: directorPlanTurnModelSchema() },
+      validate: (candidate) => ensureDirectorPlanTurnContract(candidate, {
+        planState: turn.planState,
+        allowModifyExisting
+      }),
+      mockResult: () => mockDirectorPlanTurn(turn)
+    });
+    return { planTurn: data, metadata };
+  }
+
+  /**
+   * 故事规划助手 · 成稿生成与修订（2026-11-29）：产出可直接填入「粘贴完整故事」的成稿。
+   * 经作者审阅并点采纳后才回填左侧正文并进入生产流程。
+   */
+  async createDirectorPlanDraft(input) {
+    const draftInput = normalizeDirectorPlanDraftRequest(input);
+    const { data, metadata } = await this._runStoryPlannerJson({
+      input,
+      prompt: directorPlanDraftPrompt(draftInput),
+      retryPromptBuilder: directorPlanDraftRetryPrompt,
+      responseSchema: { name: DIRECTOR_PLAN_DRAFT_MODEL_SCHEMA_NAME, schema: directorPlanDraftModelSchema() },
+      validate: (candidate) => ensureDirectorPlanDraftContract(candidate, {
+        creatorContext: draftInput.creatorContext,
+        planState: draftInput.planState
+      }),
+      mockResult: () => mockDirectorPlanDraft(draftInput)
+    });
+    return { draft: data, metadata };
   }
 
   /**
@@ -2655,6 +2793,8 @@ function normalizeStageDefaults(stageDefaults = null, fallback = {}) {
     // 导演助手（2026-10-09）：沿用默认文本模型。输出只有一个动作编号加一两句话，
     // 调用时一律关闭思考，8192 足够。新阶段一上线就登记，不重演体检「漏在表外」那一次。
     directorAgent: { provider, model: "", maxCompletionTokens: 8192 },
+    // 故事规划助手（2026-11-29）：渐进剧作共创与成稿，支持全纯文本供应商（含 Gemini 4）。
+    storyPlanner: { provider, model: "", maxCompletionTokens: 32768 },
     // 参考片仿写（2026-10-24）：不跟随默认供应商，固定 Claude Opus 5.5、effort xhigh（10-23 对照实验唯一复现的配置）。
     // Claude 没配置时就是「选了 Claude 但未配置」，在调模型之前 InputError，不自动换 MiMo。
     referenceRewrite: { ...REFERENCE_REWRITE_DEFAULT_SETTING, maxCompletionTokens: null }
@@ -2745,6 +2885,7 @@ function stageLabel(stage) {
     storyQualityRepair: "剧情按问题修改",
     oneSentenceEdit: "一句话修改",
     directorAgent: "导演助手",
+    storyPlanner: "故事规划",
     referenceRewrite: "主题变体"
   })[stage] || stage;
 }

@@ -1,0 +1,158 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "internal://director-plan-turn-strict",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["reply", "planPatch", "questions", "readiness"],
+  "properties": {
+    "reply": { "type": "string", "pattern": "\\S", "maxLength": 1200 },
+    "planPatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "addConfirmed",
+        "updateConfirmed",
+        "removeConfirmed",
+        "addDelegated",
+        "setWorkingTitle",
+        "setNarrativeMode",
+        "setPremise",
+        "setOpeningPremises",
+        "setLockedDialogue",
+        "setOpenTopics",
+        "setBeatPreview"
+      ],
+      "properties": {
+        "addConfirmed": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["topic", "statement"],
+            "properties": {
+              "topic": { "type": "string", "pattern": "\\S", "maxLength": 40 },
+              "statement": { "type": "string", "pattern": "\\S", "maxLength": 300 }
+            }
+          }
+        },
+        "updateConfirmed": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "topic", "statement", "reasonFromAuthor"],
+            "properties": {
+              "id": { "type": "string", "pattern": "\\S", "maxLength": 24 },
+              "topic": { "type": "string", "pattern": "\\S", "maxLength": 40 },
+              "statement": { "type": "string", "pattern": "\\S", "maxLength": 300 },
+              "reasonFromAuthor": { "type": "string", "pattern": "\\S", "maxLength": 300 }
+            }
+          }
+        },
+        "removeConfirmed": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "reasonFromAuthor"],
+            "properties": {
+              "id": { "type": "string", "pattern": "\\S", "maxLength": 24 },
+              "reasonFromAuthor": { "type": "string", "pattern": "\\S", "maxLength": 300 }
+            }
+          }
+        },
+        "addDelegated": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["topic", "scope"],
+            "properties": {
+              "topic": { "type": "string", "pattern": "\\S", "maxLength": 40 },
+              "scope": { "type": "string", "pattern": "\\S", "maxLength": 300 }
+            }
+          }
+        },
+        "setWorkingTitle": { "type": "string", "maxLength": 80 },
+        "setNarrativeMode": { "enum": ["", "dramatic", "slice_of_life"] },
+        "setPremise": { "type": "string", "maxLength": 300 },
+        "setOpeningPremises": {
+          "type": "array",
+          "maxItems": 10,
+          "items": { "type": "string", "pattern": "\\S", "maxLength": 300 }
+        },
+        "setLockedDialogue": {
+          "type": "array",
+          "maxItems": 12,
+          "items": { "type": "string", "pattern": "\\S", "maxLength": 300 }
+        },
+        "setOpenTopics": {
+          "type": "array",
+          "maxItems": 6,
+          "items": { "type": "string", "pattern": "\\S", "maxLength": 40 }
+        },
+        "setBeatPreview": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["order", "label", "summary", "status", "approxSeconds"],
+            "properties": {
+              "order": { "type": "integer", "minimum": 1, "maximum": 32 },
+              "label": { "type": "string", "pattern": "\\S", "maxLength": 40 },
+              "summary": { "type": "string", "pattern": "\\S", "maxLength": 300 },
+              "status": { "enum": ["confirmed", "delegated", "proposed", "open"] },
+              "approxSeconds": { "type": "integer", "minimum": 0, "maximum": 600 }
+            }
+          }
+        }
+      }
+    },
+    "questions": {
+      "type": "array",
+      "maxItems": 3,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "header", "question", "allowDelegate", "options"],
+        "properties": {
+          "id": { "type": "string", "pattern": "\\S", "maxLength": 40 },
+          "header": { "type": "string", "pattern": "\\S", "maxLength": 24 },
+          "question": { "type": "string", "pattern": "\\S", "maxLength": 240 },
+          "allowDelegate": { "type": "boolean" },
+          "options": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 4,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "label", "reason", "recommended"],
+              "properties": {
+                "id": { "type": "string", "pattern": "\\S", "maxLength": 24 },
+                "label": { "type": "string", "pattern": "\\S", "maxLength": 80 },
+                "reason": { "type": "string", "pattern": "\\S", "maxLength": 160 },
+                "recommended": { "type": "boolean" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "readiness": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "summary", "missingTopics"],
+      "properties": {
+        "status": { "enum": ["gathering", "discussing", "ready_for_draft"] },
+        "summary": { "type": "string", "pattern": "\\S", "maxLength": 240 },
+        "missingTopics": {
+          "type": "array",
+          "maxItems": 6,
+          "items": { "type": "string", "pattern": "\\S", "maxLength": 40 }
+        }
+      }
+    }
+  }
+}

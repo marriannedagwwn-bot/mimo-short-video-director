@@ -35,7 +35,9 @@ export const MODEL_OUTPUT_LOG_SCOPES = Object.freeze({
   // 主题变体的剧本格式（2026-10-24）走 coordinator，由 workflow.createScriptVariants 自己接 attemptObserver。
   REFERENCE_REWRITE: "referenceRewrite",
   // 导演助手（2026-10-09）走 coordinator，由 workflow.createDirectorAgentTurn 自己接 attemptObserver。
-  DIRECTOR_AGENT: "directorAgent"
+  DIRECTOR_AGENT: "directorAgent",
+  // 故事规划助手（2026-11-29）走 coordinator，由 workflow.createDirectorPlanTurn / Draft 自己接 attemptObserver。
+  STORY_PLANNER: "storyPlanner"
 });
 
 export async function resolvePrivateModelOutputLogRoot({

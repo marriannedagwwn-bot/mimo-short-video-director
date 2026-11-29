@@ -250,6 +250,13 @@ test("按原文拆场：提示词只有原文没有候选，主角改名与台�
   assert.ok(prompt.includes("**台词只能逐字取自用户故事原文。**"));
   assert.ok(prompt.includes("本片目标约 75 秒，但时长服从原文"));
   assert.ok(prompt.includes('selectedVariantId 固定写 "V1"'));
+  // 不传固定秒数时，拆场 / 候选 / 完整剧情提示词都按剧情事件自然决定，不强行压回 60 秒。
+  const naturalScene = storySceneScriptPrompt({ creatorProfile: profile, visualGuardrails: vg, storySource: fullTextSource });
+  assert.match(naturalScene, /不设固定目标时长，时长完全服从原文事件本身/u);
+  const naturalCandidate = storyEntryCandidatePrompt({ creatorProfile: profile, visualGuardrails: vg, storySource: characterOnlySource });
+  assert.match(naturalCandidate, /不预设固定秒数/u);
+  const naturalFullStory = storyEntryFullStoryPrompt({ creatorProfile: profile, visualGuardrails: vg, variant: signedStoryCandidate().variants[0], storySource: characterOnlySource });
+  assert.match(naturalFullStory, /不设固定目标时长，完全根据剧情事件/u);
   // 共用规则不另抄一份：场次合同、时间轴写法、字段职责与输出结构逐字来自视频版完整剧情提示词。
   const video = fullStoryPrompt({ creatorProfile: profile, visualGuardrails: vg, variant: {}, targetDurationSeconds: 75 });
   assert.ok(prompt.includes(extractSectionExactlyOnce(video, "场次合同：\n", "\n\n输出 fullStory，")));

@@ -113,7 +113,7 @@ export function storyboardCanvasHtml(plan, selected, getItem, e) {
     <header class="sc-head">
       <div class="sc-heading"><button class="sc-back" type="button" data-sc-back>← 返回分场</button>
         <div><h1 tabindex="-1">分镜画布</h1><p>${e(plan.title)} · ${shots.length} 镜 · ${shots.reduce((n, s) => n + s.durationSeconds, 0)} 秒</p></div></div>
-      <div class="sc-actions"><button type="button" class="sc-credit-price" data-sc-credits hidden aria-label="刷新 LibTV 积分"></button><span class="sc-save-state" role="status" aria-live="polite"></span><button type="button" data-sc-retry hidden>重试保存</button><button type="button" data-sc-model>模型设置</button><button type="button" data-sc-agent>导演助手</button><button type="button" data-sc-play>▶ 连播</button></div>
+      <div class="sc-actions"><button type="button" class="sc-credit-price" data-sc-credits hidden aria-label="刷新 LibTV 积分"></button><span class="sc-save-state" role="status" aria-live="polite"></span><button type="button" data-sc-retry hidden>重试保存</button><button type="button" data-sc-model>模型设置</button><button type="button" data-sc-play>▶ 连播</button></div>
     </header>
     ${canvasNavigationHtml()}
     <div class="sc-viewport" tabindex="0" aria-label="镜头画布，可拖动平移，方向键切镜">

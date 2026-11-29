@@ -203,7 +203,7 @@ test("剧情入口也能导出生产包（2026-10-10 起签 3.1 包），时长�
   assert.equal(app.elements.exportStoryTestPackage.disabled, false);
   assert.equal(app.elements.exportStoryPackage.title || "", "");
   app.renderStoryDurationOptions();
-  assert.ok(app.elements.storyDurationTarget.innerHTML.includes("剧情入口没有原片，按 60 秒"));
+  assert.ok(app.elements.storyDurationTarget.innerHTML.includes("按剧情事件自然决定"));
 });
 
 test("剧情准备进度：两步阶段随任务进度更新；粘贴完整故事叫「拆镜头」，第二步是可翻拍镜头", async () => {

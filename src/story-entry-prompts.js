@@ -132,7 +132,7 @@ const STORY_ENTRY_CANDIDATE_JSON_ONLY = `
 
 function storyEntryDurationTarget(input) {
   const target = Number(input.targetDurationSeconds);
-  return Number.isFinite(target) && target > 0 ? Math.round(target) : STORY_DURATION_FALLBACK_SECONDS;
+  return Number.isFinite(target) && target > 0 ? Math.round(target) : null;
 }
 
 // 只用于「只给角色设定」：系统原创一个故事候选，先给用户看。「粘贴完整故事」没有候选这一步，
@@ -166,7 +166,7 @@ export function storyEntryCandidatePrompt(input) {
 - keyDialogueDirections 使用 2 到 3 个非空纯字符串，只写“角色：台词方向”，至少给出主角之外一个实际出场角色的具体台词方向。台词要承担画面单独做不到的事：潜台词、误会、关系变化、对已发生动作的反应，或观众还不知道的信息；不得让配角替观众总结主角的性格或成长。
 - newTask：必填，一句话写主角在本片里做的、或参与的那件具体的事。environmentPressure：必填，一句话写推动或限制这件事的环境条件；没有外部压力时写这件事发生时的时间、天气或空间状态。
 - novelty 写本故事最新鲜的任务、因果结构或关系表达；visualPotential 至少一条必须是固定主角本人的身体动作，而且要幅度大到在一个几秒的镜头里、不看脸只看轮廓就能认出她在做什么。
-- storyOutline 使用 5 到 7 个连续编号的 beat。${window ? `本片目标时长约 ${target} 秒：各拍 estimatedSeconds 合计必须落在 ${window.min}-${window.max} 秒内，靠调整每一拍的长度贴近目标，不要靠增删拍数。` : ""}
+- storyOutline 使用 5 到 7 个连续编号的 beat。${window ? `本片目标时长约 ${target} 秒：各拍 estimatedSeconds 合计必须落在 ${window.min}-${window.max} 秒内，靠调整每一拍的长度贴近目标，不要靠增删拍数。` : "本片不预设固定秒数：完全按每一拍事件、可见动作与情绪停顿自然需要的秒数填写 estimatedSeconds，不要为了凑 60 秒压缩或注水。"}
 - 高潮拍不得首次引入决定性人物、物品、地点、线索或能力；高潮所需事实必须在它之前的拍中建立。`;
 
   return `${STORY_ENTRY_SYSTEM_PROMPT}
@@ -217,6 +217,14 @@ export function storyEntryFullStoryPrompt(input) {
   prompt = replaceExactlyOnce(prompt, "不重新选题，不重新改编原片，也不提前制作分镜。", "不重新选题，也不提前制作分镜。", label);
   prompt = replaceExactlyOnce(prompt, "候选的来源证明、自评分与原片具体场次不作为本片剧情依据；那些字段不需要在 FullStory 再写一遍。", "", label);
   prompt = replaceExactlyOnce(prompt, "更不能为此多造一场戏。原片的片尾卡和署名也不是本片素材。", "更不能为此多造一场戏。", label);
+  if (storyEntryDurationTarget(input) === null) {
+    prompt = replaceExactlyOnce(
+      prompt,
+      "剧情应适合 45-90 秒短视频，默认以 60 秒为目标。合计必须落在 45-90 秒内，默认贴近 60 秒。",
+      "不设固定目标时长，完全根据剧情事件、动作与情绪节奏自然决定每场秒数（不强行按 60 秒或 45-90 秒裁剪或注水）。",
+      label
+    );
+  }
   return prompt;
 }
 
@@ -262,6 +270,9 @@ export function storySceneScriptPrompt(input) {
   const fixedName = extractFixedCharacterName(input.creatorProfile?.fixedCharacter);
   const protagonistName = fixedName ? `「${fixedName}」` : "固定角色";
   const target = storyEntryDurationTarget(input);
+  const durationLine = target
+    ? `- 本片目标约 ${target} 秒，但时长服从原文：先把原文情节完整演出来，再尽量贴近目标；不得为了凑时长删减、压缩或增补原文情节。原文篇幅明显超出或不足时按原文实际需要排时间轴，并在 uncertainties 里说明。总时长由 sceneScript 各场 timeRange 的跨度之和决定，服务端会据此覆盖 targetDurationSeconds。`
+    : "- 本片不设固定目标时长，时长完全服从原文事件本身：按每场实际发生的动作、反应与对白自然排定每场所需秒数，不为了凑 60 秒压缩或注水。总时长由 sceneScript 各场 timeRange 的跨度之和决定，服务端会据此派生 targetDurationSeconds。";
   return `${STORY_ENTRY_SYSTEM_PROMPT}
 
 ${STORY_SCENE_SCRIPT_MARKER}：把用户提供的完整故事拆成可翻拍的分场剧本。故事已经定稿：只做分场和画面化，不改编、不扩写、不总结，也不提前制作分镜。
@@ -305,7 +316,7 @@ ${lineFromSource("- 在两场或更多场次里出镜的角色必须登记进 ch
 
 分场与时长：
 - 按原文的事件顺序分场：地点或时间明显变化时换场，同一地点连续发生的事放在同一场。至少一场，不设固定场数；不要为了凑场数拆碎或合并原文的关键事件。
-- 本片目标约 ${target} 秒，但时长服从原文：先把原文情节完整演出来，再尽量贴近目标；不得为了凑时长删减、压缩或增补原文情节。原文篇幅明显超出或不足时按原文实际需要排时间轴，并在 uncertainties 里说明。总时长由 sceneScript 各场 timeRange 的跨度之和决定，服务端会据此覆盖 targetDurationSeconds。
+${durationLine}
 - 每个必须看见的动作与反应都要留出能演完的时间，不能用「快速完成」跳过原文写到的过程。
 ${line("- timeRange 使用 mm:ss-mm:ss")}
 

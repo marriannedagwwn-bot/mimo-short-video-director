@@ -194,6 +194,8 @@ const STAGE_MODEL_OUTPUT_LOG_SCOPES = [
   MODEL_OUTPUT_LOG_SCOPES.SHOT_VIDEO_PROMPT,
   // 主题变体的剧本格式（2026-10-24）同样走 coordinator，由 workflow 接 attemptObserver。
   MODEL_OUTPUT_LOG_SCOPES.REFERENCE_REWRITE,
+  // 故事规划助手（2026-11-29）同样走 coordinator，由 workflow 接 attemptObserver。
+  MODEL_OUTPUT_LOG_SCOPES.STORY_PLANNER,
   // 一句话修改（2026-10-11）同样走 coordinator，由 workflow 接 attemptObserver。
   MODEL_OUTPUT_LOG_SCOPES.ONE_SENTENCE_EDIT,
   // 导演助手（2026-10-09）同样走 coordinator，由 workflow 接 attemptObserver。
@@ -356,7 +358,7 @@ const routes = {
     // 与 /api/full-story 同规格：候选的 estimatedSeconds 合计决定下游成片长度，
     // 所以目标时长必须在这一阶段就能送到。只进提示词，不写入 Artifact、不参与
     // 派生。这里只拦明显非法的值，不裁决「这个时长合不合适」。
-    if (body?.targetDurationSeconds !== undefined && !isValidStoryDurationSeconds(body.targetDurationSeconds)) {
+    if (body?.targetDurationSeconds != null && !isValidStoryDurationSeconds(body.targetDurationSeconds)) {
       throw new InputError(
         `targetDurationSeconds 必须是 ${STORY_DURATION_MIN_SECONDS}-${STORY_DURATION_MAX_SECONDS} 之间的整数秒`
       );
@@ -367,7 +369,7 @@ const routes = {
     // 用户在「设定创作宇宙」选的目标时长。只进提示词，不写入 Artifact、不参与派生——
     // Artifact 里的 targetDurationSeconds 仍由 deriveFullStoryTargetDuration 从时间轴签发。
     // 这里只拦明显非法的值，不裁决「这个时长合不合适」。
-    if (body?.targetDurationSeconds !== undefined && !isValidStoryDurationSeconds(body.targetDurationSeconds)) {
+    if (body?.targetDurationSeconds != null && !isValidStoryDurationSeconds(body.targetDurationSeconds)) {
       throw new InputError(
         `targetDurationSeconds 必须是 ${STORY_DURATION_MIN_SECONDS}-${STORY_DURATION_MAX_SECONDS} 之间的整数秒`
       );
@@ -434,6 +436,9 @@ const routes = {
   // 导演助手（2026-10-09）：理解对话栏里打的字。只出建议——模型从页面送来的动作清单里选一个编号，
   // 不签发任何东西、不执行任何东西；执行只在用户点卡片上的「确认执行」之后，由页面调原有按钮。
   "/api/director-agent/turn": (body) => workflow.createDirectorAgentTurn(body),
+  // 故事规划助手（2026-11-29）：渐进剧作共创与成稿，同步运行并统计用量，不签发 Artifact。
+  "/api/director-agent/plan/turn": (body) => workflow.createDirectorPlanTurn(body),
+  "/api/director-agent/plan/draft": (body) => workflow.createDirectorPlanDraft(body),
   // 一句话修改（2026-10-11）：按用户在导演助手里说的原话写修改稿。**只出修改稿，不签发任何东西**；
   // 被改的那一份与它的上游由服务端从 Run 里读当前版本，请求里不收任何副本。采纳走
   // /api/production/one-sentence-edit/adopt，由服务端重新应用、核对摘要后签发。
@@ -1135,7 +1140,7 @@ function storyPipelineTaskDefinition({ projectId, runId, input }) {
     prepare: async ({ run }) => {
       const entry = trustedStoryEntryContext(run);
       assertStoryEntryProfileCopy(input, entry);
-      if (input.targetDurationSeconds !== undefined && !isValidStoryDurationSeconds(input.targetDurationSeconds)) {
+      if (input.targetDurationSeconds != null && !isValidStoryDurationSeconds(input.targetDurationSeconds)) {
         throw new InputError(`targetDurationSeconds 必须是 ${STORY_DURATION_MIN_SECONDS}-${STORY_DURATION_MAX_SECONDS} 之间的整数秒`);
       }
       const plan = storyPipelinePlan(entry.storyMode);
@@ -2871,6 +2876,13 @@ function stageDefaultsFor(provider, config) {
     // 导演助手（2026-10-09）：沿用默认文本模型。输出只有一个动作编号加一两句话，
     // 调用时一律关闭思考（src/thinking-override.js），8192 足够。
     directorAgent: stageSetting(provider, source.model, 8192),
+    // 故事规划助手（2026-11-29）：渐进规划与完整故事成稿，保留模型思考能力，上限抬到 ≥32768。
+    storyPlanner: stageSetting(
+      provider,
+      pickModel("storyPlanner", source.model),
+      Math.max(Number(source.maxCompletionTokens) || 0, 32768),
+      pickExtra("storyPlanner")
+    ),
     // 参考片仿写（2026-10-24）：这里只为了让每家各算一份上限（Claude 128000、MiMo 131072）；
     // 非 Gemini 默认路由下固定成 Claude Opus 5.5 xhigh；DEFAULT_LLM_PROVIDER=Gemini 时按规划用 Gemini 4 Argon High。
     referenceRewrite: stageSetting(provider, pickModel("referenceRewrite", source.model), source.maxCompletionTokens, pickExtra("referenceRewrite"))

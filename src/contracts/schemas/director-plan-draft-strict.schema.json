@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "internal://director-plan-draft-strict",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "title",
+    "storyText",
+    "estimatedSeconds",
+    "suggestedFixedCharacter",
+    "suggestedVertical",
+    "dialogueLines",
+    "aiFilledDetails",
+    "notes"
+  ],
+  "properties": {
+    "title": { "type": "string", "pattern": "\\S", "maxLength": 80 },
+    "storyText": { "type": "string", "pattern": "\\S" },
+    "estimatedSeconds": { "type": "integer", "minimum": 10, "maximum": 300 },
+    "suggestedFixedCharacter": { "type": "string", "maxLength": 400 },
+    "suggestedVertical": { "type": "string", "maxLength": 120 },
+    "dialogueLines": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["speaker", "line"],
+        "properties": {
+          "speaker": { "type": "string", "pattern": "\\S", "maxLength": 40 },
+          "line": { "type": "string", "pattern": "\\S", "maxLength": 300 }
+        }
+      }
+    },
+    "aiFilledDetails": {
+      "type": "array",
+      "maxItems": 12,
+      "items": { "type": "string", "pattern": "\\S", "maxLength": 300 }
+    },
+    "notes": {
+      "type": "array",
+      "maxItems": 8,
+      "items": { "type": "string", "pattern": "\\S", "maxLength": 300 }
+    }
+  }
+}

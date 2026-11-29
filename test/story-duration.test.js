@@ -58,9 +58,12 @@ test("两者都取不到或不可解析时返回 null，由调用方决定回退
   assert.equal(resolveSourceDurationSeconds(), null);
 });
 
-test("选「与原片对齐」时解析成原片秒数，取不到则回退 60", () => {
+test("选「与原片对齐」时解析成原片秒数，取不到则回退 60；剧情入口默认按事件决定返回 null", () => {
   assert.equal(resolveStoryDurationTarget(STORY_DURATION_SOURCE, { metadata: { duration: 96 } }), 96);
   assert.equal(resolveStoryDurationTarget(STORY_DURATION_SOURCE, {}), STORY_DURATION_FALLBACK_SECONDS);
+  assert.equal(resolveStoryDurationTarget(STORY_DURATION_SOURCE, { entryMode: "story" }), null);
+  assert.equal(resolveStoryDurationTarget("75", { entryMode: "story" }), 75);
+  assert.equal(storyDurationOptions({ entryMode: "story" })[0].label, "按剧情事件自然决定（不限秒数）");
 });
 
 test("选固定档位时忽略原片时长", () => {

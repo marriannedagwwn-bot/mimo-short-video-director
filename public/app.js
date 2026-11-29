@@ -125,6 +125,15 @@ import { deriveDirectorProgress, directorAgentChosenVariant } from "./director-a
 import { createDirectorAgentController } from "./director-agent-controller.js";
 import { renderDirectorAgentMessages, renderDirectorAgentStatus } from "./director-agent-panel.js";
 import { directorAgentEditTarget } from "./director-agent-actions.js";
+import { DIRECTOR_PLAN_LIMITS, formatDirectorPlanMarkdown } from "./director-plan-state.js";
+import { createDirectorPlanController } from "./director-plan-controller.js";
+import {
+  renderDirectorPlanDraftView,
+  renderDirectorPlanMessages,
+  renderDirectorPlanSheet,
+  renderDirectorPlanUniverseBar,
+  extractDisplayFixedName
+} from "./director-plan-ui.js";
 import { oneSentenceEditConfirmText, oneSentenceEditTargetLabel, oneSentenceEditWhere, renderOneSentenceEditPreview } from "./one-sentence-edit-ui.js";
 import {
   createBrowserWorkspaceClient, creationPreferences, CREATION_PREFERENCES_STORAGE_KEY
@@ -317,6 +326,13 @@ const elements = {
   terminateDirector: $("#terminateDirector"), pauseDirector: $("#pauseDirector"), directorControlHint: $("#directorControlHint"),
   openModelSettings: $("#openModelSettings"), modelSettingsModal: $("#modelSettingsModal"), closeModelSettings: $("#closeModelSettings"),
   directorAgentPanel: $("#directorAgentPanel"), directorAgentToggle: $("#directorAgentToggle"), closeDirectorAgent: $("#closeDirectorAgent"),
+  directorPlanPane: $("#directorPlanPane"), directorEditPane: $("#directorEditPane"),
+  directorPlanUniverseBar: $("#directorPlanUniverseBar"), directorPlanBody: $("#directorPlanBody"),
+  directorPlanMessages: $("#directorPlanMessages"), directorPlanSheet: $("#directorPlanSheet"),
+  directorPlanDraftView: $("#directorPlanDraftView"), directorPlanComposer: $("#directorPlanComposer"),
+  directorPlanInput: $("#directorPlanInput"), directorPlanSend: $("#directorPlanSend"),
+  directorPlanBringLeft: $("#directorPlanBringLeft"), directorPlanDelegateAll: $("#directorPlanDelegateAll"),
+  directorPlanReset: $("#directorPlanReset"), directorPlanCopy: $("#directorPlanCopy"),
   directorAgentEntry: $("#directorAgentEntry"), directorAgentSteps: $("#directorAgentSteps"), directorAgentBusy: $("#directorAgentBusy"),
   directorAgentMessages: $("#directorAgentMessages"), directorAgentComposer: $("#directorAgentComposer"),
   directorAgentInput: $("#directorAgentInput"), directorAgentSend: $("#directorAgentSend"),
@@ -426,6 +442,8 @@ const MODEL_STAGE_DEFS = [
   { key: "shotVideoPrompt", label: "单镜视频提示词", hint: "按分镜批量或单镜起草视频提示词", capability: "文本模型", capabilityKind: "text" },
   // 一句话修改（2026-10-11）：按你在导演助手里说的话写修改稿，只出修改稿，点「采纳」才生效。
   { key: "oneSentenceEdit", label: "一句话修改", hint: "按你在导演助手里说的话写修改稿，只出修改稿", capability: "文本模型", capabilityKind: "text", optional: true },
+  // 故事规划助手（2026-11-29）：渐进式剧作共创与完整成稿，支持全纯文本供应商。
+  { key: "storyPlanner", label: "故事规划", hint: "导演助手里的渐进式故事策划与完整成稿", capability: "文本模型", capabilityKind: "text", optional: true },
   // 导演助手（2026-10-09）：理解对话栏里打的字，只提议下一步；每次调用都关闭思考。用户点对话栏才调用。
   { key: "directorAgent", label: "导演助手", hint: "理解对话栏里打的字，只提议下一步（思考关闭）", capability: "文本模型", capabilityKind: "text", optional: true },
   // 主题变体是 AI 导演的第六步，供应商选项与服务端共用 REFERENCE_REWRITE_PROVIDERS。
@@ -507,6 +525,8 @@ const MODEL_OPTION_CATALOG = {
 // 导演助手（2026-10-09）的对话状态。必须声明在 init() 调用之前：init 的同步部分会经由
 // resetDirectorClientState 等钩子用到它们，声明在后面就是暂时性死区。对话只在页面内存里，刷新即清空。
 const directorAgent = createDirectorAgentController();
+const directorPlan = createDirectorPlanController();
+let directorAgentTab = "plan";
 let directorAgentRefreshTimer = null;
 let directorAgentStarted = false;
 // 导入剧情包（2026-10-10）先设上新 Run、再从服务端读回内容；读回之前页面是半截的（新 Run 已设上，
@@ -514,6 +534,10 @@ let directorAgentStarted = false;
 let storyRunImporting = false;
 let directorAgentMessagesSignature = "";
 let directorAgentLastMessageId = "";
+let directorPlanMessagesSignature = "";
+let directorPlanLastMessageId = "";
+let directorPlanSheetSignature = "";
+let directorPlanRenderedDraftRef = null;
 // 一句话修改（2026-10-11）：修改稿只放在页面内存里，不进任何浏览器存储，刷新即丢（已经花的那次调用不退）。
 // 同一时间只有一份：{ id, status: "writing" | "ready" | "failed", target, variantId, shotId, artifactId,
 // runId, baseRevision, instruction, result, error, usage, adopting }。
@@ -718,7 +742,6 @@ function bindEvents() {
         renderRoute();
       }
     } else if (event.target.closest("[data-sc-model]")) elements.openModelSettings.click();
-    else if (event.target.closest("[data-sc-agent]")) elements.directorAgentToggle.click();
     else handleStoryboardMediaClick(event);
   });
   elements.animationAspectRatio.addEventListener("change", () => handleDefaultAspectRatioChange(elements.animationAspectRatio.value));
@@ -889,6 +912,7 @@ function bindEvents() {
     else if (event.key === "Escape" && !storyboardCanvas && !elements.shotVideoModal.classList.contains("hidden")) closeShotVideoGenerator();
     else if (event.key === "Escape" && !elements.characterImageModal.classList.contains("hidden")) closeCharacterImageGenerator();
     else if (event.key === "Escape" && !elements.locationImageModal.classList.contains("hidden")) closeLocationImageGenerator();
+    else if (event.key === "Escape" && !elements.directorAgentPanel.classList.contains("hidden")) setDirectorAgentOpen(false);
   });
   elements.characterImageRole.addEventListener("change", () => {
     state.characterImageGeneration.selectedIndex = Number(elements.characterImageRole.value) || 0;
@@ -1613,11 +1637,13 @@ async function runStoryEntryWorkflow() {
       elements.empty.classList.add("hidden");
       elements.resultStack.classList.remove("hidden");
       assertWorkspaceCurrent(workspaceEpoch);
+      const storyTargetDuration = resolveStoryDurationTarget(state.storyDurationTarget, { entryMode: STORY_ENTRY_MODE });
       const created = await createDurableTask("storyPipeline", withModelOverrides({
         creatorProfile,
-        targetDurationSeconds: resolveStoryDurationTarget(state.storyDurationTarget, { entryMode: STORY_ENTRY_MODE })
+        ...(Number.isInteger(storyTargetDuration) ? { targetDurationSeconds: storyTargetDuration } : {})
       }));
       task = created.task;
+      document.querySelector("#resultsSection")?.scrollIntoView?.({ behavior: "smooth", block: "start" });
     }
     state.directorTaskId = task.taskId;
     const completed = await waitForDurableTask(task, renderStoryPipelineTaskStatus);
@@ -3871,6 +3897,11 @@ async function generateFullStory({ force = false } = {}) {
   try {
     const candidateLineage = await ensureSelectedVariantArtifact(variant);
     assertWorkspaceCurrent(workspaceEpoch);
+    const resolvedFullStoryDuration = resolveStoryDurationTarget(state.storyDurationTarget, {
+      metadata: state.metadata,
+      sourceScriptReconstruction: state.output.sourceScriptReconstruction,
+      entryMode: state.entryMode
+    });
     const fullStory = await requestProductionArtifact({
       endpoint: "/api/full-story",
       requestBody: {
@@ -3884,13 +3915,9 @@ async function generateFullStory({ force = false } = {}) {
           candidateBinding: lineageDependency(candidateLineage)
         }),
         creatorProfile: profile(),
-        // 只是给模型的目标；Artifact 里的 targetDurationSeconds 仍由服务端从
-        // sceneScript 时间轴派生，模型没打准时页面显示的也是派生出的真实值。
-        targetDurationSeconds: resolveStoryDurationTarget(state.storyDurationTarget, {
-          metadata: state.metadata,
-          sourceScriptReconstruction: state.output.sourceScriptReconstruction,
-          entryMode: state.entryMode
-        })
+        // 只是给模型的目标（剧情入口按事件自然定长时为 null 并省略）；Artifact 里的 targetDurationSeconds
+        // 仍由服务端从 sceneScript 时间轴派生，模型没打准时页面显示的也是派生出的真实值。
+        ...(Number.isInteger(resolvedFullStoryDuration) ? { targetDurationSeconds: resolvedFullStoryDuration } : {})
       },
       artifactId: `fullStory:${variant.id}`,
       artifactType: "fullStory",
@@ -10139,18 +10166,182 @@ function renderDirectorAgent(progress = directorAgentProgressNow()) {
 // 展开状态不保存：长期存储只能放创作宇宙那七项设置。
 function setDirectorAgentOpen(open) {
   elements.directorAgentPanel.classList.toggle("hidden", !open);
+  elements.directorAgentPanel.setAttribute("aria-hidden", open ? "false" : "true");
   document.body.classList.toggle("director-agent-open", open);
   elements.directorAgentToggle.setAttribute("aria-expanded", open ? "true" : "false");
+  if (open) {
+    renderDirectorAgentTabUi();
+    renderDirectorPlan();
+  }
+}
+
+function setDirectorAgentTab(tab) {
+  directorAgentTab = tab === "edit" ? "edit" : "plan";
+  renderDirectorAgentTabUi();
+}
+
+function renderDirectorAgentTabUi() {
+  const isPlan = directorAgentTab !== "edit";
+  elements.directorPlanPane?.classList.toggle("hidden", !isPlan);
+  elements.directorEditPane?.classList.toggle("hidden", isPlan);
+  elements.directorPlanReset?.classList.toggle("hidden", !isPlan);
+  elements.directorPlanCopy?.classList.toggle("hidden", !isPlan);
+  for (const button of elements.directorAgentPanel.querySelectorAll?.("[data-director-tab]") || []) {
+    const active = button.dataset.directorTab === (isPlan ? "plan" : "edit");
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-selected", active ? "true" : "false");
+  }
+  if (isPlan) renderDirectorPlan();
+  else renderDirectorAgent();
+}
+
+function directorPlanCreatorContext() {
+  const base = profile();
+  return {
+    fixedCharacter: base.fixedCharacter || "",
+    vertical: base.vertical || "",
+    constraints: base.constraints || "",
+    characterArtStyle: characterArtStyle() || "",
+    aspectRatio: elements.animationAspectRatio.value || "16:9",
+    targetDurationSeconds: resolveStoryDurationTarget(state.storyDurationTarget, { entryMode: STORY_ENTRY_MODE })
+  };
+}
+
+function renderDirectorPlan({ forceDraftRender = false } = {}) {
+  const creatorContext = directorPlanCreatorContext();
+  renderDirectorPlanUniverseBar(elements.directorPlanUniverseBar, creatorContext);
+
+  const inDraft = directorPlan.viewMode === "draft" && Boolean(directorPlan.draft);
+  elements.directorPlanBody?.classList.toggle("hidden", inDraft);
+  elements.directorPlanDraftView?.classList.toggle("hidden", !inDraft);
+
+  if (inDraft) {
+    if (forceDraftRender || directorPlanRenderedDraftRef !== directorPlan.draft) {
+      directorPlanRenderedDraftRef = directorPlan.draft;
+      renderDirectorPlanDraftView(elements.directorPlanDraftView, directorPlan, creatorContext);
+    }
+    return;
+  }
+
+  directorPlanRenderedDraftRef = null;
+  const active = directorPlan.activeQuestions;
+  const msgSig = JSON.stringify([
+    directorPlan.pendingKind,
+    directorPlan.messages.map((m) => [m.id, m.questionCardState || "", m.answerPreview || ""]),
+    active ? [active.messageId, active.activeIndex, active.selections] : null
+  ]);
+  if (msgSig !== directorPlanMessagesSignature) {
+    directorPlanMessagesSignature = msgSig;
+    const lastId = directorPlan.messages.at(-1)?.id || "";
+    const scrollToEnd = lastId !== directorPlanLastMessageId || Boolean(directorPlan.pendingKind);
+    directorPlanLastMessageId = lastId;
+    renderDirectorPlanMessages(elements.directorPlanMessages, directorPlan, { scrollToEnd });
+  }
+
+  const sheetSig = JSON.stringify([
+    directorPlan.pendingKind,
+    Boolean(directorPlan.draft),
+    directorPlan.planState,
+    directorPlan.usageTotal,
+    creatorContext.targetDurationSeconds
+  ]);
+  if (sheetSig !== directorPlanSheetSignature) {
+    directorPlanSheetSignature = sheetSig;
+    renderDirectorPlanSheet(elements.directorPlanSheet, directorPlan, creatorContext);
+  }
+
+  const busy = Boolean(directorPlan.pendingKind);
+  if (elements.directorPlanSend) elements.directorPlanSend.disabled = busy || !directorAgentStarted;
+  if (elements.directorPlanBringLeft) elements.directorPlanBringLeft.disabled = busy || !String(elements.storySourceText?.value || "").trim();
+  if (elements.directorPlanDelegateAll) {
+    elements.directorPlanDelegateAll.disabled = busy || (!directorPlan.planState.premise && !directorPlan.planState.confirmed.length);
+  }
+}
+
+function updateDirectorPlanCustomChoiceInPlace(inputEl) {
+  const questionId = inputEl.dataset.dpCustom;
+  if (!questionId || !directorPlan.activeQuestions) return;
+  const q = directorPlan.activeQuestions.questions.find((item) => item.id === questionId);
+  if (!q) return;
+  const text = inputEl.value.trim();
+  if (text) {
+    directorPlan.setQuestionChoice(questionId, { choiceType: "custom", text });
+  } else if (directorPlan.activeQuestions.selections[questionId]?.choiceType === "custom") {
+    delete directorPlan.activeQuestions.selections[questionId];
+  }
+  const qcard = inputEl.closest?.(".dp-qcard");
+  if (qcard) {
+    for (const optBtn of qcard.querySelectorAll("[data-dp-option]")) optBtn.classList.remove("is-selected");
+    const delBtn = qcard.querySelector("[data-dp-delegate]");
+    if (delBtn) {
+      delBtn.classList.remove("is-selected");
+      delBtn.textContent = "这项交给 AI 定";
+    }
+    const answeredCount = Object.keys(directorPlan.activeQuestions.selections).length;
+    const total = directorPlan.activeQuestions.questions.length;
+    const submitBtn = qcard.querySelector("[data-dp-qsubmit]");
+    if (submitBtn) {
+      submitBtn.disabled = answeredCount === 0;
+      submitBtn.textContent = `提交本轮选择（${answeredCount}/${total}）`;
+    }
+    const activeTab = qcard.querySelector(`[data-dp-qtab="${directorPlan.activeQuestions.activeIndex}"]`);
+    if (activeTab) activeTab.classList.toggle("is-done", Boolean(directorPlan.activeQuestions.selections[questionId]));
+  }
+}
+
+function updateDirectorPlanDraftInPlace() {
+  const titleInput = elements.directorPlanDraftView?.querySelector?.("#directorPlanDraftTitle");
+  const textArea = elements.directorPlanDraftView?.querySelector?.("#directorPlanDraftText");
+  const charInput = elements.directorPlanDraftView?.querySelector?.("#directorPlanSuggestedCharacter");
+  const verticalInput = elements.directorPlanDraftView?.querySelector?.("#directorPlanSuggestedVertical");
+  if (!textArea) return;
+  directorPlan.updateDraftLocal({
+    title: titleInput ? titleInput.value : undefined,
+    storyText: textArea.value,
+    suggestedFixedCharacter: charInput ? charInput.value : undefined,
+    suggestedVertical: verticalInput ? verticalInput.value : undefined
+  });
+  const normalized = normalizeStoryText(textArea.value);
+  const count = storyTextLength(normalized);
+  const overLimit = count > STORY_SOURCE_TEXT_MAX_CHARS;
+  const countSpan = elements.directorPlanDraftView.querySelector(".dp-draft-stats span");
+  if (countSpan) {
+    countSpan.textContent = `${count} / ${STORY_SOURCE_TEXT_MAX_CHARS} 字`;
+    countSpan.classList.toggle("is-warn", overLimit);
+  }
+  const effectiveChar = String(elements.fixedCharacter?.value || "").trim()
+    || (charInput ? charInput.value.trim() : String(directorPlan.draft?.suggestedFixedCharacter || "").trim());
+  const effectiveVertical = String(elements.vertical?.value || "").trim()
+    || (verticalInput ? verticalInput.value.trim() : String(directorPlan.draft?.suggestedVertical || "").trim());
+  const fixedName = extractDisplayFixedName(effectiveChar);
+  const hasProtagonist = !fixedName || normalized.includes(fixedName);
+  const protagonistSpan = elements.directorPlanDraftView.querySelector("[data-dp-protagonist-status]");
+  if (protagonistSpan) {
+    protagonistSpan.textContent = fixedName
+      ? (hasProtagonist ? `✓ 已含主角「${fixedName}」` : `⚠ 正文未出现主角「${fixedName}」`)
+      : "⚠ 需填写主角设定";
+    protagonistSpan.classList.toggle("is-ok", Boolean(fixedName && hasProtagonist));
+    protagonistSpan.classList.toggle("is-warn", !fixedName || !hasProtagonist);
+  }
+  const busy = directorPlan.pendingKind === "draft";
+  const fillBtn = elements.directorPlanDraftView.querySelector('[data-dp-adopt="fill"]');
+  if (fillBtn) fillBtn.disabled = !normalized || overLimit || busy;
+  const startBtn = elements.directorPlanDraftView.querySelector('[data-dp-adopt="start"]');
+  if (startBtn) startBtn.disabled = !normalized || overLimit || busy || !effectiveChar || !effectiveVertical;
 }
 
 function bindDirectorAgentEvents() {
   // 页面恢复完之前不能发消息（startDirectorAgent 之后由 renderDirectorAgent 打开）。
   elements.directorAgentSend.disabled = true;
+  if (elements.directorPlanSend) elements.directorPlanSend.disabled = true;
   elements.directorAgentToggle.addEventListener("click", () => {
     setDirectorAgentOpen(elements.directorAgentPanel.classList.contains("hidden"));
   });
   elements.closeDirectorAgent.addEventListener("click", () => setDirectorAgentOpen(false));
   elements.directorAgentPanel.addEventListener("click", (event) => {
+    if (event.target === elements.directorAgentPanel) return setDirectorAgentOpen(false);
+    const tabBtn = event.target.closest?.("[data-director-tab]");
+    if (tabBtn) return setDirectorAgentTab(tabBtn.dataset.directorTab);
     const target = event.target.closest?.("[data-agent-confirm], [data-agent-dismiss], [data-agent-chip], [data-agent-quick]");
     if (!target) return;
     if (target.dataset.agentConfirm) return void confirmDirectorAgentCard(target.dataset.agentConfirm);
@@ -10158,6 +10349,136 @@ function bindDirectorAgentEvents() {
     if (target.dataset.agentChip) return directorAgentChoose(target.dataset.agentChip);
     if (target.dataset.agentQuick) return directorAgentQuick(target.dataset.agentQuick);
   });
+
+  elements.directorPlanReset?.addEventListener("click", () => {
+    if (directorPlan.pendingKind) return;
+    if ((directorPlan.messages.length || directorPlan.draft) && !window.confirm("确定清空当前故事规划对话与策划单，重新开始吗？")) return;
+    directorPlan.reset();
+    renderDirectorPlan({ forceDraftRender: true });
+  });
+
+  elements.directorPlanCopy?.addEventListener("click", async () => {
+    const md = formatDirectorPlanMarkdown(directorPlan.planState, directorPlan.draft);
+    try {
+      await navigator.clipboard?.writeText(md);
+      elements.directorPlanCopy.textContent = "已复制";
+      setTimeout(() => { if (elements.directorPlanCopy) elements.directorPlanCopy.textContent = "复制策划"; }, 1600);
+    } catch {
+      window.prompt("复制以下策划单 Markdown：", md);
+    }
+  });
+
+  elements.directorPlanBringLeft?.addEventListener("click", () => {
+    void bringLeftStoryToDirectorPlan();
+  });
+
+  elements.directorPlanDelegateAll?.addEventListener("click", () => {
+    void sendDirectorPlanTurn({
+      freeText: "剩下的未定细节交给你结合右侧设定自己拿主意，直接把完整故事写出来给我看。",
+      useActiveAnswers: true
+    }, { autoDraftAfter: true });
+  });
+
+  elements.directorPlanPane?.addEventListener("click", (event) => {
+    const target = event.target.closest?.(
+      "[data-dp-starter], [data-dp-qtab], [data-dp-option], [data-dp-delegate], [data-dp-qskip], [data-dp-qsubmit], "
+      + "[data-dp-revise], [data-dp-remove-confirmed], [data-dp-remove-delegated], "
+      + "[data-dp-remove-opening], [data-dp-remove-dialogue], [data-dp-draft], "
+      + "[data-dp-view], [data-dp-revise-draft], [data-dp-adopt]"
+    );
+    if (!target) return;
+    if (target.dataset.dpStarter !== undefined) {
+      if (directorPlan.pendingKind || !elements.directorPlanInput) return;
+      elements.directorPlanInput.value = target.dataset.dpStarter;
+      elements.directorPlanInput.focus();
+      return;
+    }
+    if (target.dataset.dpQtab !== undefined) {
+      directorPlan.setActiveQuestionIndex(Number(target.dataset.dpQtab));
+      return renderDirectorPlan();
+    }
+    if (target.dataset.dpOption) {
+      const [questionId, optionId] = target.dataset.dpOption.split(":");
+      directorPlan.setQuestionChoice(questionId, {
+        choiceType: "option",
+        selectedOptionId: optionId,
+        selectedLabel: target.dataset.dpOptionLabel || ""
+      });
+      return renderDirectorPlan();
+    }
+    if (target.dataset.dpDelegate) {
+      directorPlan.setQuestionChoice(target.dataset.dpDelegate, { choiceType: "delegate" });
+      return renderDirectorPlan();
+    }
+    if ("dpQskip" in target.dataset) {
+      directorPlan.skipActiveQuestions();
+      return renderDirectorPlan();
+    }
+    if ("dpQsubmit" in target.dataset) {
+      const freeText = elements.directorPlanInput?.value || "";
+      if (freeText.trim() && elements.directorPlanInput) elements.directorPlanInput.value = "";
+      return void sendDirectorPlanTurn({ freeText, useActiveAnswers: true });
+    }
+    if (target.dataset.dpRevise !== undefined) {
+      if (elements.directorPlanInput) {
+        elements.directorPlanInput.value = `把「${target.dataset.dpRevise}」改成：`;
+        elements.directorPlanInput.focus();
+      }
+      return;
+    }
+    if (target.dataset.dpRemoveConfirmed) {
+      directorPlan.removePlanItem("confirmed", target.dataset.dpRemoveConfirmed);
+      return renderDirectorPlan();
+    }
+    if (target.dataset.dpRemoveDelegated) {
+      directorPlan.removePlanItem("delegated", target.dataset.dpRemoveDelegated);
+      return renderDirectorPlan();
+    }
+    if (target.dataset.dpRemoveOpening !== undefined) {
+      directorPlan.removePlanItem("openingPremise", target.dataset.dpRemoveOpening);
+      return renderDirectorPlan();
+    }
+    if (target.dataset.dpRemoveDialogue !== undefined) {
+      directorPlan.removePlanItem("lockedDialogue", target.dataset.dpRemoveDialogue);
+      return renderDirectorPlan();
+    }
+    if (target.dataset.dpDraft) {
+      return void requestDirectorPlanDraftNow({ draftFormat: target.dataset.dpDraft });
+    }
+    if (target.dataset.dpView) {
+      directorPlan.setViewMode(target.dataset.dpView);
+      return renderDirectorPlan({ forceDraftRender: true });
+    }
+    if ("dpReviseDraft" in target.dataset) {
+      const revInput = elements.directorPlanDraftView?.querySelector?.("#directorPlanRevisionInput");
+      const instruction = String(revInput?.value || "").trim();
+      if (!instruction) return revInput?.focus();
+      return void requestDirectorPlanDraftNow({ draftFormat: "sceneScript", revisionInstruction: instruction });
+    }
+    if (target.dataset.dpAdopt) {
+      return void adoptDirectorPlanDraft({ autoStart: target.dataset.dpAdopt === "start" });
+    }
+  });
+
+  elements.directorPlanPane?.addEventListener("input", (event) => {
+    const customInput = event.target.closest?.("[data-dp-custom]");
+    if (customInput) return updateDirectorPlanCustomChoiceInPlace(customInput);
+    if (["directorPlanDraftTitle", "directorPlanDraftText", "directorPlanSuggestedCharacter", "directorPlanSuggestedVertical"].includes(event.target.id)) {
+      updateDirectorPlanDraftInPlace();
+    }
+  });
+
+  elements.directorPlanComposer?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void submitDirectorPlanInput();
+  });
+  elements.directorPlanInput?.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      void submitDirectorPlanInput();
+    }
+  });
+
   elements.directorAgentComposer.addEventListener("submit", (event) => {
     event.preventDefault();
     void submitDirectorAgentInput();
@@ -10170,14 +10491,143 @@ function bindDirectorAgentEvents() {
   });
 }
 
-// 页面恢复完之后启动：宽屏默认展开，按当前进度打招呼；之后每 1.5 秒兜底刷新一次
-// （展开前体检、按钮状态这类不经过任务轮询的变化靠它接住）。
+// 页面恢复完之后启动：不再默认弹出，由右下角悬浮气泡打开；之后每 1.5 秒兜底刷新一次。
 function startDirectorAgent() {
   if (directorAgentStarted) return;
   directorAgentStarted = true;
-  if ((window.innerWidth || 0) >= 1280 && !onCanvasRoute(state.selectedVariantId)) setDirectorAgentOpen(true);
   refreshDirectorAgentNow();
+  renderDirectorPlan();
   window.setInterval(() => scheduleDirectorAgentRefresh(), 1500);
+}
+
+async function submitDirectorPlanInput() {
+  const text = elements.directorPlanInput?.value || "";
+  if (!directorAgentStarted || !text.trim() || directorPlan.pendingKind) return;
+  elements.directorPlanInput.value = "";
+  await sendDirectorPlanTurn({ freeText: text, useActiveAnswers: true });
+}
+
+async function bringLeftStoryToDirectorPlan() {
+  const raw = String(elements.storySourceText?.value || "").trim();
+  if (!raw || directorPlan.pendingKind) return;
+  await sendDirectorPlanTurn({
+    freeText: `我左侧已经写了下面这段初步想法，请保留我想保留的部分，梳理出策划单，然后只问我还欠缺的关键分叉：\n${raw.slice(0, Math.min(raw.length, DIRECTOR_PLAN_LIMITS.freeTextChars - 80))}`,
+    useActiveAnswers: false
+  });
+}
+
+async function sendDirectorPlanTurn(input, { autoDraftAfter = false } = {}) {
+  const workspaceEpoch = browserWorkspace.epoch;
+  const creatorContext = directorPlanCreatorContext();
+  const payload = directorPlan.beginTurn(input, creatorContext);
+  if (!payload) return null;
+  renderDirectorPlan();
+  try {
+    const response = await requestDirectorPlanEndpoint("/api/director-agent/plan/turn", payload);
+    if (!browserWorkspace.isCurrent(workspaceEpoch)) return null;
+    directorPlan.finishTurn({ planTurn: response.result.planTurn, usage: response.usage });
+    renderDirectorPlan();
+    if (autoDraftAfter) {
+      return await requestDirectorPlanDraftNow({ draftFormat: "sceneScript" });
+    }
+    return response.result.planTurn;
+  } catch (error) {
+    directorPlan.failTurn(error, error?.usage || null);
+    renderDirectorPlan();
+    return null;
+  }
+}
+
+async function requestDirectorPlanDraftNow({ draftFormat = "sceneScript", revisionInstruction = "" } = {}) {
+  const workspaceEpoch = browserWorkspace.epoch;
+  const creatorContext = directorPlanCreatorContext();
+  const payload = directorPlan.beginDraft({ draftFormat, revisionInstruction }, creatorContext);
+  if (!payload) return null;
+  renderDirectorPlan();
+  try {
+    const response = await requestDirectorPlanEndpoint("/api/director-agent/plan/draft", payload);
+    if (!browserWorkspace.isCurrent(workspaceEpoch)) return null;
+    directorPlan.finishDraft({ draft: response.result.draft, usage: response.usage });
+    renderDirectorPlan({ forceDraftRender: true });
+    return response.result.draft;
+  } catch (error) {
+    directorPlan.failDraft(error, error?.usage || null);
+    renderDirectorPlan();
+    return null;
+  }
+}
+
+// 与导演助手同规格：不走 api()，避免把规划对话/成稿的用量混进生产步骤的合计。
+async function requestDirectorPlanEndpoint(route, body) {
+  const workspaceEpoch = browserWorkspace.epoch;
+  const response = await fetch(route, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(withModelOverrides(body))
+  });
+  const data = await response.json().catch(() => ({}));
+  assertWorkspaceCurrent(workspaceEpoch);
+  if (!response.ok || !data.ok) {
+    const error = createApiRequestError(data, response.status, `请求失败（${response.status}）`);
+    error.usage = data.usage || null;
+    throw error;
+  }
+  return { result: data.result, usage: data.usage || null };
+}
+
+async function adoptDirectorPlanDraft({ autoStart = false } = {}) {
+  const draft = directorPlan.draft;
+  if (!draft) return false;
+  const normalized = normalizeStoryText(draft.storyText || "");
+  if (!normalized || storyTextLength(normalized) > STORY_SOURCE_TEXT_MAX_CHARS) return false;
+  if (state.running) return false;
+
+  if (state.entryMode !== STORY_ENTRY_MODE) {
+    if (state.production.runId) {
+      const confirmed = window.confirm("采纳故事并切换到「从剧情开始」会清空当前页面的参考视频结果（服务端会删除当前 Run）。继续吗？");
+      if (!confirmed || !await invalidateGlobalCharacterBoundary("已采纳故事规划成稿并切换入口，原来的生成结果已清空。")) {
+        return false;
+      }
+    }
+    state.entryMode = STORY_ENTRY_MODE;
+  }
+
+  const previousStoryMode = state.storyMode;
+  const previousStoryText = elements.storySourceText.value;
+  state.storyMode = STORY_MODE_FULL_TEXT;
+  elements.storySourceText.value = normalized;
+  applyEntryModeUi();
+  if (await invalidateIfStorySourceChanged() === false) {
+    state.storyMode = previousStoryMode;
+    elements.storySourceText.value = previousStoryText;
+    applyEntryModeUi();
+    validateReady();
+    return false;
+  }
+
+  let profileFilled = false;
+  if (!String(elements.fixedCharacter.value || "").trim() && String(draft.suggestedFixedCharacter || "").trim()) {
+    elements.fixedCharacter.value = String(draft.suggestedFixedCharacter).trim();
+    profileFilled = true;
+  }
+  if (!String(elements.vertical.value || "").trim() && String(draft.suggestedVertical || "").trim()) {
+    elements.vertical.value = String(draft.suggestedVertical).trim();
+    profileFilled = true;
+  }
+  if (profileFilled) {
+    saveProfile();
+    if (state.production.runId && await handleProfileInput() === false) return false;
+  }
+  validateReady();
+
+  if (storyboardCanvas || !elements.storyPage.classList.contains("hidden")) {
+    backToMainResults();
+  }
+  setDirectorAgentOpen(false);
+  if (autoStart) {
+    return runStoryEntryWorkflow();
+  }
+  return true;
 }
 
 function directorAgentQuick(kind) {

@@ -1,0 +1,438 @@
+// 故事规划助手（2026-11-29）的渲染函数：宇宙摘要条、对话与结构化询问卡、
+// 实时策划单、成稿审阅视图（含缺失角色/赛道自动补全框与按事件自然定长展示）。
+import { STORY_SOURCE_TEXT_MAX_CHARS, normalizeStoryText, storyTextLength } from "./story-entry.js";
+import { storyDurationWindow } from "./story-duration.js";
+import { formatStageUsageSuffix } from "./token-usage-format.js";
+
+export function renderDirectorPlanUniverseBar(el, creatorContext) {
+  if (!el) return;
+  const fixedName = extractDisplayFixedName(creatorContext.fixedCharacter);
+  const charSummary = fixedName
+    ? `主角 ${truncate(fixedName, 16)}`
+    : (creatorContext.fixedCharacter
+      ? truncate(creatorContext.fixedCharacter.replace(/\s+/gu, " "), 20)
+      : "主角待定（成稿自动提炼）");
+  const vertical = creatorContext.vertical ? truncate(creatorContext.vertical, 18) : "赛道待定（成稿自动提炼）";
+  const duration = Number.isFinite(Number(creatorContext.targetDurationSeconds)) && Number(creatorContext.targetDurationSeconds) > 0
+    ? `目标约 ${Math.round(Number(creatorContext.targetDurationSeconds))} 秒`
+    : "按事件自然决定";
+  const aspect = creatorContext.aspectRatio || "16:9";
+  const style = creatorContext.characterArtStyle ? ` ${truncate(creatorContext.characterArtStyle, 14)}` : "";
+  const items = [
+    `<span class="dp-universe-item${creatorContext.fixedCharacter ? " is-strong" : ""}">${escapeHtml(charSummary)}</span>`,
+    `<span class="dp-universe-item">${escapeHtml(vertical)}</span>`,
+    `<span class="dp-universe-item">${escapeHtml(duration)}</span>`,
+    `<span class="dp-universe-item">${escapeHtml(`${aspect}${style}`)}</span>`
+  ].join(`<span class="dp-universe-sep" aria-hidden="true">·</span>`);
+  el.innerHTML = `<span class="dp-universe-badge">已承接主页设定</span><div class="dp-universe-items">${items}</div>`;
+}
+
+export function renderDirectorPlanMessages(el, controller, { scrollToEnd = false } = {}) {
+  if (!el) return;
+  const messages = controller.messages;
+  if (!messages.length && !controller.pendingKind) {
+    const starterA = "放学下暴雨，小满想把怕生的小橘猫带去门卫室避雨，想要一点反差萌。";
+    const starterB = "想要一个轻松反转的生活片段，最后大家一起笑出来。";
+    el.innerHTML = `<div class="dp-empty">
+      <p class="dp-empty-eyebrow">PROGRESSIVE STORY PLANNER</p>
+      <h3>从一个模糊念头开始，把故事<em>聊成型</em>。</h3>
+      <p>已承接主页固定角色与画风设定，不再重复提问。每轮只问 1–3 个最影响剧情走向的关键分叉；若「固定角色」或「垂直赛道」还留空，出成稿时会自动提炼一份供微调。</p>
+      <div class="dp-starter-list">
+        <button type="button" class="dp-starter-card" data-dp-starter="${escapeHtml(starterA)}">
+          <span class="dp-starter-tag">雨天偶遇</span>
+          <span class="dp-starter-text">放学下暴雨，小满想把怕生的小橘猫带去门卫室避雨</span>
+          <span class="dp-starter-arrow" aria-hidden="true">→</span>
+        </button>
+        <button type="button" class="dp-starter-card" data-dp-starter="${escapeHtml(starterB)}">
+          <span class="dp-starter-tag">日常反转</span>
+          <span class="dp-starter-text">想要一个轻松反转的生活片段，最后大家一起笑出来</span>
+          <span class="dp-starter-arrow" aria-hidden="true">→</span>
+        </button>
+      </div>
+    </div>`;
+    return;
+  }
+  const active = controller.activeQuestions;
+  const items = messages.map((msg) => messageHtml(msg, active)).join("");
+  const waiting = controller.pendingKind === "turn"
+    ? `<div class="dp-msg dp-msg-agent dp-msg-waiting"><span class="dp-msg-who">故事规划助手</span><p class="dp-msg-body">正在顺着你的想法推演下一轮分叉…</p></div>`
+    : controller.pendingKind === "draft"
+      ? `<div class="dp-msg dp-msg-agent dp-msg-waiting"><span class="dp-msg-who">故事规划助手</span><p class="dp-msg-body">正在按已确认策划单写出完整故事成稿…</p></div>`
+      : "";
+  el.innerHTML = items + waiting;
+  if (scrollToEnd) el.scrollTop = el.scrollHeight;
+}
+
+function messageHtml(msg, activeQuestions) {
+  const who = msg.role === "user" ? "" : msg.role === "error" ? "故事规划助手 · 出错了" : "故事规划助手";
+  const whoHtml = who ? `<span class="dp-msg-who">${escapeHtml(who)}</span>` : "";
+  const body = msg.text ? `<p class="dp-msg-body">${escapeHtml(msg.text)}</p>` : "";
+  const meta = msg.meta ? `<p class="dp-msg-meta">${escapeHtml(msg.meta)}</p>` : "";
+  const qCard = msg.questions?.length ? questionCardHtml(msg, activeQuestions) : "";
+  return `<div class="dp-msg dp-msg-${escapeHtml(msg.role)}">${whoHtml}${body}${qCard}${meta}</div>`;
+}
+
+function questionCardHtml(msg, activeQuestions) {
+  if (msg.questionCardState !== "pending" || !activeQuestions || activeQuestions.messageId !== msg.id) {
+    const label = msg.questionCardState === "answered"
+      ? `✓ 已确认：${msg.answerPreview || "已提交选择"}`
+      : msg.questionCardState === "skipped"
+        ? "已跳过这组问题"
+        : "已改用你的新想法";
+    return `<div class="dp-qcard-collapsed">${escapeHtml(label)}</div>`;
+  }
+
+  const questions = activeQuestions.questions;
+  const activeIdx = Math.max(0, Math.min(questions.length - 1, activeQuestions.activeIndex || 0));
+  const currentQ = questions[activeIdx];
+  const sel = activeQuestions.selections[currentQ.id] || null;
+  const answeredCount = Object.keys(activeQuestions.selections).length;
+
+  const qCountPill = `<span class="dp-qcount-pill">问题 ${activeIdx + 1} / ${questions.length}</span>`;
+  const tabs = questions.length > 1
+    ? `<div class="dp-qhead">${qCountPill}<div class="dp-qtabs" role="tablist">${questions.map((q, index) => {
+      const done = Boolean(activeQuestions.selections[q.id]);
+      const active = index === activeIdx;
+      return `<button type="button" class="dp-qtab${active ? " is-active" : ""}${done ? " is-done" : ""}" data-dp-qtab="${index}">`
+        + `${done ? "<i>✓</i>" : ""}<span>${escapeHtml(q.header)}</span></button>`;
+    }).join("")}</div></div>`
+    : `<div class="dp-qhead">${qCountPill}<span class="dp-qsingle-chip">${escapeHtml(currentQ.header)}</span></div>`;
+
+  const options = currentQ.options.map((opt) => {
+    const selected = sel?.choiceType === "option" && sel.selectedOptionId === opt.id;
+    return `<button type="button" class="dp-option${selected ? " is-selected" : ""}" data-dp-option="${escapeHtml(currentQ.id)}:${escapeHtml(opt.id)}" data-dp-option-label="${escapeHtml(opt.label)}">`
+      + `<span class="dp-option-radio" aria-hidden="true"></span>`
+      + `<span class="dp-option-copy">`
+      + `<span class="dp-option-head"><strong>${escapeHtml(opt.label)}</strong>${opt.recommended ? `<em class="dp-rec-badge">推荐</em>` : ""}</span>`
+      + `<small>${escapeHtml(opt.reason)}</small>`
+      + `</span>`
+      + `</button>`;
+  }).join("");
+
+  const customVal = sel?.choiceType === "custom" ? sel.text : "";
+  const delegated = sel?.choiceType === "delegate";
+  const nextBtn = activeIdx < questions.length - 1
+    ? `<button type="button" class="outline-button dp-qnext" data-dp-qtab="${activeIdx + 1}">下一题 →</button>`
+    : "";
+
+  return `<div class="dp-qcard" data-dp-qcard="${escapeHtml(msg.id)}">
+    ${tabs}
+    <p class="dp-qtitle">${escapeHtml(currentQ.question)}</p>
+    <div class="dp-options">${options}</div>
+    <div class="dp-qcustom">
+      <input type="text" class="dp-qcustom-input" data-dp-custom="${escapeHtml(currentQ.id)}" value="${escapeHtml(customVal)}" placeholder="或者写下你自己的想法…" maxlength="300">
+    </div>
+    <div class="dp-qfooter">
+      <div class="dp-qfooter-left">
+        ${currentQ.allowDelegate ? `<button type="button" class="outline-button dp-delegate-btn${delegated ? " is-selected" : ""}" data-dp-delegate="${escapeHtml(currentQ.id)}">${delegated ? "✓ 这项交给 AI 定" : "这项交给 AI 定"}</button>` : ""}
+        <button type="button" class="text-button" data-dp-qskip>暂跳过</button>
+      </div>
+      <div class="dp-qfooter-right">
+        ${nextBtn}
+        <button type="button" class="primary-button dp-qsubmit" data-dp-qsubmit ${answeredCount ? "" : "disabled"}>提交本轮选择（${answeredCount}/${questions.length}）</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+export function renderDirectorPlanSheet(el, controller, creatorContext) {
+  if (!el) return;
+  const state = controller.planState;
+  const explicitTarget = Number(creatorContext.targetDurationSeconds);
+  const window = Number.isFinite(explicitTarget) && explicitTarget > 0 ? storyDurationWindow(explicitTarget) : null;
+  const beatTotal = (state.beatPreview || []).reduce((sum, b) => sum + (Number(b.approxSeconds) || 0), 0);
+  const lastReadiness = [...controller.messages].reverse().find((m) => m.readiness)?.readiness || null;
+  const hasCore = Boolean(state.premise || state.confirmed.length);
+  const hasAnyPlanData = Boolean(
+    hasCore || state.delegated.length || state.openingPremises.length || state.lockedDialogue.length
+    || state.openTopics.length || state.beatPreview.length
+  );
+  const busy = Boolean(controller.pendingKind);
+  const usageSuffix = controller.usageTotal.calls
+    ? formatStageUsageSuffix({
+      calls: controller.usageTotal.calls,
+      promptTokens: controller.usageTotal.promptTokens,
+      completionTokens: controller.usageTotal.completionTokens,
+      totalTokens: controller.usageTotal.totalTokens,
+      ...(controller.usageTotal.hasCost ? { estimatedCostCny: controller.usageTotal.estimatedCostCny } : {})
+    }, { label: "本次规划" }).replace(/^ · /u, "")
+    : "尚未调用模型 · 0 / 3 项已就绪";
+
+  const modeBadge = state.narrativeMode === "slice_of_life"
+    ? "生活片段型"
+    : state.narrativeMode === "dramatic"
+      ? "剧情冲突型"
+      : "取向待定";
+  const readyHighlight = lastReadiness?.status === "ready_for_draft";
+
+  const headerAction = controller.draft
+    ? `<button type="button" class="dp-slate-pill-btn" data-dp-view="draft">查看成稿 →</button>`
+    : readyHighlight
+      ? `<span class="dp-slate-pill is-ready">已就绪</span>`
+      : `<span class="dp-slate-pill">${state.confirmed.length} / 3 拍</span>`;
+
+  let bodyHtml = "";
+  if (!hasAnyPlanData) {
+    bodyHtml = `<div class="dp-sheet-scroll">
+      <div class="dp-slate-rail">
+        <div class="dp-slate-step is-active">
+          <span class="dp-slate-node">01</span>
+          <div class="dp-slate-step-head"><strong>抛一个念头或场景</strong></div>
+          <p>决定主角当下想做什么、遇见什么麻烦</p>
+        </div>
+        <div class="dp-slate-step is-idle">
+          <span class="dp-slate-node">02</span>
+          <div class="dp-slate-step-head"><strong>拍板 1–3 个关键分叉</strong></div>
+          <p>逐步定下冲突升级、反转或留白方向</p>
+        </div>
+        <div class="dp-slate-step is-idle">
+          <span class="dp-slate-node">03</span>
+          <div class="dp-slate-step-head"><strong>生成完整故事草案</strong></div>
+          <p>锁定台词与节奏，一键拆成可拍镜头</p>
+        </div>
+      </div>
+      <div class="dp-guide-stats">
+        <span>已确认 0</span><span aria-hidden="true">·</span>
+        <span>AI 自主 0</span><span aria-hidden="true">·</span>
+        <span>待决 0</span>
+      </div>
+    </div>`;
+  } else {
+    const confirmedSteps = state.confirmed.map((item) => `<div class="dp-slate-step is-done">
+      <span class="dp-slate-node">✓</span>
+      <div class="dp-slate-step-head">
+        <strong>${escapeHtml(item.topic)}</strong>
+        <div class="dp-slate-ops">
+          <button type="button" class="dp-slate-op-btn" data-dp-revise="${escapeHtml(item.statement)}" title="在输入框改这一条">改</button>
+          <button type="button" class="dp-slate-op-btn" data-dp-remove-confirmed="${escapeHtml(item.id)}" title="移除这条决定">×</button>
+        </div>
+      </div>
+      <p>${escapeHtml(item.statement)}</p>
+    </div>`).join("");
+
+    const pendingStep = state.openTopics.length
+      ? `<div class="dp-slate-step is-active">
+        <span class="dp-slate-node">${String(state.confirmed.length + 1).padStart(2, "0")}</span>
+        <div class="dp-slate-step-head"><strong>待决分叉</strong></div>
+        <div class="dp-tags">${state.openTopics.map((topic) => `<span class="dp-tag">${escapeHtml(topic)}</span>`).join("")}</div>
+      </div>`
+      : "";
+
+    const railHtml = (confirmedSteps || pendingStep)
+      ? `<div class="dp-slate-rail">${confirmedSteps}${pendingStep}</div>`
+      : `<p class="dp-sheet-empty">随着你的回答，这里会逐步记录已拍板决定。</p>`;
+
+    const delegatedHtml = state.delegated.length
+      ? `<section class="dp-sheet-sec">
+        <h5>已授权 AI 自主（${state.delegated.length}）</h5>
+        <ul class="dp-sheet-list">${state.delegated.map((item) => `<li>
+          <div class="dp-sheet-item-text"><b>${escapeHtml(item.topic)}</b><span>${escapeHtml(item.scope)}</span></div>
+          <button type="button" class="dp-slate-op-btn" data-dp-remove-delegated="${escapeHtml(item.id)}" title="收回授权">×</button>
+        </li>`).join("")}</ul>
+      </section>`
+      : "";
+
+    const openingHtml = state.openingPremises.length
+      ? `<section class="dp-sheet-sec"><h5>开场前当前事实</h5><ul class="dp-sheet-list">${state.openingPremises.map((line, index) => `<li>
+        <div class="dp-sheet-item-text"><span>${escapeHtml(line)}</span></div>
+        <button type="button" class="dp-slate-op-btn" data-dp-remove-opening="${index}" title="移除">×</button>
+      </li>`).join("")}</ul></section>`
+      : "";
+
+    const lockedHtml = state.lockedDialogue.length
+      ? `<section class="dp-sheet-sec"><h5>要求保留的台词（采纳后逐字锁定）</h5><ul class="dp-sheet-list">${state.lockedDialogue.map((line, index) => `<li>
+        <div class="dp-sheet-item-text"><span>「${escapeHtml(line)}」</span></div>
+        <button type="button" class="dp-slate-op-btn" data-dp-remove-dialogue="${index}" title="移除">×</button>
+      </li>`).join("")}</ul></section>`
+      : "";
+
+    const beatDurationHint = beatTotal
+      ? (window ? `<small>约 ${beatTotal} 秒（目标 ${window.min}–${window.max} 秒）</small>` : `<small>自然约 ${beatTotal} 秒（按事件定长）</small>`)
+      : "";
+
+    const beatsHtml = state.beatPreview.length
+      ? `<section class="dp-sheet-sec dp-sheet-sec-lined">
+        <h5>脉络预览 ${beatDurationHint}</h5>
+        <ol class="dp-beats">${state.beatPreview.map((beat) => `<li class="dp-beat dp-beat-${escapeHtml(beat.status)}">
+          <div class="dp-beat-head">
+            <span class="dp-beat-num">${String(beat.order).padStart(2, "0")}</span>
+            <strong>${escapeHtml(beat.label)}</strong>
+            <small>约 ${beat.approxSeconds} 秒 · ${beatStatusText(beat.status)}</small>
+          </div>
+          <p>${escapeHtml(beat.summary)}</p>
+        </li>`).join("")}</ol>
+      </section>`
+      : "";
+
+    bodyHtml = `<div class="dp-sheet-scroll">
+      ${state.premise ? `<p class="dp-sheet-premise">${escapeHtml(state.premise)}</p>` : ""}
+      ${lastReadiness?.summary && !readyHighlight ? `<p class="dp-readiness">${escapeHtml(lastReadiness.summary)}</p>` : ""}
+      ${railHtml}
+      ${openingHtml}
+      ${lockedHtml}
+      ${delegatedHtml}
+      ${beatsHtml}
+    </div>`;
+  }
+
+  const ctaToneClass = readyHighlight ? "is-payoff" : hasCore ? "is-dark" : "is-muted";
+  const ctaTitle = controller.draft ? "按最新策划单重写成稿" : "生成完整故事草案";
+  const ctaSub = !hasCore
+    ? "先聊出核心念头后即可一键成稿"
+    : controller.draft
+      ? "保留已拍板方向，重新整理正文与台词"
+      : "按已拍板方向成稿 · 自动补全细节与台词";
+
+  el.innerHTML = `<div class="dp-sheet-head">
+    <div>
+      <span class="dp-sheet-mode">SLATE · ${escapeHtml(modeBadge)}</span>
+      <h4>${escapeHtml(state.workingTitle || "实时策划单")}</h4>
+    </div>
+    ${headerAction}
+  </div>
+  ${bodyHtml}
+  <div class="dp-sheet-footer">
+    <small class="dp-usage-summary">${escapeHtml(usageSuffix)}</small>
+    <div class="dp-sheet-actions">
+      <button type="button" class="dp-slate-cta ${ctaToneClass} dp-generate-draft-btn" data-dp-draft="sceneScript" ${hasCore && !busy ? "" : "disabled"}>
+        <span class="dp-cta-copy">
+          <strong class="dp-cta-title">${escapeHtml(ctaTitle)}</strong>
+          <small class="dp-cta-sub">${escapeHtml(ctaSub)}</small>
+        </span>
+        <span class="dp-cta-arrow" aria-hidden="true">→</span>
+      </button>
+    </div>
+  </div>`;
+}
+
+export function renderDirectorPlanDraftView(el, controller, creatorContext) {
+  if (!el || !controller.draft) return;
+  const draft = controller.draft;
+  const normalized = normalizeStoryText(draft.storyText || "");
+  const charCount = storyTextLength(normalized);
+  const overLimit = charCount > STORY_SOURCE_TEXT_MAX_CHARS;
+  const effectiveCharacter = creatorContext.fixedCharacter || draft.suggestedFixedCharacter || "";
+  const effectiveVertical = creatorContext.vertical || draft.suggestedVertical || "";
+  const fixedName = extractDisplayFixedName(effectiveCharacter);
+  const hasProtagonist = !fixedName || normalized.includes(fixedName);
+  const busy = controller.pendingKind === "draft";
+  const missingCharacter = !String(creatorContext.fixedCharacter || "").trim();
+  const missingVertical = !String(creatorContext.vertical || "").trim();
+  const canStartDirectly = Boolean(normalized && !overLimit && !busy && String(effectiveCharacter).trim() && String(effectiveVertical).trim());
+
+  const suggestedUniverseHtml = (missingCharacter || missingVertical)
+    ? `<section class="dp-suggested-universe">
+      <div class="dp-suggested-head">
+        <strong>已自动补全角色与赛道草案</strong>
+        <small>右侧原本留空，采纳后将只补空位不覆盖已填内容</small>
+      </div>
+      ${missingCharacter ? `<label class="field">
+        <span>固定角色草案</span>
+        <textarea id="directorPlanSuggestedCharacter" rows="3" maxlength="400">${escapeHtml(draft.suggestedFixedCharacter || "")}</textarea>
+      </label>` : ""}
+      ${missingVertical ? `<label class="field">
+        <span>垂直赛道草案</span>
+        <textarea id="directorPlanSuggestedVertical" rows="2" maxlength="120">${escapeHtml(draft.suggestedVertical || "")}</textarea>
+      </label>` : ""}
+    </section>`
+    : "";
+
+  const filledHtml = draft.aiFilledDetails?.length
+    ? draft.aiFilledDetails.map((item) => `<li>${escapeHtml(item)}</li>`).join("")
+    : `<li>无额外自主补充</li>`;
+  const dialogueHtml = draft.dialogueLines?.length
+    ? draft.dialogueLines.map((item) => `<li><b>${escapeHtml(item.speaker)}：</b><span>「${escapeHtml(item.line)}」</span></li>`).join("")
+    : `<li>本稿无台词（纯画面动作表演）</li>`;
+  const notesHtml = draft.notes?.length
+    ? draft.notes.map((item) => `<li>${escapeHtml(item)}</li>`).join("")
+    : "";
+
+  const durationText = Number.isFinite(Number(creatorContext.targetDurationSeconds)) && Number(creatorContext.targetDurationSeconds) > 0
+    ? `预估 ${draft.estimatedSeconds || Math.round(Number(creatorContext.targetDurationSeconds))} 秒`
+    : `按事件估算约 ${draft.estimatedSeconds || 45} 秒`;
+
+  const sidePill = fixedName && hasProtagonist
+    ? `<span class="dp-slate-pill is-ready">台词可锁定</span>`
+    : `<span class="dp-slate-pill is-warn">需核对主角</span>`;
+
+  el.innerHTML = `<div class="dp-draft-shell">
+    <div class="dp-draft-main">
+      <div class="dp-draft-topbar">
+        <button type="button" class="text-button" data-dp-view="plan">← 返回继续规划</button>
+        <div class="dp-draft-stats">
+          <span class="${overLimit ? "is-warn" : ""}">${charCount} / ${STORY_SOURCE_TEXT_MAX_CHARS} 字</span>
+          <span>${escapeHtml(durationText)}</span>
+          <span class="${hasProtagonist ? "is-ok" : "is-warn"}" data-dp-protagonist-status>${fixedName ? (hasProtagonist ? `✓ 已含主角「${escapeHtml(fixedName)}」` : `⚠ 正文未出现主角「${escapeHtml(fixedName)}」`) : "⚠ 需填写主角设定"}</span>
+        </div>
+      </div>
+      <label class="field">
+        <span>故事标题（可直接微调）</span>
+        <input type="text" id="directorPlanDraftTitle" value="${escapeHtml(draft.title || "")}" maxlength="80">
+      </label>
+      <label class="field dp-draft-text-field">
+        <span>故事正文（填入左侧「粘贴完整故事」后，下游将严格按此拆场并逐字保留台词）</span>
+        <textarea id="directorPlanDraftText" rows="14">${escapeHtml(draft.storyText || "")}</textarea>
+      </label>
+      <div class="dp-draft-revise">
+        <input type="text" id="directorPlanRevisionInput" placeholder="哪一段不满意？直接说一句让 AI 局部修改，如「第 3 场节奏收快点，结尾台词改短」" maxlength="600" ${busy ? "disabled" : ""}>
+        <button type="button" class="outline-button" data-dp-revise-draft ${busy ? "disabled" : ""}>${busy ? "改稿中…" : "按意见改稿"}</button>
+      </div>
+    </div>
+    <aside class="dp-draft-side">
+      <div class="dp-sheet-head">
+        <div>
+          <span class="dp-sheet-mode">SLATE · 成稿审阅</span>
+          <h4>成稿核对与送拍</h4>
+        </div>
+        ${sidePill}
+      </div>
+      <div class="dp-sheet-scroll">
+        ${suggestedUniverseHtml}
+        <section class="dp-sheet-sec">
+          <h5>AI 自主补齐的关键细节</h5>
+          <ul class="dp-draft-bullets">${filledHtml}</ul>
+        </section>
+        <section class="dp-sheet-sec">
+          <h5>正文台词一览（采纳后逐字锁定）</h5>
+          <ul class="dp-draft-bullets">${dialogueHtml}</ul>
+        </section>
+        ${notesHtml ? `<section class="dp-sheet-sec"><h5>编剧说明</h5><ul class="dp-draft-bullets">${notesHtml}</ul></section>` : ""}
+      </div>
+      <div class="dp-draft-adopt">
+        <button type="button" class="outline-button dp-adopt-fill-btn" data-dp-adopt="fill" ${!normalized || overLimit || busy ? "disabled" : ""}>仅填入左侧故事正文</button>
+        <button type="button" class="dp-slate-cta is-payoff" data-dp-adopt="start" ${canStartDirectly ? "" : "disabled"}>
+          <span class="dp-cta-copy">
+            <strong class="dp-cta-title">填入并开始拆镜头</strong>
+            <small class="dp-cta-sub">建 Run、签发边界并生成完整剧情</small>
+          </span>
+          <span class="dp-cta-arrow" aria-hidden="true">→</span>
+        </button>
+      </div>
+    </aside>
+  </div>`;
+}
+
+function beatStatusText(status) {
+  return ({ confirmed: "已定", delegated: "AI定", proposed: "建议", open: "待定" })[status] || status;
+}
+
+export function extractDisplayFixedName(fixedCharacter = "") {
+  const raw = String(fixedCharacter || "").trim();
+  if (!raw) return "";
+  const first = raw.split(/[\n，,。；;：:（(]/u)[0]?.trim() || "";
+  return first.slice(0, 20);
+}
+
+function truncate(text, max) {
+  const value = String(text || "").trim();
+  return value.length > max ? `${value.slice(0, Math.max(0, max - 1))}…` : value;
+}
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}

@@ -32,6 +32,14 @@ const directorAgentTurnSchema = JSON.parse(fs.readFileSync(
   new URL("./schemas/director-agent-turn-strict.schema.json", import.meta.url),
   "utf8"
 ));
+const directorPlanTurnSchema = JSON.parse(fs.readFileSync(
+  new URL("./schemas/director-plan-turn-strict.schema.json", import.meta.url),
+  "utf8"
+));
+const directorPlanDraftSchema = JSON.parse(fs.readFileSync(
+  new URL("./schemas/director-plan-draft-strict.schema.json", import.meta.url),
+  "utf8"
+));
 const ajv = new Ajv2020({
   allErrors: true,
   strict: true,
@@ -46,6 +54,8 @@ const validateStoryQualityReview = ajv.compile(storyQualityReviewSchema);
 const validateStoryCandidateReview = ajv.compile(storyCandidateReviewSchema);
 const validateFullStoryPromiseCheck = ajv.compile(fullStoryPromiseCheckSchema);
 const validateDirectorAgentTurn = ajv.compile(directorAgentTurnSchema);
+const validateDirectorPlanTurn = ajv.compile(directorPlanTurnSchema);
+const validateDirectorPlanDraft = ajv.compile(directorPlanDraftSchema);
 const validateStoryCandidate = ajv.compile({
   $schema: storyCandidatesSchema.$schema,
   $id: "internal://story-candidate-strict",
@@ -186,6 +196,29 @@ export function validateDirectorAgentTurnStrict(value) {
   return validateStrictContract(validateDirectorAgentTurn, value, {
     codePrefix: "DIRECTOR_AGENT_TURN_SCHEMA",
     label: "Director Agent Turn"
+  });
+}
+
+// 故事规划助手每轮对话与完整成稿。给模型做约束解码的 Schema 从这两份派生（director-plan-model-schema.js）。
+export function directorPlanTurnStrictSchema() {
+  return structuredClone(directorPlanTurnSchema);
+}
+
+export function validateDirectorPlanTurnStrict(value) {
+  return validateStrictContract(validateDirectorPlanTurn, value, {
+    codePrefix: "DIRECTOR_PLAN_TURN_SCHEMA",
+    label: "Director Plan Turn"
+  });
+}
+
+export function directorPlanDraftStrictSchema() {
+  return structuredClone(directorPlanDraftSchema);
+}
+
+export function validateDirectorPlanDraftStrict(value) {
+  return validateStrictContract(validateDirectorPlanDraft, value, {
+    codePrefix: "DIRECTOR_PLAN_DRAFT_SCHEMA",
+    label: "Director Plan Draft"
   });
 }
 

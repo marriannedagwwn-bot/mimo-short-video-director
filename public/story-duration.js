@@ -45,27 +45,30 @@ export function resolveSourceDurationSeconds({ metadata = null, sourceScriptReco
   return latest > 0 ? latest : null;
 }
 
-// 把控件选项解析成实际秒数。选「与原片对齐」但原片时长不可得时回退到 60。
+// 把控件选项解析成实际秒数。
+// - 参考视频入口选「与原片对齐」时解析成原片秒数，取不到回退到 60；
+// - 「从剧情开始」默认「按剧情事件自然决定」（返回 null，不强行压成 60 秒），
+//   仅当用户显式选中固定档位（45/60/75/90）时才返回整数秒。
 export function resolveStoryDurationTarget(selection, context = {}) {
   if (selection !== STORY_DURATION_SOURCE) {
     const preset = Number(selection);
     if (Number.isInteger(preset) && STORY_DURATION_PRESETS.includes(preset)) return preset;
-    return STORY_DURATION_FALLBACK_SECONDS;
+    return context.entryMode === "story" ? null : STORY_DURATION_FALLBACK_SECONDS;
   }
-  if (context.entryMode === "story") return STORY_DURATION_FALLBACK_SECONDS;
+  if (context.entryMode === "story") return null;
   return resolveSourceDurationSeconds(context) ?? STORY_DURATION_FALLBACK_SECONDS;
 }
 
 // 下拉选项。「与原片对齐」的标签带上实际秒数，让用户在生成前就知道会得到多长。
-// 「从剧情开始」没有原片：选这一项实际按 60 秒走，标签直接说出来，不让用户以为对齐了什么。
+// 「从剧情开始」没有原片：第一项改为「按剧情事件自然决定」，不再强行写按 60 秒走。
 export function storyDurationOptions(context = {}) {
   const sourceSeconds = context.entryMode === "story" ? null : resolveSourceDurationSeconds(context);
   return [
     {
       value: STORY_DURATION_SOURCE,
-      seconds: sourceSeconds ?? STORY_DURATION_FALLBACK_SECONDS,
+      seconds: context.entryMode === "story" ? null : (sourceSeconds ?? STORY_DURATION_FALLBACK_SECONDS),
       label: context.entryMode === "story"
-        ? `与原片对齐（剧情入口没有原片，按 ${STORY_DURATION_FALLBACK_SECONDS} 秒）`
+        ? "按剧情事件自然决定（不限秒数）"
         : sourceSeconds ? `与原片对齐 · ${sourceSeconds} 秒` : "与原片对齐"
     },
     ...STORY_DURATION_PRESETS.map((seconds) => ({ value: String(seconds), seconds, label: `${seconds} 秒` }))
