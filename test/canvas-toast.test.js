@@ -1,0 +1,148 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  TOAST_DURATIONS,
+  normalizeToastTone,
+  classifyShotVideoToast,
+  toastIconMarkup,
+  createCanvasToastController
+} from "../public/canvas-toast.js";
+
+function makeFakeElement(tag = "div") {
+  const listeners = new Map();
+  const children = [];
+  const attributes = new Map();
+  let html = "";
+  let text = "";
+  const el = {
+    tagName: tag.toUpperCase(),
+    className: "",
+    dataset: {},
+    children,
+    parent: null,
+    get innerHTML() { return html; },
+    set innerHTML(v) { html = String(v); },
+    get textContent() { return text; },
+    set textContent(v) { text = String(v); },
+    setAttribute(name, value) { attributes.set(name, String(value)); },
+    getAttribute(name) { return attributes.get(name) ?? null; },
+    append(...nodes) {
+      for (const n of nodes) {
+        n.parent = el;
+        children.push(n);
+      }
+    },
+    remove() {
+      if (!el.parent) return;
+      const idx = el.parent.children.indexOf(el);
+      if (idx >= 0) el.parent.children.splice(idx, 1);
+      el.parent = null;
+    },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    dispatchEvent(event) {
+      for (const fn of [...(listeners.get(event.type) || [])]) fn(event);
+    }
+  };
+  return el;
+}
+
+test("classifyShotVideoToast 过滤被动就绪文案，并按镜头编号归并进度与结果", () => {
+  assert.equal(normalizeToastTone("ready"), "success");
+  assert.equal(normalizeToastTone("active"), "loading");
+  assert.equal(normalizeToastTone("warn"), "warn");
+  assert.equal(normalizeToastTone("error"), "error");
+  assert.equal(normalizeToastTone(""), "");
+
+  assert.deepEqual(classifyShotVideoToast("", "", { shotId: "A01" }), { action: "dismiss", key: "shot-video:A01" });
+  assert.deepEqual(
+    classifyShotVideoToast("全能参考已就绪：4 图、0 视频、0 音频。", "", { shotId: "A01" }),
+    { action: "dismiss", key: "shot-video:A01" }
+  );
+  assert.deepEqual(
+    classifyShotVideoToast("正在校验视频参考素材…", "active", { shotId: "A01" }),
+    { action: "ignore" }
+  );
+
+  assert.deepEqual(
+    classifyShotVideoToast("正在生成镜头视频 · doubao-seedance-2-0", "active", { shotId: "A01" }),
+    { action: "show", key: "shot-video:A01", tone: "loading", message: "A01 · 正在生成镜头视频 · doubao-seedance-2-0" }
+  );
+  assert.deepEqual(
+    classifyShotVideoToast("A01 生成完成", "ready", { shotId: "A01" }),
+    { action: "show", key: "shot-video:A01", tone: "success", message: "A01 生成完成" }
+  );
+  assert.match(toastIconMarkup("success"), /#52c41a/);
+  assert.match(toastIconMarkup("error"), /#ff4d4f/);
+  assert.match(toastIconMarkup("warn"), /#faad14/);
+  assert.match(toastIconMarkup("loading"), /sc-toast-spinner/);
+});
+
+test("createCanvasToastController 支持同 key 就地更新、定时关闭、上限淘汰与安全文本转义", () => {
+  const prevDocument = globalThis.document;
+  globalThis.document = { createElement: tag => makeFakeElement(tag) };
+
+  try {
+    const container = makeFakeElement("div");
+    let nextTimerId = 1;
+    const timers = new Map();
+    const setTimer = (fn, ms) => {
+      const id = nextTimerId++;
+      timers.set(id, { fn, ms });
+      return id;
+    };
+    const clearTimer = id => { timers.delete(id); };
+
+    const ctrl = createCanvasToastController({ container, maxVisible: 3, setTimer, clearTimer });
+
+    // 1. 同 key 进度条更新不重复堆叠，且 loading 不自动关闭
+    const id1 = ctrl.show({ key: "shot-video:A01", tone: "active", message: "A01 · 正在生成镜头视频" });
+    assert.equal(timers.size, 0);
+    assert.equal(ctrl.list().length, 1);
+
+    // 重复相同文案不触发重建
+    const id1Same = ctrl.show({ key: "shot-video:A01", tone: "active", message: "A01 · 正在生成镜头视频" });
+    assert.equal(id1Same, id1);
+    assert.equal(container.children.length, 1);
+
+    // 转成 success 后安排自动关闭定时器
+    ctrl.show({ key: "shot-video:A01", tone: "ready", message: "A01 · 已生成 1 条视频候选" });
+    assert.equal(container.children.length, 1);
+    assert.equal(container.children[0].dataset.tone, "success");
+    assert.equal(timers.size, 1);
+    const [timerId, timerEntry] = [...timers.entries()][0];
+    assert.equal(timerEntry.ms, TOAST_DURATIONS.success);
+    timers.delete(timerId);
+    timerEntry.fn();
+    assert.equal(ctrl.list().length, 0);
+    assert.equal(container.children.length, 0);
+
+    // 2. 无 key 的重复文案去重，不同消息堆叠并在超限时优先淘汰非 loading
+    ctrl.show({ key: "keep", tone: "active", message: "A02 · 生成中" });
+    ctrl.show({ tone: "error", message: "<img src=x onerror=alert(1)>" });
+    ctrl.show({ tone: "error", message: "<img src=x onerror=alert(1)>" });
+    assert.equal(ctrl.list().length, 2);
+    const textEl = container.children[1].children[1];
+    assert.equal(textEl.textContent, "<img src=x onerror=alert(1)>");
+    assert.equal(textEl.innerHTML, "");
+
+    ctrl.show({ tone: "warn", message: "警告 1" });
+    ctrl.show({ tone: "ready", message: "完成 2" });
+    assert.equal(ctrl.list().length, 3);
+    assert.equal(ctrl.list()[0].key, "keep", "loading 提示在淘汰非 loading 时保留");
+
+    // 3. 手动点击关闭与 clear
+    const closeBtn = container.children[1].children[2];
+    closeBtn.dispatchEvent({ type: "click" });
+    assert.equal(ctrl.list().length, 2);
+
+    ctrl.clear();
+    assert.equal(ctrl.list().length, 0);
+    assert.equal(container.children.length, 0);
+    assert.equal(timers.size, 0);
+  } finally {
+    globalThis.document = prevDocument;
+  }
+});

@@ -237,26 +237,74 @@
         </div>
         <div class="story-control-card">
           <div id="selectedVariantSummary" class="selected-variant-summary"></div>
-          <p class="story-status" id="storyStatus"></p>
-          <div class="director-controls" id="fullStoryControls" role="group" aria-label="完整剧情生成控制">
-            <button class="primary-button" id="generateFullStory" type="button">
-              <span aria-live="polite">生成完整剧情</span>
-              <svg id="fullStoryStartArrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-5-5 5 5-5 5"/></svg>
-            </button>
-            <button class="director-icon-button hidden" id="terminateFullStory" type="button" aria-label="终止本次完整剧情生成" title="终止本次完整剧情生成" disabled>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1"/></svg>
-            </button>
-            <button class="director-icon-button hidden" id="pauseFullStory" type="button" aria-label="暂停生成完整剧情" title="暂停生成完整剧情" aria-describedby="fullStoryControlHint" disabled>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6v12M16 6v12"/></svg>
-            </button>
+          <div class="slate-rail" id="storySlateRail">
+            <div class="slate-step is-active" id="storyStepFullStory">
+              <span class="slate-node" aria-hidden="true">
+                <span class="slate-node-num">01</span>
+                <svg class="slate-node-check" viewBox="0 0 24 24"><path d="m5 12.5 4.2 4.2L19 7"/></svg>
+              </span>
+              <div class="slate-step-body">
+                <div class="slate-ledger-top">
+                  <span class="slate-ledger-title" id="storyStepFullStoryTitle">完整剧情</span>
+                  <button class="slate-rerun" id="rerunFullStory" type="button">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5"/></svg>
+                    <span>重做</span>
+                  </button>
+                </div>
+                <div class="director-controls" id="fullStoryControls" role="group" aria-label="完整剧情生成控制">
+                  <button class="primary-button slate-cta" id="generateFullStory" type="button">
+                    <span class="slate-cta-title" aria-live="polite">生成完整剧情</span>
+                    <small class="slate-cta-sub" id="fullStoryButtonSub"></small>
+                    <svg id="fullStoryStartArrow" class="slate-cta-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-5-5 5 5-5 5"/></svg>
+                  </button>
+                  <button class="director-icon-button hidden" id="terminateFullStory" type="button" aria-label="终止本次完整剧情生成" title="终止本次完整剧情生成" disabled>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1"/></svg>
+                  </button>
+                  <button class="director-icon-button hidden" id="pauseFullStory" type="button" aria-label="暂停生成完整剧情" title="暂停生成完整剧情" aria-describedby="fullStoryControlHint" disabled>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6v12M16 6v12"/></svg>
+                  </button>
+                </div>
+                <p class="director-control-hint hidden" id="fullStoryControlHint">暂停会断开当前请求；继续会重新生成完整剧情，可能再次计费。终止会保留已有结果。</p>
+                <p class="story-status" id="storyStatus"></p>
+              </div>
+            </div>
+
+            <div class="slate-step is-locked" id="storyStepAnimation">
+              <span class="slate-node" aria-hidden="true">
+                <span class="slate-node-num">02</span>
+                <svg class="slate-node-check" viewBox="0 0 24 24"><path d="m5 12.5 4.2 4.2L19 7"/></svg>
+              </span>
+              <div class="slate-step-body">
+                <div class="slate-ledger-top">
+                  <span class="slate-ledger-title" id="storyStepAnimationTitle">动画分镜</span>
+                  <button class="slate-rerun" id="rerunAnimationPlan" type="button">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5"/></svg>
+                    <span>重做</span>
+                  </button>
+                </div>
+                <p class="slate-locked-sub" id="storyStepAnimationLockedHint">先完成完整剧情</p>
+                <div class="story-music-control hidden" id="storyMusicControl" aria-hidden="true"></div>
+                <button class="outline-button animation-button slate-cta" id="generateAnimationPlan" type="button" disabled>生成动画镜头生产包</button>
+                <p class="story-status" id="animationStatus"></p>
+              </div>
+            </div>
+
+            <div class="slate-step is-active hidden" id="storyStepCanvas">
+              <span class="slate-node" aria-hidden="true">
+                <span class="slate-node-num">03</span>
+              </span>
+              <div class="slate-step-body">
+                <button class="primary-button slate-cta is-payoff hidden" id="openStoryboardCanvas" type="button">
+                  <span class="slate-cta-title">进入分镜画布</span>
+                  <small class="slate-cta-sub">剧情与分镜已就绪 · 开始逐镜制作</small>
+                  <svg class="slate-cta-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-5-5 5 5-5 5"/></svg>
+                </button>
+              </div>
+            </div>
           </div>
-          <p class="director-control-hint hidden" id="fullStoryControlHint">暂停会断开当前请求；继续会重新生成完整剧情，可能再次计费。终止会保留已有结果。</p>
-          <p class="story-status" id="animationStatus"></p>
-          <div class="story-music-control" id="storyMusicControl"></div>
-          <button class="outline-button animation-button" id="generateAnimationPlan" type="button" disabled>生成动画镜头生产包</button>
-          <button class="primary-button hidden" id="openStoryboardCanvas" type="button">进入分镜画布 →</button>
-          <div class="story-export-actions">
-            <button class="outline-button" id="exportStoryPackage" type="button" disabled>导出当前生产包 JSON</button>
+          <div class="story-export-actions slate-footer hidden" id="storyExportFooter">
+            <span class="slate-footer-summary" id="storyFooterSummary"></span>
+            <button class="outline-button slate-export-btn" id="exportStoryPackage" type="button" disabled>导出 JSON</button>
           </div>
         </div>
       </div>
@@ -273,6 +321,7 @@
   <main id="storyboardCanvasPage" class="hidden" aria-label="分镜制作">
     <div id="storyboardCanvasHost"></div>
     <div id="canvasNotice" role="status" hidden></div>
+    <div id="canvasToastStack" class="sc-toast-stack" role="region" aria-label="状态通知" aria-live="polite"></div>
   </main>
 
   <div class="modal-backdrop hidden" id="characterImageModal" aria-hidden="true">

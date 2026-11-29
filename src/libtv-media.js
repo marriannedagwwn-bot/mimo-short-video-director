@@ -7,6 +7,19 @@ import { withLibTv } from "./libtv-connection.js";
 import { geminiImageAspectRatioFromSize } from "../public/gemini-image-models.js";
 
 const digest = value => createHash("sha256").update(value).digest("hex");
+function libTvNodeName(baseLabel, idempotencyKey, { preserveExtension = false } = {}) {
+  const tag = digest(String(idempotencyKey || "")).slice(0, 8);
+  const raw = String(baseLabel || "node").trim() || "node";
+  if (preserveExtension) {
+    const match = /^(.*?)(\.[a-z0-9]{1,8})$/iu.exec(raw);
+    if (match) {
+      const stem = match[1].slice(0, 64).trim() || "node";
+      return `${stem}-${tag}${match[2]}`;
+    }
+  }
+  const stem = raw.slice(0, 64).trim() || "node";
+  return `${stem}-${tag}`;
+}
 const timeoutMs = 20 * 60000;
 const partSize = 5 * 1024 * 1024;
 function remoteUrl(raw, upload = false) {
@@ -34,7 +47,14 @@ export async function attachLibTvMedia(call, projectId, bytes, filename, mediaTy
     await response.arrayBuffer();
   }
   const done = await call("upload_complete", { path: ticket.path, upload_id: ticket.uploadId });
-  const args = { projectId, name: filename, fileRef: done.file_ref, mediaType, idempotencyKey: key + "-" + sha1 };
+  const idempotencyKey = key + "-" + sha1;
+  const args = {
+    projectId,
+    name: libTvNodeName(filename, idempotencyKey, { preserveExtension: true }),
+    fileRef: done.file_ref,
+    mediaType,
+    idempotencyKey
+  };
   for (;;) {
     signal.throwIfAborted();
     const receipt = await call("upload_media", args);
@@ -118,8 +138,9 @@ export const libTvImageClient = {
       for (let i = 0; i < request.count; i++) {
         await beforeDurableProviderCall("libtv_image_" + i, timeoutMs);
         currentDurableTaskContext()?.providerRequestStarted?.();
-        const receipt = await call("create_node", { projectId, name: "参考图 " + (i + 1), nodeType: "image", model: contract.model, prompt, params,
-          left: refs, run: true, idempotencyKey: key + "-image-" + i });
+        const imageKey = key + "-image-" + i;
+        const receipt = await call("create_node", { projectId, name: libTvNodeName("参考图 " + (i + 1), imageKey), nodeType: "image", model: contract.model, prompt, params,
+          left: refs, run: true, idempotencyKey: imageKey });
         const res = await readLibTvGeneration(call, projectId, receipt, signal);
         const bytes = Buffer.from(await res.arrayBuffer());
         const mime = bytes.subarray(0,4).equals(Buffer.from([137,80,78,71])) ? "image/png" : bytes[0] === 255 && bytes[1] === 216 ? "image/jpeg"
@@ -159,9 +180,11 @@ export async function generateLibTvVideo(request, runId, uploaded = new Map(), a
     await assertCurrent();
     await beforeDurableProviderCall("libtv_video_submit", timeoutMs);
     currentDurableTaskContext()?.providerRequestStarted?.();
-    const receipt = await call("generate_video", { projectId, name: request.parameters.shotId, model: contract.model,
+    const videoKey = key + "-video-" + request.parameters.candidateIndex;
+    const candidateNumber = (Number(request.parameters.candidateIndex) || 0) + 1;
+    const receipt = await call("generate_video", { projectId, name: libTvNodeName(request.parameters.shotId + "-" + candidateNumber, videoKey), model: contract.model,
       prompt: [...lines, request.prompt].join("\n"), params, run: true, intent, referenceImageNodes: refs.image, referenceVideoNodes: refs.video,
-      referenceAudioNodes: refs.audio, idempotencyKey: key + "-video-" + request.parameters.candidateIndex });
+      referenceAudioNodes: refs.audio, idempotencyKey: videoKey });
     const response = await readLibTvGeneration(call, projectId, receipt, signal);
     await assertCurrent();
     await fs.writeFile(request.outputPath, response.body, { signal });

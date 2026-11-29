@@ -65,15 +65,51 @@ export function scriptVariantCardsHtml(themeVariants, { escape, regenerating = f
     </div>`;
 }
 
-/** 分场页左侧：选中的那篇剧本。 */
-export function scriptVariantSummaryHtml(variant, { escape }) {
+/** 分场页左侧：选中的那篇剧本。默认只显示 3 行路线摘要与两个互斥折叠按钮。 */
+export function scriptVariantSummaryHtml(variant, { escape, activeTab = null } = {}) {
+  const tab = activeTab === "synopsis" || activeTab === "script" ? activeTab : null;
+  const direction = variant.direction || "";
+  const summary = variant.summary || "";
+  const brief = direction || summary;
+  const hasSynopsis = Boolean(direction || summary);
+  const synopsisOpen = hasSynopsis && tab === "synopsis";
+  const scriptOpen = tab === "script";
   return `
     <span class="variant-number">${escape(variant.id)} · SCRIPT</span>
     <h3>${escape(variant.title)}</h3>
-    <p>${escape(variant.direction)}</p>
-    <p>${escape(variant.summary)}</p>
-    <details class="script-variant-script"><summary>看剧本</summary><pre>${escape(variant.script)}</pre></details>
-    <small class="story-source-note">完整剧情按这篇剧本拆场：情节、人物、结局和台词都按剧本。</small>`;
+    ${brief ? `<p class="script-variant-brief${synopsisOpen ? " hidden" : ""}" data-script-summary-brief>${escape(brief)}</p>` : ""}
+    <div class="script-variant-fold-group" data-script-summary-folds>
+      <div class="script-variant-folds">
+        ${hasSynopsis ? `<button class="script-fold-pill${synopsisOpen ? " is-open" : ""}" type="button" data-script-summary-tab="synopsis" aria-expanded="${synopsisOpen ? "true" : "false"}">${synopsisOpen ? "▾ 收起剧情梗概" : "▸ 展开剧情梗概"}</button>` : ""}
+        <button class="script-fold-pill${scriptOpen ? " is-open" : ""}" type="button" data-script-summary-tab="script" aria-expanded="${scriptOpen ? "true" : "false"}">${scriptOpen ? "▾ 收起剧本" : "▸ 看剧本"}</button>
+      </div>
+      ${hasSynopsis ? `<div class="script-fold-panel${synopsisOpen ? "" : " hidden"}" data-script-summary-panel="synopsis">${direction ? `<p class="fold-lead">${escape(direction)}</p>` : ""}${summary ? `<p class="fold-detail">${escape(summary)}</p>` : ""}</div>` : ""}
+      <div class="script-fold-panel${scriptOpen ? "" : " hidden"}" data-script-summary-panel="script"><pre>${escape(variant.script || "")}</pre></div>
+    </div>`;
+}
+
+/** 切换分场页「剧情梗概 / 看剧本」折叠面板：互斥展开，点已展开项则收起。 */
+export function toggleScriptVariantSummaryFold(container, tab) {
+  if (!container || (tab !== "synopsis" && tab !== "script")) return null;
+  const clicked = container.querySelector(`[data-script-summary-tab="${tab}"]`);
+  if (!clicked) return null;
+  const nextTab = clicked.getAttribute("aria-expanded") === "true" ? null : tab;
+  for (const button of container.querySelectorAll("[data-script-summary-tab]")) {
+    const name = button.dataset?.scriptSummaryTab ?? button.getAttribute("data-script-summary-tab");
+    const open = name === nextTab;
+    button.classList.toggle("is-open", open);
+    button.setAttribute("aria-expanded", open ? "true" : "false");
+    button.textContent = name === "synopsis"
+      ? (open ? "▾ 收起剧情梗概" : "▸ 展开剧情梗概")
+      : (open ? "▾ 收起剧本" : "▸ 看剧本");
+  }
+  for (const panel of container.querySelectorAll("[data-script-summary-panel]")) {
+    const name = panel.dataset?.scriptSummaryPanel ?? panel.getAttribute("data-script-summary-panel");
+    panel.classList.toggle("hidden", name !== nextTab);
+  }
+  const brief = container.querySelector("[data-script-summary-brief]");
+  if (brief) brief.classList.toggle("hidden", nextTab === "synopsis");
+  return nextTab;
 }
 
 /**

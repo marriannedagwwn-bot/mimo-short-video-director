@@ -9,6 +9,7 @@ import { shotRelatedCharacterReferences } from "./shot-reference-images.js";
 import { planLocationReferences, shotLocationNames } from "./location-references.js";
 import { selectedShotVideoCandidate } from "./shot-video-continuity.js";
 import { mountMaterialNodes, materialNodesForShot, materialTitle, nodeSkeleton } from "./storyboard-material-nodes.js";
+import { mountCanvasNodeDrop } from "./storyboard-node-drop.js";
 import { beatRow } from "./storyboard-render.js";
 
 // The history restore endpoint adopts a revision's previously selected candidate.
@@ -141,13 +142,13 @@ export function storyboardCanvasHtml(plan, selected, getItem, e) {
     </section>`;
 }
 
-export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, select, renderResult, use, restore, getHistory, reference, getOverrides, requestPreview, materialTools, changed = () => {} }) {
+export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, select, renderResult, use, restore, getHistory, reference, getOverrides, requestPreview, materialTools, dropVideoFiles, reportVideoDropError, changed = () => {} }) {
   const find = s => root.querySelector(s);
   const viewport = find(".sc-viewport"), world = find(".sc-world"), dialog = find("dialog");
   const shots = plan.shotPlan;
   const selected = () => shots.find(s => s.shotId === view.shotId);
   const columns = new Map([...world.querySelectorAll("[data-sc-column]")].map(el => [el.dataset.scColumn, el]));
-  let material, navigation, groups;
+  let material, navigation, groups, nodeDrop;
   let previewVideo = null;
   let previewMuted = false, resumeAfterDialog = false;
   let modalShot = "", lastFocus, drag, dialogKind = "";
@@ -234,6 +235,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
   }
   const editor = find(".sc-inspector");
   function syncSelection() {
+    nodeDrop?.clear();
     const videoSelected = !view.materialId && !view.deselected;
     editor.hidden = !videoSelected;
     drawColumn(view.shotId);
@@ -249,6 +251,35 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
     references:shot=>references(plan,shot,getOverrides(shot.shotId)), selectShot:select,
     layoutChanged:()=>{dockVideo();navigation?.update();groups?.draw();},
     resizeLane:(id,width)=>{columns.get(id).style.marginLeft = width+"px";}, ...materialTools});
+  nodeDrop = mountCanvasNodeDrop({
+    viewport,
+    getTarget() {
+      if (dialog.open || view.deselected) return null;
+      const mat = material.selectedTarget();
+      if (mat) {
+        const matLocked = material.nodeLocked(mat.node);
+        return { ...mat, disabledReason: matLocked ? "关联镜头正在生成视频，暂不可拖入素材。" : (mat.busy ? "当前节点正在处理中，请稍后再试。" : "") };
+      }
+      if (view.shotId && columns.has(view.shotId)) {
+        const running = getItem(view.shotId)?.status === "running"
+          || Boolean(materialTools.shotLocked ? materialTools.shotLocked(view.shotId) : materialTools.locked?.(view.shotId));
+        return {
+          kind: "video", shotId: view.shotId, title: "视频节点 · " + view.shotId,
+          element: columns.get(view.shotId),
+          disabledReason: running ? "该镜头正在生成视频，暂不可拖入素材。" : ""
+        };
+      }
+      return null;
+    },
+    onDrop(target, files) {
+      if (target.kind === "image" || target.kind === "text") material.dropFile(target.node, files[0]);
+      else if (target.kind === "video") dropVideoFiles?.(files);
+    },
+    onReject(target, message) {
+      if (target.kind === "image" || target.kind === "text") material.reportError(target.node, message);
+      else if (target.kind === "video") reportVideoDropError?.(message);
+    }
+  });
   function dockVideo() {
     if (editor.hidden) return;
     const box = position(view.shotId);
@@ -462,10 +493,13 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
   }
   // Presets come from the selected signed shot. Inserting one follows the same input path as typing.
   let presetEditor, presetValues;
+  const isPresetLocked = panel => panel?.classList.contains("sc-material-editor")
+    ? material.activeLocked()
+    : Boolean(materialTools.shotLocked ? materialTools.shotLocked(view.shotId) : materialTools.locked?.(view.shotId));
   root.addEventListener("click",ev=>{
     const trigger=ev.target.closest("[data-sc-presets]");
-    if(!trigger || materialTools.locked())return;
-    const panel=trigger.closest(".sc-material-editor,.sc-inspector");
+    const panel=trigger?.closest(".sc-material-editor,.sc-inspector");
+    if(!trigger || isPresetLocked(panel))return;
     const field=panel?.querySelector("textarea:not(:disabled)");
     if(!field)return;
     const shot=selected();
@@ -483,7 +517,8 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
     const d = b.dataset;
     if(d.scInsert!==undefined && dialogKind==="presets"){
       const {field,start,end}=presetEditor;
-      if(field.isConnected && !field.disabled && !materialTools.locked()){
+      const panel=field?.closest(".sc-material-editor,.sc-inspector");
+      if(field.isConnected && !field.disabled && !isPresetLocked(panel)){
         const value=presetValues[Number(d.scInsert)][1];
         field.setRangeText((start && field.value[start-1]!=="\n" ? "\n" : "")+value,start,end,"end");
         field.dispatchEvent(new Event("input",{bubbles:true}));
@@ -746,7 +781,13 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
   const editorResize = new ResizeObserver(()=>{dockVideo();material.dock();});
   editorResize.observe(editor);editorResize.observe(material.panel);
 
-  return {root, showShot, inspector, center, dispose: () => {setPreview(null); endLayoutPreview(false); observer.disconnect(); editorResize.disconnect(); navigation.dispose(); material.dispose(); window.removeEventListener("keyup",spaceUp);window.removeEventListener("blur",spaceUp);}, refreshImageParameters: material.refreshParameters, refreshMaterials: material.render, refreshJobs: material.refreshJobs, imagePending:material.imagePending, update(id) {
+  return {root, showShot, inspector, center, dispose: () => {setPreview(null); endLayoutPreview(false); observer.disconnect(); editorResize.disconnect(); navigation.dispose(); nodeDrop?.dispose(); material.dispose(); window.removeEventListener("keyup",spaceUp);window.removeEventListener("blur",spaceUp);}, refreshImageParameters: material.refreshParameters, refreshMaterials: material.render, refreshJobs: material.refreshJobs, imagePending:material.imagePending,
+    syncEmptySlots(seedSlots = []) {
+      const filled = material.syncEmptySlots(seedSlots);
+      if (filled.length) updateReferences();
+      return filled;
+    },
+    update(id) {
     drawColumn(id); updatePlayback();
     if (view.shotId === id) {
       updateReferences(); material.render();

@@ -95,7 +95,7 @@ test("粘贴完整故事的分场页：左边是原文，按钮叫重新拆分�
   assert.equal(app.elements.fullStory.innerHTML.includes("data-story-review"), false);
   assert.ok(app.elements.storyMusicControl.innerHTML.includes('data-background-music="V1"'));
   assert.match(app.elements.storyGenerate.querySelector("span").textContent, /重新拆分镜头/);
-  assert.match(app.elements.animationGenerate.textContent, /^生成分镜 · /);
+  assert.match(app.elements.animationGenerate.textContent, /^生成分镜$/);
   assert.match(app.elements.storyStatus.textContent, /已生成可翻拍镜头/);
   // 生成分镜期间配乐开关不能拨，结束后恢复。
   app.state.animationRunning = true;

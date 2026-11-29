@@ -17,7 +17,15 @@ import {
 import { storyboardDesignFromPlan } from "../src/storyboard-contract.js";
 import { fullStoryCharacterRegistryInput, mockFullStoryCharacterRegistry } from "../src/full-story-character-registry.js";
 import { scriptVariantStoryText } from "../public/reference-rewrite.js";
-import { frameStripMoreHtml, scriptVariantCardsHtml, scriptVariantOriginalHtml } from "../public/reference-rewrite-ui.js";
+import {
+  frameStripMoreHtml,
+  scriptVariantCardsHtml,
+  scriptVariantOriginalHtml,
+  scriptVariantSummaryHtml,
+  toggleScriptVariantSummaryFold
+} from "../public/reference-rewrite-ui.js";
+import { fullStoryDossierHtml, switchFullStoryDossierTab } from "../public/full-story-dossier-ui.js";
+import { dotList } from "../public/fact-sheet.js";
 import { loadAppUi } from "./helpers/app-ui-harness.js";
 
 const uiResponse = (result) => ({ ok: true, json: async () => ({ ok: true, result }) });
@@ -199,4 +207,294 @@ test("页面：剧本变体点「生成完整剧情」直接签发选中记录�
   assert.ok(app.document.body.classList.contains("script-variant-mode"));
   app.renderSelectedVariantSummary(scriptVariant);
   assert.match(app.elements.selectedVariantSummary.innerHTML, /V2 · SCRIPT[\s\S]*看剧本/u);
+});
+
+function mockFoldContainer(html) {
+  const briefVisible = !/class="script-variant-brief hidden"/u.test(html);
+  const hasBrief = /data-script-summary-brief/u.test(html);
+  const makeClassList = (initial) => {
+    const set = new Set(initial.split(/\s+/u).filter(Boolean));
+    return {
+      contains: (name) => set.has(name),
+      add: (...names) => names.forEach((n) => set.add(n)),
+      remove: (...names) => names.forEach((n) => set.delete(n)),
+      toggle: (name, force) => (force === undefined ? !set.has(name) : force) ? (set.add(name), true) : (set.delete(name), false)
+    };
+  };
+  const buttons = [];
+  for (const match of html.matchAll(/<button class="([^"]*)" type="button" data-script-summary-tab="([^"]+)" aria-expanded="([^"]+)">([^<]*)<\/button>/gu)) {
+    const [, cls, tab, expanded, text] = match;
+    const attrs = new Map([["aria-expanded", expanded], ["data-script-summary-tab", tab]]);
+    buttons.push({
+      dataset: { scriptSummaryTab: tab },
+      classList: makeClassList(cls),
+      textContent: text,
+      getAttribute: (name) => attrs.get(name) ?? null,
+      setAttribute: (name, value) => attrs.set(name, String(value))
+    });
+  }
+  const panels = [];
+  for (const match of html.matchAll(/<div class="([^"]*)" data-script-summary-panel="([^"]+)">/gu)) {
+    const [, cls, tab] = match;
+    panels.push({
+      dataset: { scriptSummaryPanel: tab },
+      classList: makeClassList(cls),
+      getAttribute: () => tab
+    });
+  }
+  const brief = hasBrief ? { classList: makeClassList(briefVisible ? "script-variant-brief" : "script-variant-brief hidden") } : null;
+  return {
+    brief,
+    buttons,
+    panels,
+    querySelector(selector) {
+      if (selector === "[data-script-summary-brief]") return brief;
+      const tabMatch = selector.match(/^\[data-script-summary-tab="([^"]+)"\]$/u);
+      if (tabMatch) return buttons.find((b) => b.dataset.scriptSummaryTab === tabMatch[1]) || null;
+      return null;
+    },
+    querySelectorAll(selector) {
+      if (selector === "[data-script-summary-tab]") return buttons;
+      if (selector === "[data-script-summary-panel]") return panels;
+      return [];
+    }
+  };
+}
+
+test("scriptVariantSummaryHtml 默认折叠摘要与剧本，并支持互斥展开与边界情况", () => {
+  const variant = {
+    id: "V3",
+    title: "伪装木头人",
+    direction: "呆萌潜伏路线",
+    summary: "海边小院晾晒小银鱼干的完整梗概。",
+    script: "【第 1 场】小白子压低草帽。"
+  };
+
+  const collapsed = scriptVariantSummaryHtml(variant, { escape });
+  assert.match(collapsed, /data-script-summary-brief>呆萌潜伏路线<\/p>/u);
+  assert.equal(collapsed.includes("script-variant-brief hidden"), false);
+  assert.match(collapsed, /data-script-summary-tab="synopsis" aria-expanded="false">▸ 展开剧情梗概/u);
+  assert.match(collapsed, /data-script-summary-tab="script" aria-expanded="false">▸ 看剧本/u);
+  assert.match(collapsed, /class="script-fold-panel hidden" data-script-summary-panel="synopsis"/u);
+  assert.match(collapsed, /class="script-fold-panel hidden" data-script-summary-panel="script"/u);
+  assert.equal(collapsed.includes("完整剧情按这篇剧本拆场"), false);
+
+  const synopsisHtml = scriptVariantSummaryHtml(variant, { escape, activeTab: "synopsis" });
+  assert.match(synopsisHtml, /class="script-variant-brief hidden"/u);
+  assert.match(synopsisHtml, /script-fold-pill is-open" type="button" data-script-summary-tab="synopsis" aria-expanded="true">▾ 收起剧情梗概/u);
+  assert.match(synopsisHtml, /class="script-fold-panel" data-script-summary-panel="synopsis"/u);
+  assert.match(synopsisHtml, /class="script-fold-panel hidden" data-script-summary-panel="script"/u);
+
+  const scriptHtml = scriptVariantSummaryHtml(variant, { escape, activeTab: "script" });
+  assert.equal(scriptHtml.includes("script-variant-brief hidden"), false);
+  assert.match(scriptHtml, /script-fold-pill is-open" type="button" data-script-summary-tab="script" aria-expanded="true">▾ 收起剧本/u);
+  assert.match(scriptHtml, /class="script-fold-panel hidden" data-script-summary-panel="synopsis"/u);
+  assert.match(scriptHtml, /class="script-fold-panel" data-script-summary-panel="script"/u);
+
+  const fallbackBrief = scriptVariantSummaryHtml({ id: "V4", title: "只写梗概", direction: "", summary: "只有梗概文本", script: "正文" }, { escape });
+  assert.match(fallbackBrief, /data-script-summary-brief>只有梗概文本<\/p>/u);
+  assert.match(fallbackBrief, /data-script-summary-tab="synopsis"/u);
+
+  const noSynopsis = scriptVariantSummaryHtml({ id: "V5", title: "无梗概", direction: "", summary: "", script: "仅有剧本" }, { escape });
+  assert.equal(noSynopsis.includes("data-script-summary-brief"), false);
+  assert.equal(noSynopsis.includes('data-script-summary-tab="synopsis"'), false);
+  assert.match(noSynopsis, /data-script-summary-tab="script"/u);
+
+  const dom = mockFoldContainer(collapsed);
+  assert.equal(toggleScriptVariantSummaryFold(dom, "unknown"), null);
+  assert.equal(dom.brief.classList.contains("hidden"), false);
+
+  assert.equal(toggleScriptVariantSummaryFold(dom, "synopsis"), "synopsis");
+  assert.equal(dom.brief.classList.contains("hidden"), true);
+  assert.equal(dom.buttons[0].getAttribute("aria-expanded"), "true");
+  assert.equal(dom.buttons[0].textContent, "▾ 收起剧情梗概");
+  assert.equal(dom.panels[0].classList.contains("hidden"), false);
+  assert.equal(dom.panels[1].classList.contains("hidden"), true);
+
+  assert.equal(toggleScriptVariantSummaryFold(dom, "script"), "script");
+  assert.equal(dom.brief.classList.contains("hidden"), false);
+  assert.equal(dom.buttons[0].getAttribute("aria-expanded"), "false");
+  assert.equal(dom.buttons[0].textContent, "▸ 展开剧情梗概");
+  assert.equal(dom.buttons[1].getAttribute("aria-expanded"), "true");
+  assert.equal(dom.buttons[1].textContent, "▾ 收起剧本");
+  assert.equal(dom.panels[0].classList.contains("hidden"), true);
+  assert.equal(dom.panels[1].classList.contains("hidden"), false);
+
+  assert.equal(toggleScriptVariantSummaryFold(dom, "script"), null);
+  assert.equal(dom.brief.classList.contains("hidden"), false);
+  assert.equal(dom.buttons[1].getAttribute("aria-expanded"), "false");
+  assert.equal(dom.buttons[1].textContent, "▸ 看剧本");
+  assert.equal(dom.panels[1].classList.contains("hidden"), true);
+});
+
+test("分场页场记单三阶段状态流转：去掉画幅后缀，隐藏配乐容器，完成态逐级退位", async () => {
+  const app = await loadAppUi({ story: true, plan: true });
+  const variant = app.state.output.themeVariants.variants[1];
+  const fullStory = app.state.fullStories[variant.id];
+  const animationPlan = app.state.animationPlans[variant.id];
+  delete app.state.fullStories[variant.id];
+  delete app.state.animationPlans[variant.id];
+  app.state.selectedVariantId = variant.id;
+  app.renderStoryPage();
+
+  // 阶段 1：未生成完整剧情
+  assert.equal(app.elements.storyStepFullStory.classList.contains("is-active"), true);
+  assert.equal(app.elements.storyStepFullStory.classList.contains("is-done"), false);
+  assert.equal(app.elements.storyStepAnimation.classList.contains("is-locked"), true);
+  assert.equal(app.elements.storyStepCanvas.classList.contains("hidden"), true);
+  assert.equal(app.elements.storyExportFooter.classList.contains("hidden"), true);
+  assert.equal(app.elements.storyGenerate.querySelector("span").textContent, "生成完整剧情");
+
+  // 阶段 2：完整剧情已完成，待出分镜（无 16:9 / 9:16 后缀）
+  app.state.fullStories[variant.id] = fullStory;
+  app.renderStoryPage();
+  assert.equal(app.elements.storyStepFullStory.classList.contains("is-done"), true);
+  assert.equal(app.elements.storyStepAnimation.classList.contains("is-active"), true);
+  assert.equal(app.elements.storyStepAnimation.classList.contains("is-locked"), false);
+  assert.equal(app.elements.animationGenerate.textContent, "生成动画镜头生产包");
+  assert.equal(/16:9|9:16/u.test(app.elements.animationGenerate.textContent), false);
+  assert.equal(app.elements.storyStepCanvas.classList.contains("hidden"), true);
+  assert.equal(app.elements.storyExportFooter.classList.contains("hidden"), false);
+  assert.equal(app.elements.storyFooterSummary.textContent, "1 / 2 步已完成");
+
+  // 阶段 3：全部完成（画布入口点亮，导出脚栏显示 2 / 2 步已就绪）
+  app.state.animationPlans[variant.id] = animationPlan;
+  app.renderStoryPage();
+  assert.equal(app.elements.storyStepFullStory.classList.contains("is-done"), true);
+  assert.equal(app.elements.storyStepAnimation.classList.contains("is-done"), true);
+  assert.equal(app.elements.storyStepCanvas.classList.contains("hidden"), false);
+  assert.equal(app.elements.openCanvas.classList.contains("hidden"), false);
+  assert.equal(app.elements.storyFooterSummary.textContent, "2 / 2 步已就绪");
+
+  const html = await readFile(new URL("../public/index.html", import.meta.url), "utf8");
+  assert.match(html, /class="story-music-control hidden" id="storyMusicControl" aria-hidden="true"/u);
+});
+
+function mockDossierContainer(html) {
+  const makeClassList = (initial) => {
+    const set = new Set(initial.split(/\s+/u).filter(Boolean));
+    return {
+      contains: (name) => set.has(name),
+      add: (...names) => names.forEach((n) => set.add(n)),
+      remove: (...names) => names.forEach((n) => set.delete(n)),
+      toggle: (name, force) => (force === undefined ? !set.has(name) : force) ? (set.add(name), true) : (set.delete(name), false)
+    };
+  };
+  const buttons = [];
+  for (const match of html.matchAll(/<button class="([^"]*)" type="button" role="tab" data-dossier-tab="([^"]+)" aria-selected="([^"]+)">/gu)) {
+    const [, cls, tab, selected] = match;
+    const attrs = new Map([["aria-selected", selected], ["data-dossier-tab", tab]]);
+    buttons.push({
+      dataset: { dossierTab: tab },
+      classList: makeClassList(cls),
+      getAttribute: (name) => attrs.get(name) ?? null,
+      setAttribute: (name, value) => attrs.set(name, String(value))
+    });
+  }
+  const panels = [];
+  for (const match of html.matchAll(/<section class="([^"]*)" data-dossier-panel="([^"]+)">/gu)) {
+    const [, cls, tab] = match;
+    panels.push({
+      dataset: { dossierPanel: tab },
+      classList: makeClassList(cls),
+      getAttribute: () => tab
+    });
+  }
+  return {
+    buttons,
+    panels,
+    querySelector(selector) {
+      const m = selector.match(/^\[data-dossier-tab="([^"]+)"\]$/u);
+      return m ? (buttons.find((b) => b.dataset.dossierTab === m[1]) || null) : null;
+    },
+    querySelectorAll(selector) {
+      if (selector === "[data-dossier-tab]") return buttons;
+      if (selector === "[data-dossier-panel]") return panels;
+      return [];
+    }
+  };
+}
+
+test("fullStoryDossierHtml 默认前置分场剧本，支持台本头部警告、角色名牌与标签切换", () => {
+  const sample = {
+    title: "伪装木头人",
+    targetDurationSeconds: 76,
+    oneLinePremise: "两小只假扮稻草人保护鱼干。",
+    shootingSynopsis: "海边小院晾晒小银鱼干的完整剧情梗概。",
+    characterBible: {
+      protagonist: { identity: "Q版二头身小狼角色", speechRules: "只用阿呜拟声词" },
+      supportingCharacters: [
+        {
+          name: "小鲸鱼",
+          identity: "鲸鱼娘",
+          relationshipToProtagonist: "固定搭档",
+          storyRole: "劝阻冲锋",
+          appearanceFacts: ["深蓝卷发", "白围裙"],
+          personalityFacts: ["天真、傲娇"],
+          speechRules: ["只发出鲸鲸声"]
+        },
+        {
+          name: "渔夫大叔",
+          identity: "小院主人",
+          relationshipToProtagonist: "长辈",
+          storyRole: "托付鱼干",
+          appearanceFacts: [],
+          personalityFacts: ["爽朗"],
+          speechRules: ["短促嘱托"]
+        }
+      ]
+    },
+    sceneScript: [
+      {
+        sceneId: "S01",
+        location: "海边小院",
+        timeRange: "00:00-00:09",
+        characters: ["渔夫大叔", "小白子"],
+        visibleAction: "渔夫大叔戴草帽",
+        dialogue: [{ speaker: "渔夫大叔", line: "看好竹匾", deliveryOrSubtext: "叮嘱" }],
+        shotAndSound: "海浪声",
+        emotionNode: "安心领命",
+        dramaticFunction: "立住任务"
+      }
+    ],
+    keyProps: [{ prop: "小木勺", storyFunction: "伪装道具", visualUse: "平举胸前" }]
+  };
+  const noop = () => "";
+  const html = fullStoryDossierHtml(sample, {
+    escape,
+    dotList,
+    joinParts: (o, keys) => keys.map((k) => o?.[k]).filter(Boolean).join(" · "),
+    cell: noop,
+    block: noop,
+    uncertainties: () => "",
+    narrativeStory: true,
+    storySource: false,
+    noQualityReview: true,
+    shapeWarnings: [{ label: "7/8 场画面配置相同", detail: "详情" }]
+  });
+
+  assert.match(html, /FULL STORY · 导演台本/u);
+  assert.match(html, /<strong>76<\/strong><small>秒<\/small>[\s\S]*<strong>1<\/strong><small>场<\/small>/u);
+  assert.match(html, /dossier-warn-pill[^>]*>⚠ 7\/8 场画面配置相同/u);
+  assert.match(html, /data-dossier-tab="scenes" aria-selected="true">分场剧本/u);
+  assert.match(html, /class="dossier-panel" data-dossier-panel="scenes"/u);
+  assert.match(html, /class="dossier-panel hidden" data-dossier-panel="cast"/u);
+  assert.match(html, /CAST 01[\s\S]*<h4 class="dossier-cast-name">小鲸鱼<\/h4>[\s\S]*dossier-trait-tag">天真<\/span><span class="dossier-trait-tag">傲娇/u);
+  assert.match(html, /CAST 02[\s\S]*dossier-cast-appearance is-empty[^>]*>[\s\S]*外观未指定，将在分镜阶段设计/u);
+
+  const dom = mockDossierContainer(html);
+  assert.equal(switchFullStoryDossierTab(dom, "invalid"), null);
+  assert.equal(dom.panels[0].classList.contains("hidden"), false);
+
+  assert.equal(switchFullStoryDossierTab(dom, "cast"), "cast");
+  assert.equal(dom.buttons[0].getAttribute("aria-selected"), "false");
+  assert.equal(dom.buttons[1].getAttribute("aria-selected"), "true");
+  assert.equal(dom.panels[0].classList.contains("hidden"), true);
+  assert.equal(dom.panels[1].classList.contains("hidden"), false);
+
+  const storySourceHtml = fullStoryDossierHtml(sample, {
+    escape, dotList, joinParts: () => "", cell: noop, block: noop, uncertainties: () => "",
+    narrativeStory: true, storySource: true, noQualityReview: true
+  });
+  assert.match(storySourceHtml, /可翻拍镜头（按原文分场）/u);
 });

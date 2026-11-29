@@ -7,8 +7,8 @@ import { ProductionStateError } from "./production-lineage.js";
 const origin = "https://mcp.liblib.tv";
 const resource = origin + "/mcp";
 const scope = "libtv:account:read libtv:project:read libtv:project:write libtv:media:write libtv:task:write";
-const credentialDir = process.env.LIBTV_AUTH_DIR || path.join(os.homedir(), ".config", "mimo-director", "libtv");
-const credentialPath = path.join(credentialDir, "authorization.json");
+const credentialDir = () => process.env.LIBTV_AUTH_DIR || path.join(os.homedir(), ".config", "mimo-director", "libtv");
+const credentialPath = () => path.join(credentialDir(), "authorization.json");
 const pending = new Map();
 let refreshing;
 let cachedCatalog;
@@ -18,17 +18,19 @@ function authError(message) {
   return new ProductionStateError(message, { code: "LIBTV_AUTH_REQUIRED", httpStatus: 401 });
 }
 async function credentials() {
-  try { return JSON.parse(await fs.readFile(credentialPath, "utf8")); }
+  try { return JSON.parse(await fs.readFile(credentialPath(), "utf8")); }
   catch (error) { if (error.code !== "ENOENT") throw error; return null; }
 }
 async function saveTokens(clientId, tokens, oldRefreshToken) {
   if (!tokens.access_token) throw authError("LibTV 未返回访问授权。");
-  await fs.mkdir(credentialDir, { recursive: true, mode: 0o700 });
-  const temp = credentialPath + "." + randomUUID();
+  const dir = credentialDir();
+  const target = path.join(dir, "authorization.json");
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  const temp = target + "." + randomUUID();
   const session = { clientId, accessToken: tokens.access_token, refreshToken: tokens.refresh_token || oldRefreshToken,
     expiresAt: Date.now() + (Number(tokens.expires_in) || 3600) * 1000 };
   await fs.writeFile(temp, JSON.stringify(session), { mode: 0o600, flag: "wx" });
-  await fs.rename(temp, credentialPath);
+  await fs.rename(temp, target);
   return session;
 }
 async function postOAuth(endpoint, payload, asForm = false) {
@@ -64,36 +66,124 @@ export async function finishLibTvLogin(params) {
   cachedCatalog = undefined;
   loadingCatalog = undefined;
 }
-async function session() {
+const isUnauthorizedError = error => error?.code === 401 || error?.status === 401;
+const RETRY_ON_401_TOOLS = new Set([
+  "doctor",
+  "search_models",
+  "get_model",
+  "create_project",
+  "target_project",
+  "upload_ticket",
+  "upload_complete",
+  "upload_media",
+  "task_status",
+  "read_node"
+]);
+
+async function session({ forceRefresh = false, minTtlMs = 120000 } = {}) {
   const s = await credentials();
   if (!s) throw authError("请先在模型设置中连接 LibTV 账户。");
-  if (s.expiresAt > Date.now() + 60000) return s;
+  if (!forceRefresh && s.expiresAt > Date.now() + minTtlMs) return s;
   if (!s.refreshToken) throw authError("LibTV 授权已过期，请重新登录。");
   refreshing ??= postOAuth("/token", { grant_type: "refresh_token", refresh_token: s.refreshToken,
     client_id: s.clientId, resource }, true).then(t => saveTokens(s.clientId, t, s.refreshToken)).finally(() => { refreshing = undefined; });
   return refreshing;
 }
+async function refreshSessionFrom(failedAccessToken) {
+  if (refreshing) await refreshing.catch(() => {});
+  const latest = await credentials();
+  if (!latest) throw authError("请先在模型设置中连接 LibTV 账户。");
+  if (latest.accessToken && latest.accessToken !== failedAccessToken && latest.expiresAt > Date.now() + 60000) {
+    return latest;
+  }
+  return session({ forceRefresh: true });
+}
 export async function withLibTv(operation) {
-  const s = await session();
   const [{ Client }, { StreamableHTTPClientTransport }] = await Promise.all([
     import("@modelcontextprotocol/sdk/client/index.js"), import("@modelcontextprotocol/sdk/client/streamableHttp.js")
   ]);
-  const client = new Client({ name: "mimo-short-video-director", version: "1.0" });
-  const transport = new StreamableHTTPClientTransport(new URL(resource), {
-    requestInit: { redirect: "error", headers: { Authorization: "Bearer " + s.accessToken } }
-  });
+  let activeSession = await session();
+  let client;
+  const oldClients = new Set();
+  let targetedProjectArgs = null;
+  let reconnecting = null;
+
+  const openClient = async nextSession => {
+    const nextClient = new Client({ name: "mimo-short-video-director", version: "1.0" });
+    const transport = new StreamableHTTPClientTransport(new URL(resource), {
+      requestInit: { redirect: "error", headers: { Authorization: "Bearer " + nextSession.accessToken } }
+    });
+    try {
+      await nextClient.connect(transport);
+      return nextClient;
+    } catch (error) {
+      await nextClient.close().catch(() => {});
+      throw error;
+    }
+  };
+
   try {
-    await client.connect(transport);
-    const call = async (name, args = {}, options = {}) => {
+    try {
+      client = await openClient(activeSession);
+    } catch (error) {
+      if (!isUnauthorizedError(error)) throw error;
+      activeSession = await refreshSessionFrom(activeSession.accessToken);
+      client = await openClient(activeSession);
+    }
+
+    const ensureClientForSession = async (nextSession, { replayTarget = true, options = {} } = {}) => {
+      if (activeSession.accessToken === nextSession.accessToken) {
+        if (reconnecting) await reconnecting;
+        return;
+      }
+      reconnecting ??= (async () => {
+        if (activeSession.accessToken === nextSession.accessToken) return;
+        const nextClient = await openClient(nextSession);
+        try {
+          if (targetedProjectArgs && replayTarget) {
+            const res = await nextClient.callTool({ name: "target_project", arguments: targetedProjectArgs }, undefined, { timeout: 20 * 60000, ...options });
+            if (res.isError) throw new Error("LibTV target_project · " + (res.content?.find(item => item.type === "text")?.text || "操作失败").slice(0, 1200));
+          }
+          if (client) oldClients.add(client);
+          client = nextClient;
+          activeSession = nextSession;
+        } catch (error) {
+          await nextClient.close().catch(() => {});
+          throw error;
+        }
+      })().finally(() => { reconnecting = null; });
+      return reconnecting;
+    };
+
+    const invoke = async (name, args, options) => {
       const res = await client.callTool({ name, arguments: args }, undefined, { timeout: 20 * 60000, ...options });
       if (res.isError) throw new Error("LibTV " + name + " · " + (res.content?.find(item => item.type === "text")?.text || "操作失败").slice(0, 1200));
+      if (name === "target_project") targetedProjectArgs = args;
       return res.structuredContent || JSON.parse(res.content.find(item => item.type === "text").text);
+    };
+
+    const call = async (name, args = {}, options = {}) => {
+      const latest = await session();
+      if (latest.accessToken !== activeSession.accessToken) {
+        await ensureClientForSession(latest, { replayTarget: name !== "target_project", options });
+      }
+      const sentToken = activeSession.accessToken;
+      try {
+        return await invoke(name, args, options);
+      } catch (error) {
+        if (!isUnauthorizedError(error) || !RETRY_ON_401_TOOLS.has(name)) throw error;
+        const refreshed = await refreshSessionFrom(sentToken);
+        await ensureClientForSession(refreshed, { replayTarget: name !== "target_project", options });
+        return await invoke(name, args, options);
+      }
     };
     return await operation(call);
   } catch (error) {
-    if (error.code === 401 || error.status === 401) throw authError("LibTV 授权已失效，请重新连接账户。");
+    if (isUnauthorizedError(error)) throw authError("LibTV 授权已失效，请重新连接账户。");
     throw error;
-  } finally { await client.close().catch(() => {}); }
+  } finally {
+    await Promise.all([...oldClients, client].filter(Boolean).map(c => c.close().catch(() => {})));
+  }
 }
 export async function libTvCatalog() {
   if (!await credentials()) return { connected: false, images: [], videos: [] };

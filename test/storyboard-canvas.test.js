@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { comparisonSamples, storyboardCanvasHtml } from "../public/storyboard-canvas.js";
-import { loadAppUi, uiFixture } from "./helpers/app-ui-harness.js";
+import { mountMaterialNodes } from "../public/storyboard-material-nodes.js";
+import { loadAppUi, uiFixture, uiTask } from "./helpers/app-ui-harness.js";
 
 const escape = value => String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
 
@@ -198,4 +199,232 @@ test("旧版画布按原来的镜头顺序和拖动偏移还原节点中心", as
   const nodes = new Map([["t",{id:"t",home:"A01",dy:13}],["i",{id:"i",home:"A01",dx:8}]]);
   const positions = compactCanvasCenters(shots,nodes,new Map([["A01",{x:60,y:15}]]));
   assert.deepEqual([...positions.values()],[{x:453,y:79},{x:105,y:6},{x:113,y:135},{x:969,y:64}]);
+});
+
+test("生成某镜头视频期间可切到其他镜头查看与操作，重载产物时保留并发运行态", async () => {
+  const app = await loadAppUi({ story: true, plan: true });
+  const [first, second] = app.state.animationPlans.V2.shotPlan;
+  app.state.production.artifacts = {
+    "animationPlan:V2": {
+      artifactId: "animationPlan:V2",
+      status: "current",
+      revision: "animationPlan-V2-r1",
+      contentDigest: "d".repeat(64),
+      mediaNamespace: "project/run/animationPlan-V2-r1"
+    }
+  };
+  app.state.shotVideoPrompts = {
+    [`shotVideoPrompt:V2:${first.shotId}`]: { videoPrompt: "第一镜提示词" },
+    [`shotVideoPrompt:V2:${second.shotId}`]: { videoPrompt: "第二镜提示词" }
+  };
+  const runningTask = uiTask("shotVideo", "running", {
+    taskId: "task-second-running",
+    targetArtifactIds: [`shotVideo:V2:${second.shotId}`]
+  });
+  app.state.taskSnapshots[runningTask.taskId] = runningTask;
+  app.setShotVideoStateItem(second.shotId, { status: "running", message: "正在生成视频" }, "V2");
+
+  // 1. 先打开正在生成中的 second，控件处于锁定态
+  await app.openShotVideoGenerator(second.shotId, { passive: true, locate: false });
+  assert.equal(app.state.shotVideoGeneration.shotId, second.shotId);
+  assert.equal(app.state.shotVideoGeneration.running, true);
+  assert.equal(app.elements.confirmGenerateShotVideo.disabled, true);
+
+  // 2. 切去空闲的 first（例如播放视频或查看详情），应顺利切换且不受阻塞
+  await app.openShotVideoGenerator(first.shotId, { passive: true, locate: false });
+  assert.equal(app.state.shotVideoGeneration.shotId, first.shotId);
+  assert.equal(app.state.shotVideoGeneration.running, false);
+  assert.doesNotMatch(app.elements.shotVideoStatus.textContent, /请先完成当前镜头的生成/u);
+
+  // 3. 后台 second 的任务轮询同步不得污染当前正在查看的 first 状态
+  assert.equal(app.syncShotVideoTaskStatus({ shotId: second.shotId }), true);
+  assert.equal(app.state.shotVideoGeneration.running, false);
+  assert.equal(app.state.shotVideoGeneration.shotId, first.shotId);
+
+  // 4. 切回 second 时恢复锁定；并发下 first 产物落盘不抹掉 second 的 running 状态
+  await app.openShotVideoGenerator(second.shotId, { passive: true, locate: false });
+  assert.equal(app.state.shotVideoGeneration.shotId, second.shotId);
+  assert.equal(app.state.shotVideoGeneration.running, true);
+  app.restoreRunArtifacts({
+    "animationPlan:V2": { lineage: { status: "current", revision: "animationPlan-V2-r1", createdAt: "2026-11-29T00:00:00Z" }, content: app.state.animationPlans.V2 },
+    [`shotVideo:V2:${first.shotId}`]: { lineage: { status: "current", revision: "sv-r1", createdAt: "2026-11-29T00:01:00Z" }, content: { status: "ready", result: { outputUrl: "/first.mp4" } } }
+  }, { selectedVariantId: "V2" });
+  assert.equal(app.shotVideoStateItem(second.shotId, "V2")?.status, "running");
+  assert.equal(app.shotVideoStateItem(first.shotId, "V2")?.status, "ready");
+});
+
+test("无限画布材料节点按关联镜头粒度锁定，不影响其他镜头与未关联节点并自动解锁", () => {
+  const listeners = new Map();
+  const makeNode = (tag = "div") => {
+    const nodeListeners = new Map();
+    const children = [];
+    const childQuery = new Map();
+    const el = {
+      tagName: tag.toUpperCase(),
+      innerHTML: "",
+      textContent: "",
+      value: "",
+      hidden: false,
+      disabled: false,
+      dataset: {},
+      style: {},
+      attributes: new Map(),
+      children,
+      classList: {
+        names: new Set(),
+        toggle(name, force) {
+          if (force === undefined) force = !this.names.has(name);
+          if (force) this.names.add(name);
+          else this.names.delete(name);
+        },
+        add(...ns) { for (const n of ns) this.names.add(n); },
+        remove(...ns) { for (const n of ns) this.names.delete(n); },
+        contains(n) { return this.names.has(n); }
+      },
+      setAttribute(k, v) { this.attributes.set(k, String(v)); },
+      getAttribute(k) { return this.attributes.get(k) ?? null; },
+      addEventListener(type, fn) {
+        if (!nodeListeners.has(type)) nodeListeners.set(type, new Set());
+        nodeListeners.get(type).add(fn);
+      },
+      dispatchEvent(ev) {
+        for (const fn of [...(nodeListeners.get(ev.type) || [])]) fn(ev);
+      },
+      append(...nodes) { children.push(...nodes); },
+      remove() {},
+      focus() {},
+      insertAdjacentHTML(_pos, html) { el.innerHTML += html; },
+      getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 100 }; },
+      querySelector(sel) {
+        if (!childQuery.has(sel)) {
+          const stub = { value: "", textContent: "", dataset: {}, style: {}, setAttribute() {}, focus() {}, querySelector: () => null };
+          childQuery.set(sel, stub);
+        }
+        return childQuery.get(sel);
+      },
+      querySelectorAll: () => []
+    };
+    return el;
+  };
+  const prevDoc = globalThis.document;
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancelRaf = globalThis.cancelAnimationFrame;
+  globalThis.document = { createElement: tag => makeNode(tag) };
+  globalThis.requestAnimationFrame = () => 1;
+  globalThis.cancelAnimationFrame = () => {};
+  try {
+    const viewport = makeNode("div");
+    const layer = makeNode("div");
+    const panel = makeNode("section");
+    panel.hidden = true;
+    const menu = makeNode("div");
+    menu.hidden = true;
+    const inputLines = makeNode("svg");
+    const pickNotice = makeNode("div");
+    const addBtn = makeNode("button");
+    const root = {
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type).add(fn);
+      },
+      querySelector(sel) {
+        return ({
+          ".sc-viewport": viewport,
+          ".sc-materials": layer,
+          ".sc-material-editor": panel,
+          ".sc-add-menu": menu,
+          ".sc-input-lines": inputLines,
+          ".sc-pick-notice": pickNotice,
+          "[data-sc-add]": addBtn
+        })[sel] || null;
+      }
+    };
+    const plan = {
+      shotPlan: [
+        { shotId: "A03", beats: [{ startSeconds: 0, endSeconds: 4, framing: "中景", visibleAction: "A03 动作", dialogue: [] }] },
+        { shotId: "A04", beats: [{ startSeconds: 0, endSeconds: 4, framing: "近景", visibleAction: "A04 动作", dialogue: [] }] }
+      ]
+    };
+    const runningShots = new Set(["A04"]);
+    const view = { shotId: "A03", x: 0, y: 0, scale: 1, nodes: new Map() };
+    const shotLocked = id => runningShots.has(id);
+    const nodeLocked = n => Boolean(n && ((n.primary && shotLocked(n.home)) || [...(n.targets || [])].some(shotLocked)));
+    const material = mountMaterialNodes({
+      root,
+      plan,
+      view,
+      position: () => ({ x: 0, y: 0, width: 200, height: 120 }),
+      sourceOrigin: () => ({ x: 0, y: 0, height: 120 }),
+      references: shot => [{ type: "角色", name: shot.shotId === "A03" ? "小白子" : "大橘猫", image: "data:image/png;base64,AA==" }],
+      settingsChanged: () => {},
+      escape,
+      selectShot: id => { view.shotId = id; },
+      resizeLane: () => {},
+      layoutChanged: () => {},
+      redrawGraph: () => {},
+      mediaResized: () => {},
+      selectionChanged: () => {},
+      inputsChanged: () => {},
+      shotLocked,
+      nodeLocked,
+      readImage: async () => ({}),
+      basePrompt: { running: () => false, read: () => undefined, write: () => {}, draft: async () => "" },
+      imageTools: {
+        choices: [{ type: "角色", name: "小白子", image: "data:image/png;base64,AA==" }],
+        parameters: () => ({ count: 1, size: "", outputAspectRatio: "", supported: true, summary: ["16:9", "默认", "1 张"], groups: [] }),
+        prompt: () => "生图提示词",
+        modelButtonContent: () => "LibTV",
+        chooseModel: () => {},
+        task: () => null,
+        generate: async () => []
+      }
+    });
+
+    const a03Img = material.nodes.get(JSON.stringify(["A03", "角色", "小白子"]));
+    const a04Img = material.nodes.get(JSON.stringify(["A04", "角色", "大橘猫"]));
+    const customFree = { id: "custom-free", home: "A03", type: "text", custom: true, label: "自由备注", text: "自由", targets: new Set() };
+    material.nodes.set(customFree.id, customFree);
+    material.render();
+
+    // A04 正在生成，A03 的图片节点完全可编辑和替换
+    assert.equal(nodeLocked(a03Img), false);
+    assert.equal(nodeLocked(a04Img), true);
+    assert.equal(nodeLocked(customFree), false);
+    const [a03El, a04El] = [layer.children[1], layer.children[3]];
+    assert.doesNotMatch(a03El.innerHTML, /data-material-replace="[^"]+"[^>]*disabled/);
+    assert.match(a04El.innerHTML, /data-material-replace="[^"]+"[^>]*disabled/);
+
+    // 选中未关联的自由节点，面板未锁定
+    material.selectNode(customFree);
+    assert.equal(panel.dataset.locked, "false");
+    assert.doesNotMatch(panel.innerHTML, /data-material-delete[^>]*disabled/);
+
+    // 选中连向 A04 的节点：图片提示词锁定；打开连线面板时目标下拉仍可用，切到 A03 后可连接
+    material.selectNode(a04Img);
+    assert.equal(panel.dataset.locked, "true");
+    assert.match(panel.innerHTML, /data-material-image-prompt[^>]*disabled/);
+    a04Img.linkChoice = "A03";
+    material.selectNode(a04Img, false, true);
+    assert.match(panel.innerHTML, /<select data-material-target[^>]*>/);
+    assert.doesNotMatch(panel.innerHTML, /<select data-material-target[^>]*disabled/);
+    assert.doesNotMatch(panel.innerHTML, /data-material-link[^>]*disabled/);
+    const linkTarget = panel.querySelector("[data-material-target]");
+    linkTarget.value = "A03";
+    for (const fn of listeners.get("click") || []) {
+      fn({ target: { closest: sel => sel === "button" ? { dataset: { materialLink: "" }, closest: () => null } : null } });
+    }
+    assert.equal(a04Img.targets.has("A03"), true);
+
+    // A04 生成结束后刷新画布，已打开的面板自动解锁
+    material.selectNode(a04Img);
+    runningShots.delete("A04");
+    material.render();
+    assert.equal(panel.dataset.locked, "false");
+    assert.doesNotMatch(panel.innerHTML, /data-material-image-prompt[^>]*disabled/);
+    material.dispose();
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.requestAnimationFrame = prevRaf;
+    globalThis.cancelAnimationFrame = prevCancelRaf;
+  }
 });
