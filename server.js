@@ -26,8 +26,15 @@ import { GeminiImageClient, GeminiImageConfigError, GeminiImageProviderError } f
 import { isMediaOutputAspectRatio } from "./public/animation-plan-settings.js";
 import { IMAGE_GENERATION_PROVIDERS, GEMINI_IMAGE_SUPPORTED_ASPECT_RATIOS, CANVAS_IMAGE_RATIOS, canvasGeminiImageSizes, geminiImageAspectRatioFromSize, jimengCanvasDimensions, normalizeImageGenerationProvider } from "./public/gemini-image-models.js";
 import { finishLibTvLogin, libTvCatalog, libTvImageFormats, libTvVideoResolutions, localLibTvRequest, startLibTvLogin } from "./src/libtv-connection.js";
-import { libTvImageClient } from "./src/libtv-media.js";
+import { libTvImageClient, recoverLibTvShotVideo } from "./src/libtv-media.js";
 import { WorkflowService } from "./src/workflow.js";
+import {
+  clearSavedModelStageDefaults,
+  diffStageDefaults,
+  mergeCustomStageDefaults,
+  readSavedModelStageDefaults,
+  writeSavedModelStageDefaults
+} from "./src/model-stage-defaults-store.js";
 import {
   ANIMATION_PLAN_VERSION_UNSUPPORTED,
   STORYBOARD_PLAN_VERSION,
@@ -99,6 +106,7 @@ import {
 } from "./public/story-entry.js";
 import { storyEntryDialogueFaithfulness } from "./src/story-entry-dialogue-check.js";
 import { createCanvasStore } from "./src/storyboard-canvas-store.js";
+import { createTimelineEditorService, probeMediaFile } from "./src/timeline-editor-service.js";
 import { ProductionStateStore } from "./src/production-state-store.js";
 import { createProductionPackageDownloadHandler } from "./src/production-package-download.js";
 import { BrowserWorkspaceStore, BrowserWorkspaceError } from "./src/browser-workspace-store.js";
@@ -232,12 +240,33 @@ const jimengClient = config.jimeng.enabled ? new JimengImageClient(config.jimeng
 const geminiImageClient = config.geminiImage.enabled ? new GeminiImageClient(config.geminiImage) : null;
 const defaultImageProvider = resolveDefaultImageProvider(config);
 const defaultImageModel = defaultImageProvider === "LibTV" ? "lib-image-2" : defaultImageProvider === "GeminiImage" ? config.geminiImage.model : config.jimeng.model;
-const stageDefaults = buildStageDefaults(config, { mimoClient, qwenClient });
-const modelStages = buildModelStages(stageDefaults, config);
+const envStageDefaults = buildStageDefaults(config, { mimoClient, qwenClient });
 const clients = {
   MiMo: mimoClient, Qwen: qwenClient, DeepSeek: deepseekClient, Claude: claudeClient,
   Gemini: config.gemini.enabled ? new GeminiClient(config.gemini) : null
 };
+const hasAnyLiveLlmClient = Object.values(clients).some(Boolean);
+const MEDIA_ONLY_STAGES = new Set(["analysis", "reconstruction", "visualGuardrails", "characterReference"]);
+const TEXT_ONLY_PROVIDERS = new Set(["DeepSeek", "Claude"]);
+function canonicalModelProvider(provider = "") {
+  const value = String(provider || "").trim();
+  if (!value) return "";
+  if (/qwen|千问|通义/iu.test(value)) return "Qwen";
+  if (/mimo|小米/iu.test(value)) return "MiMo";
+  if (/deepseek|深度求索/iu.test(value)) return "DeepSeek";
+  if (/^gemini$/iu.test(value)) return "Gemini";
+  if (/claude|anthropic/iu.test(value)) return "Claude";
+  return value;
+}
+function isModelStageAllowed(stage, entry) {
+  return !(TEXT_ONLY_PROVIDERS.has(entry.provider) && MEDIA_ONLY_STAGES.has(stage));
+}
+let savedModelDefaults = await readSavedModelStageDefaults(config.workflowRuntime.productionStateDirectory);
+let stageDefaults = mergeCustomStageDefaults(envStageDefaults, savedModelDefaults.stages, {
+  isProviderAvailable: (provider) => !hasAnyLiveLlmClient || Boolean(clients[provider]),
+  isStageAllowed: isModelStageAllowed
+});
+let modelStages = buildModelStages(stageDefaults, config);
 const attemptStore = new AttemptStore();
 const productionRunCoordinator = new ProductionRunCoordinator();
 const productionStateStore = new ProductionStateStore({
@@ -309,6 +338,22 @@ const browserWorkspaceStore = new BrowserWorkspaceStore({
   cleanupRun: (run) => browserWorkspaceCleanup.cleanup(run)
 });
 const canvasStore = createCanvasStore(productionStateStore, browserWorkspaceStore);
+const timelineEditorService = createTimelineEditorService({
+  store: productionStateStore,
+  workspaces: browserWorkspaceStore,
+  publicDir,
+  getConfig: () => config,
+  resolveTimelineReviewSetting: (modelOverrides = {}) => {
+    const base = stageDefaults.timelineReview || { provider: "Gemini", model: "gemini-4-hydrogen", thinkingLevel: "high", maxCompletionTokens: 32768 };
+    const override = modelOverrides?.timelineReview && typeof modelOverrides.timelineReview === "object"
+      ? modelOverrides.timelineReview
+      : {};
+    const provider = String(override.provider || base.provider || "Gemini").trim();
+    const model = String(override.model || base.model || "gemini-4-hydrogen").trim();
+    const thinkingLevel = String(override.thinkingLevel ?? base.thinkingLevel ?? "").trim();
+    return { provider, model, thinkingLevel, maxCompletionTokens: 32768 };
+  }
+});
 const handleBrowserWorkspace = createBrowserWorkspaceHandler({ store: browserWorkspaceStore });
 
 async function browserWorkspaceDebugRoot(kind, fallback) {
@@ -2548,6 +2593,7 @@ const server = http.createServer(async (request, response) => {
         animationProviderReachable: animationHealth.reachable,
         providers: providerHealth,
         modelStages,
+        hasCustomModelDefaults: Object.keys(savedModelDefaults.stages).length > 0,
         stageHealth: fullStageHealth,
         // AI 导演第一步「去配乐与转写」的本机工具（Bandit、whisper、ffmpeg）是否齐全；缺什么写在 reason 里，页面照抄。
         sourceTranscript: await sourceTranscriptHealth(),
@@ -2571,6 +2617,66 @@ const server = http.createServer(async (request, response) => {
           // Claude 流式、不设总时长，这里报的是空闲超时。
           claudeStreamIdleMs: config.claude.streamIdleTimeoutMs,
           geminiStreamIdleMs: config.gemini.streamIdleTimeoutMs
+        }
+      });
+    }
+    if (request.method === "POST" && url.pathname === "/api/model-defaults") {
+      const body = await readJson(request);
+      if (body?.reset === true) {
+        await clearSavedModelStageDefaults(config.workflowRuntime.productionStateDirectory);
+        savedModelDefaults = { stages: {}, updatedAt: null };
+        stageDefaults = mergeCustomStageDefaults(envStageDefaults, {});
+        modelStages = buildModelStages(stageDefaults, config);
+        workflow.updateStageDefaults(stageDefaults);
+        return json(response, 200, {
+          ok: true,
+          mode: workflow.mode,
+          result: { modelStages, hasCustomModelDefaults: false, updatedAt: null }
+        });
+      }
+      const rawStages = body?.stages;
+      if (!rawStages || typeof rawStages !== "object" || Array.isArray(rawStages)) {
+        throw new InputError("请提供要设为默认的阶段模型配置 stages。");
+      }
+      const normalizedStages = {};
+      for (const [stage, raw] of Object.entries(rawStages)) {
+        if (!Object.hasOwn(envStageDefaults, stage)) {
+          throw new InputError(`不支持配置默认模型的阶段：${stage}`);
+        }
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          throw new InputError(`阶段 ${stage} 的模型配置格式不正确。`);
+        }
+        const provider = canonicalModelProvider(raw.provider);
+        const model = String(raw.model || "").trim();
+        if (!provider || !model) {
+          throw new InputError(`阶段 ${stage} 必须指定供应商和模型。`);
+        }
+        if (hasAnyLiveLlmClient && !clients[provider]) {
+          throw new InputError(`供应商 ${provider} 未在服务端配置，不能设为默认模型。`);
+        }
+        if (!isModelStageAllowed(stage, { provider })) {
+          throw new InputError(`阶段 ${stage} 需要多模态能力，不支持 ${provider}。`);
+        }
+        const thinkingLevel = provider === "Gemini" ? String(raw.thinkingLevel || "").trim().toLowerCase() : "";
+        const candidate = { provider, model, ...(thinkingLevel ? { thinkingLevel } : {}) };
+        workflow.resolveStage(stage, { modelOverrides: { [stage]: candidate } });
+        normalizedStages[stage] = candidate;
+      }
+      const diff = diffStageDefaults(envStageDefaults, normalizedStages);
+      savedModelDefaults = await writeSavedModelStageDefaults(config.workflowRuntime.productionStateDirectory, diff);
+      stageDefaults = mergeCustomStageDefaults(envStageDefaults, savedModelDefaults.stages, {
+        isProviderAvailable: (provider) => !hasAnyLiveLlmClient || Boolean(clients[provider]),
+        isStageAllowed: isModelStageAllowed
+      });
+      modelStages = buildModelStages(stageDefaults, config);
+      workflow.updateStageDefaults(stageDefaults);
+      return json(response, 200, {
+        ok: true,
+        mode: workflow.mode,
+        result: {
+          modelStages,
+          hasCustomModelDefaults: Object.keys(savedModelDefaults.stages).length > 0,
+          updatedAt: savedModelDefaults.updatedAt
         }
       });
     }
@@ -2634,7 +2740,7 @@ const server = http.createServer(async (request, response) => {
     }
     if (request.method === "POST" && url.pathname.startsWith("/api/production/")) {
       const body = await readJson(request, { limit: 70 * 1024 * 1024 });
-      const result = await handleProductionStateRequest(url.pathname, body);
+      const result = await handleProductionStateRequest(url.pathname, body, request);
       return json(response, 200, { ok: true, mode: workflow.mode, result });
     }
     if (request.method === "POST"
@@ -2791,13 +2897,13 @@ function buildStageDefaults(config, { mimoClient = null, qwenClient = null } = {
   const provider = resolveDefaultLlmProvider(config);
   // 按阶段换成别家时，上限取那一家自己的阶段配置，不沿用默认供应商这一档（src/stage-token-caps.js）。
   // 同一张阶段表给每家各算一次，只取上限；模型名等其余字段仍只用默认供应商那份。
-  return withDirectorAgentDefault(withReferenceRewriteDefault(withProviderTokenCaps(stageDefaultsFor(provider, config), {
+  return withTimelineReviewDefault(withDirectorAgentDefault(withReferenceRewriteDefault(withProviderTokenCaps(stageDefaultsFor(provider, config), {
     Qwen: stageDefaultsFor("Qwen", config),
     MiMo: stageDefaultsFor("MiMo", config),
     DeepSeek: stageDefaultsFor("DeepSeek", config),
     Claude: stageDefaultsFor("Claude", config),
     Gemini: stageDefaultsFor("Gemini", config)
-  }), provider, config), provider, config);
+  }), provider, config), provider, config), config);
 }
 
 function stageDefaultsFor(provider, config) {
@@ -2883,6 +2989,13 @@ function stageDefaultsFor(provider, config) {
       Math.max(Number(source.maxCompletionTokens) || 0, 32768),
       pickExtra("storyPlanner")
     ),
+    // 剪辑 AI 审片（2026-11-29）：画布剪辑器内对完整粗剪成片做时间轴优化诊断，默认 Gemini 4 Hydrogen High。
+    timelineReview: stageSetting(
+      provider,
+      pickModel("timelineReview", source.videoModel || source.model),
+      Math.max(Number(source.maxCompletionTokens) || 0, 32768),
+      pickExtra("timelineReview")
+    ),
     // 参考片仿写（2026-10-24）：这里只为了让每家各算一份上限（Claude 128000、MiMo 131072）；
     // 非 Gemini 默认路由下固定成 Claude Opus 5.5 xhigh；DEFAULT_LLM_PROVIDER=Gemini 时按规划用 Gemini 4 Argon High。
     referenceRewrite: stageSetting(provider, pickModel("referenceRewrite", source.model), source.maxCompletionTokens, pickExtra("referenceRewrite"))
@@ -2929,6 +3042,22 @@ function withDirectorAgentDefault(defaults, defaultProvider = "", config = {}) {
       provider: fallbackProvider,
       model: fallbackModel,
       maxCompletionTokens: capByProvider[fallbackProvider] ?? current.maxCompletionTokens
+    }
+  };
+}
+
+function withTimelineReviewDefault(defaults, config = {}) {
+  const current = defaults.timelineReview || {};
+  const capByProvider = current.maxCompletionTokensByProvider || {};
+  const geminiStage = config.gemini?.stages?.timelineReview || { model: "gemini-4-hydrogen", thinkingLevel: "high" };
+  return {
+    ...defaults,
+    timelineReview: {
+      ...current,
+      provider: "Gemini",
+      model: geminiStage.model || "gemini-4-hydrogen",
+      ...(geminiStage.thinkingLevel ? { thinkingLevel: geminiStage.thinkingLevel } : {}),
+      maxCompletionTokens: capByProvider.Gemini ?? Math.max(Number(current.maxCompletionTokens) || 0, 32768)
     }
   };
 }
@@ -3214,7 +3343,10 @@ function taskRequestBodyLimit(kind) {
     : 32 * 1024 * 1024;
 }
 
-async function handleProductionStateRequest(pathname, body = {}) {
+async function handleProductionStateRequest(pathname, body = {}, request = null) {
+  if (pathname.startsWith("/api/production/canvas/timeline/")) {
+    return timelineEditorService.request(pathname.slice("/api/production/canvas/timeline/".length), body);
+  }
   if (pathname.startsWith("/api/production/canvas/")) return canvasStore.request(pathname.slice("/api/production/canvas/".length),body);
   if (pathname === "/api/production/run/start") {
     const workspace = body.workspaceId
@@ -3256,6 +3388,12 @@ async function handleProductionStateRequest(pathname, body = {}) {
   }
   if (pathname === "/api/production/shot-video/restore") {
     return restoreShotVideo(body);
+  }
+  if (pathname === "/api/production/shot-video/libtv-recover") {
+    if (request && !localLibTvRequest(request)) {
+      throw new ProductionStateError("请在本机使用已授权的 LibTV 账户。", { code: "LIBTV_LOCAL_ONLY", httpStatus: 403 });
+    }
+    return recoverLibTvShotVideoRoute(body);
   }
   if (pathname === "/api/production/one-sentence-edit/adopt") {
     return adoptOneSentenceEdit(body);
@@ -3552,6 +3690,125 @@ async function restoreShotVideo(body = {}) {
     }
     throw error;
   }
+}
+
+async function recoverLibTvShotVideoRoute(body = {}) {
+  const { projectId, runId, variantId, planLineage } = await shotVideoHistoryContext(body);
+  const shotId = safeIdentifier(body.shotId, "shotId");
+  if (!planLineage || planLineage.status !== "current") {
+    throw new ProductionStateError("当前分镜已经失效或尚未生成，无法重新获取镜头视频。", {
+      code: "LIBTV_RECOVER_PLAN_MISSING",
+      httpStatus: 409
+    });
+  }
+
+  const productionMedia = await resolveProductionMediaContext({
+    productionContext: productionContextForLineage(projectId, runId, planLineage)
+  }, { required: true });
+
+  const artifactId = shotVideoArtifactIdFor(variantId, shotId);
+  const tasks = await durableTaskStore.listTasks({ projectId, runId });
+  const candidateTasks = tasks
+    .filter((t) =>
+      t?.kind === "shotVideo"
+      && Array.isArray(t.targetArtifactIds)
+      && t.targetArtifactIds.includes(artifactId)
+      && t.modelSnapshot?.shotVideo?.provider === "LibTV"
+    )
+    .sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+
+  const targetTask = candidateTasks[0];
+  if (!targetTask) {
+    throw new ProductionStateError(`没有找到 ${shotId} 的 LibTV 生成任务记录，无法重新获取。`, {
+      code: "LIBTV_RECOVER_TASK_NOT_FOUND",
+      httpStatus: 404
+    });
+  }
+
+  const shot = productionMedia.planEntry?.content?.shotPlan?.find((s) => String(s?.shotId || "") === shotId) || null;
+  await fs.mkdir(productionMedia.videoOutputRoot, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 17);
+  const candidateNames = new Map();
+
+  const recovered = await recoverLibTvShotVideo({
+    runId,
+    taskId: targetTask.taskId,
+    shotId,
+    candidateCount: 1,
+    outputPathForCandidate: (candidateIndex) => {
+      const filename = `${productionMedia.filenamePrefix}-${safeIdentifier(shotId, "shot")}-${stamp}-${randomUUID()}.mp4`;
+      candidateNames.set(candidateIndex, filename);
+      return path.join(productionMedia.videoOutputRoot, filename);
+    }
+  });
+
+  const modelName = targetTask.modelSnapshot?.shotVideo?.model || "magi-2";
+  const aspectRatio = productionMedia.planAspectRatio || "16:9";
+  const generatedAt = new Date().toISOString();
+  const videos = [];
+
+  for (const item of recovered.videos) {
+    const filename = candidateNames.get(item.candidateIndex);
+    const outputUrl = `${productionMedia.videoPublicBasePath}/${encodeURIComponent(filename)}`;
+    const info = await probeMediaFile(item.outputPath);
+    videos.push({
+      candidateIndex: item.candidateIndex,
+      plannedDurationSeconds: shot?.durationSeconds || 0,
+      measuredDurationSeconds: info.duration,
+      resolution: item.receipt.resolution || "1080p",
+      aspectRatio,
+      measuredWidth: info.width,
+      measuredHeight: info.height,
+      provider: "LibTV",
+      model: modelName,
+      taskId: `${shotId}-VIDEO-PREVIEW`,
+      outputUrl,
+      outputPath: item.outputPath,
+      receipt: item.receipt,
+      generatedAt
+    });
+  }
+
+  const primary = videos[0];
+  const content = {
+    status: "ready",
+    result: {
+      taskId: `${shotId}-VIDEO-PREVIEW`,
+      shotId,
+      provider: "LibTV",
+      model: modelName,
+      generationMode: "all_reference",
+      resolution: primary.resolution,
+      continuityReferenceReceipt: null,
+      outputUrl: primary.outputUrl,
+      outputPath: primary.outputPath,
+      count: videos.length,
+      actualCount: videos.length,
+      videos,
+      receipt: primary.receipt,
+      generatedAt,
+      selectedIndex: 0
+    },
+    selectedIndex: 0
+  };
+
+  const committed = await productionStateStore.commitArtifact({
+    projectId,
+    runId,
+    artifactId,
+    artifactType: "shotVideo",
+    content,
+    dependencies: [lineageRef(productionMedia.planEntry.lineage)],
+    requestId: `libtv-recover-${randomUUID()}`
+  });
+
+  return {
+    ...committed,
+    content,
+    ok: true,
+    shotId,
+    variantId
+  };
 }
 
 async function storyEntryDialogueCheck(body = {}) {

@@ -210,6 +210,26 @@ export class WorkflowService {
     return this.hasLiveClient ? "live" : "demo";
   }
 
+  /** 热更新运行期默认模型表（如页面保存「设为默认模型」后立即生效）。 */
+  updateStageDefaults(nextStageDefaults) {
+    if (!nextStageDefaults || typeof nextStageDefaults !== "object") return;
+    this.hasExplicitShotVideoPromptDefault = Object.hasOwn(nextStageDefaults, "shotVideoPrompt");
+    this.stageDefaults = normalizeStageDefaults(nextStageDefaults, {
+      provider: firstClientProvider(this.clients)
+    });
+    this.client = this.resolveStage("analysis").client;
+    const storyStage = this.resolveStage("fullStory");
+    this.storyClient = storyStage.client;
+    this.storyModel = storyStage.model;
+    this.storyMaxCompletionTokens = storyStage.maxCompletionTokens;
+    this.storyProvider = storyStage.provider;
+    const animationStage = this.resolveStage("animationPlan");
+    this.animationClient = animationStage.client;
+    this.animationModel = animationStage.model;
+    this.animationMaxCompletionTokens = animationStage.maxCompletionTokens;
+    this.animationProvider = animationStage.provider;
+  }
+
   async beginPartialRepairDebug(payload) {
     return safePartialRepairDebugCall(
       this.partialRepairDebugWriter,
@@ -2795,6 +2815,8 @@ function normalizeStageDefaults(stageDefaults = null, fallback = {}) {
     directorAgent: { provider, model: "", maxCompletionTokens: 8192 },
     // 故事规划助手（2026-11-29）：渐进剧作共创与成稿，支持全纯文本供应商（含 Gemini 4）。
     storyPlanner: { provider, model: "", maxCompletionTokens: 32768 },
+    // 剪辑 AI 审片（2026-11-29）：看完整粗剪成片给时间轴优化标注，默认 Gemini 4 Hydrogen High。
+    timelineReview: { provider: "Gemini", model: "gemini-4-hydrogen", thinkingLevel: "high", maxCompletionTokens: 32768 },
     // 参考片仿写（2026-10-24）：不跟随默认供应商，固定 Claude Opus 5.5、effort xhigh（10-23 对照实验唯一复现的配置）。
     // Claude 没配置时就是「选了 Claude 但未配置」，在调模型之前 InputError，不自动换 MiMo。
     referenceRewrite: { ...REFERENCE_REWRITE_DEFAULT_SETTING, maxCompletionTokens: null }
@@ -2886,6 +2908,7 @@ function stageLabel(stage) {
     oneSentenceEdit: "一句话修改",
     directorAgent: "导演助手",
     storyPlanner: "故事规划",
+    timelineReview: "剪辑 AI 审片",
     referenceRewrite: "主题变体"
   })[stage] || stage;
 }

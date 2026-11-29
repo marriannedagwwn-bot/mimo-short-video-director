@@ -275,6 +275,7 @@ const state = {
   analysisProvider: "MiMo",
   analysisModel: "mimo-v2.5",
   modelStages: {},
+  hasCustomModelDefaults: false,
   stageHealth: {},
   providers: {},
   modelOverrides: {},
@@ -338,6 +339,11 @@ const elements = {
   directorAgentInput: $("#directorAgentInput"), directorAgentSend: $("#directorAgentSend"),
   storyEditPreview: $("#storyEditPreview"), storyboardEditPreview: $("#storyboardEditPreview"), shotPromptEditPreview: $("#shotPromptEditPreview"),
   modelStageList: $("#modelStageList"), resetModelSettings: $("#resetModelSettings"), saveModelSettings: $("#saveModelSettings"),
+  setDefaultModelSettings: $("#setDefaultModelSettings"),
+  modelSettingsSummaryPill: $("#modelSettingsSummaryPill"),
+  modelSettingsFilterBar: $("#modelSettingsFilterBar"),
+  modelSettingsGroupTabs: $("#modelSettingsGroupTabs"),
+  modelStageSearch: $("#modelStageSearch"),
   modelSettingsStatus: $("#modelSettingsStatus"),
   empty: $("#emptyResults"), resultStack: $("#resultStack"), export: $("#exportButton"),
   sourceTranscript: $("#transcriptResult"), analysis: $("#analysisResult"), script: $("#scriptResult"), brief: $("#briefResult"), guardrails: $("#guardrailsResult"), variants: $("#variantsResult"),
@@ -444,6 +450,8 @@ const MODEL_STAGE_DEFS = [
   { key: "oneSentenceEdit", label: "一句话修改", hint: "按你在导演助手里说的话写修改稿，只出修改稿", capability: "文本模型", capabilityKind: "text", optional: true },
   // 故事规划助手（2026-11-29）：渐进式剧作共创与完整成稿，支持全纯文本供应商。
   { key: "storyPlanner", label: "故事规划", hint: "导演助手里的渐进式故事策划与完整成稿", capability: "文本模型", capabilityKind: "text", optional: true },
+  // 剪辑 AI 审片（2026-11-29）：画布剪辑器里看完整粗剪成片给时间轴标注，默认 Gemini 4 Hydrogen High。
+  { key: "timelineReview", label: "剪辑 AI 审片", hint: "画布剪辑器里观看全片并在时间轴上标出可优化片段", capability: "视频模型", capabilityKind: "vision", providers: ["Gemini"], optional: true },
   // 导演助手（2026-10-09）：理解对话栏里打的字，只提议下一步；每次调用都关闭思考。用户点对话栏才调用。
   { key: "directorAgent", label: "导演助手", hint: "理解对话栏里打的字，只提议下一步（思考关闭）", capability: "文本模型", capabilityKind: "text", optional: true },
   // 主题变体是 AI 导演的第六步，供应商选项与服务端共用 REFERENCE_REWRITE_PROVIDERS。
@@ -609,6 +617,7 @@ async function init() {
     state.mode = health.mode;
     state.mediaMode = health.mediaMode || "auto";
     state.modelStages = health.modelStages || {};
+    state.hasCustomModelDefaults = Boolean(health.hasCustomModelDefaults);
     state.stageHealth = health.stageHealth || {};
     state.providers = health.providers || {};
     state.ttsCatalog = health.tts || state.ttsCatalog;
@@ -667,7 +676,15 @@ function bindEvents() {
     if (event.target === elements.modelSettingsModal) closeModelSettings();
   });
   elements.resetModelSettings.addEventListener("click", resetModelSettings);
-  elements.saveModelSettings.addEventListener("click", saveModelSettings);
+  elements.setDefaultModelSettings?.addEventListener("click", setDefaultModelSettings);
+  elements.saveModelSettings?.addEventListener("click", saveModelSettings);
+  elements.modelSettingsGroupTabs?.addEventListener("click", (event) => {
+    const tab = event.target.closest("[data-model-group-tab]");
+    if (!tab) return;
+    modelSettingsGroupFilter = tab.dataset.modelGroupTab || "all";
+    applyModelSettingsFilter();
+  });
+  elements.modelStageSearch?.addEventListener("input", () => applyModelSettingsFilter());
   $("#bulkModelToggle").addEventListener("click", () => {
     setBulkModelMode($("#bulkModelPanel").classList.contains("hidden"));
     setModelSettingsStatus("");
@@ -681,7 +698,14 @@ function bindEvents() {
   });
   $("#bulkModelApply").addEventListener("click", applyBulkModel);
   elements.modelStageList.addEventListener("change", handleModelStageListChange);
-  elements.modelStageList.addEventListener("click", handleModelPickerTriggerClick);
+  elements.modelStageList.addEventListener("click", (event) => {
+    const resetButton = event.target.closest("[data-model-row-reset]");
+    if (resetButton) {
+      void resetSingleModelStage(resetButton.dataset.modelRowReset);
+      return;
+    }
+    handleModelPickerTriggerClick(event);
+  });
   elements.modelStageList.addEventListener("keydown", handleModelPickerTriggerKeydown);
   document.addEventListener("pointerdown", (event) => {
     if (!modelPicker.root) return;
@@ -694,7 +718,7 @@ function bindEvents() {
   window.addEventListener("scroll", (event) => {
     if (!modelPicker.root || modelPicker.root.contains(event.target) || modelPicker.submenu?.contains(event.target)) return;
     const anchor = modelPicker.trigger.getBoundingClientRect();
-    const modal = elements.modelSettingsModal.querySelector(".modal-card").getBoundingClientRect();
+    const modal = (elements.modelSettingsModal.querySelector(".ms-body") || elements.modelSettingsModal.querySelector(".modal-card")).getBoundingClientRect();
     if (anchor.bottom <= modal.top || anchor.top >= modal.bottom) return closeModelPicker();
     closeModelPickerSeries();
     positionModelPickerMenu(modelPicker.root, anchor);
@@ -1149,7 +1173,8 @@ function clearVideoWorkspaceUi({ keepSource = false } = {}) {
   resetCharacterImageReference();
   elements.characterImagePromptPreview.value = "";
   elements.shotVideoPromptPreview.value = "";
-  elements.saveModelSettings.disabled = false;
+  if (elements.saveModelSettings) elements.saveModelSettings.disabled = false;
+  if (elements.setDefaultModelSettings) elements.setDefaultModelSettings.disabled = false;
   elements.resetModelSettings.disabled = false;
   setCharacterImageRunning(false);
   setShotVideoGeneratorRunning(false);
@@ -4727,6 +4752,32 @@ function renderStoryboardCanvasPage(data, variantId) {
     },
     dropVideoFiles: files => addShotVideoReferenceFiles(files),
     reportVideoDropError: message => setShotVideoStatus(message, "error"),
+    recoverShotVideo: id => recoverLibTvShotVideoForCanvas(variantId, id),
+    timelineEditor: {
+      context: () => ({
+        projectId: state.production.projectId,
+        runId: state.production.runId,
+        variantId,
+        revision: state.production.artifacts[animationPlanArtifactId(variantId)]?.revision || ""
+      }),
+      getAdoptedShots: () => data.shotPlan.map((shot) => {
+        const current = selectedShotVideoCandidate(shotVideoStateItem(shot.shotId));
+        return current?.outputUrl
+          ? { shotId: shot.shotId, url: current.outputUrl, durationSeconds: shot.durationSeconds || 5 }
+          : null;
+      }).filter(Boolean),
+      getReviewModelInfo: () => {
+        const eff = effectiveStageSetting("timelineReview");
+        const model = eff.model || "gemini-4-hydrogen";
+        const level = eff.thinkingLevel ? ` · ${geminiThinkingLevelLabel(eff.thinkingLevel)}` : "";
+        const label = `${modelDisplayLabel(eff.provider || "Gemini", model)}${level}`;
+        return {
+          label,
+          overrides: state.modelOverrides?.timelineReview ? { timelineReview: state.modelOverrides.timelineReview } : {}
+        };
+      },
+      openModelSettings: () => elements.openModelSettings.click()
+    },
     select: (id, locate) => openShotVideoGenerator(id, { passive: true, locate }),
     getOverrides: id => {
       if (state.shotVideoGeneration.shotId === id) return state.shotVideoGeneration.referenceAssets;
@@ -7462,6 +7513,31 @@ function renderShotVideoHistory(shotId) {
   </details>`;
 }
 
+async function recoverLibTvShotVideoForCanvas(variantId, shotId) {
+  const workspaceEpoch = browserWorkspace.epoch;
+  if (!state.production.projectId || !state.production.runId) {
+    ensureCanvasToasts().show({ key: "libtv-recover", tone: "error", message: "当前没有活跃的生产项目，无法重新获取状态。" });
+    return;
+  }
+  const artifactId = shotVideoArtifactId(variantId, shotId);
+  const token = beginArtifactRequest(state.production, artifactId, crypto.randomUUID());
+  try {
+    const result = await api("/api/production/shot-video/libtv-recover", { ...token, variantId, shotId });
+    assertCurrentProductionRequest(token);
+    acceptProductionCommit(result);
+    setShotVideoStateItem(shotId, result.content, variantId);
+    updateShotVideoResult(shotId);
+    renderShotVideoModalResults();
+    ensureCanvasToasts().show({ key: "libtv-recover", tone: "ready", message: `已从 LibTV 找回 ${shotId} 成片（未重复扣分）` });
+  } catch (error) {
+    if (!browserWorkspace.isCurrent(workspaceEpoch)) return;
+    ensureCanvasToasts().show({ key: "libtv-recover", tone: "error", message: error.message || `重新获取 ${shotId} 状态失败` });
+  } finally {
+    finishArtifactRequest(state.production, token);
+    scheduleShotVideoHistoryRefresh(0);
+  }
+}
+
 async function restoreShotVideoVersion(shotId, revision) {
   const workspaceEpoch = browserWorkspace.epoch;
   const variant = selectedVariant();
@@ -8153,6 +8229,115 @@ function applyCanvasMediaModel(stage, { provider, model }) {
   applyModelOverrides(next);
 }
 
+let modelSettingsGroupFilter = "all";
+const MODEL_STAGE_GROUPS = [
+  { id: "analyze", label: "拆解与改写", title: "01 · 参考片拆解与改写", keys: ["analysis", "reconstruction", "brief", "visualGuardrails", "referenceRewrite"] },
+  { id: "story", label: "剧情与分镜", title: "02 · 剧情与分镜制作", keys: ["fullStory", "animationPlan", "shotVideoPrompt", "characterReference", "variants"] },
+  { id: "assist", label: "助手与质检", title: "03 · 助手与质量检查", keys: ["directorAgent", "storyPlanner", "timelineReview", "oneSentenceEdit", "storyCandidateReview", "storyCandidateRevision", "storyQualityReview", "storyQualityRepair"] }
+];
+
+function modelStageGroupFor(key) {
+  return MODEL_STAGE_GROUPS.find((group) => group.keys.includes(key)) || MODEL_STAGE_GROUPS[MODEL_STAGE_GROUPS.length - 1];
+}
+
+function isStageModifiedFromDefault(stageKey, setting, defaults = state.modelStages[stageKey] || {}) {
+  const curThinking = setting.provider === "Gemini" ? (setting.thinkingLevel || "") : "";
+  const defThinking = defaults.provider === "Gemini" ? (defaults.thinkingLevel || "") : "";
+  return Boolean(
+    setting.provider && setting.model && (
+      setting.provider !== defaults.provider
+      || setting.model !== defaults.model
+      || curThinking !== defThinking
+    )
+  );
+}
+
+function modelSettingsModifiedCount() {
+  return globalModelStages.filter((stage) => isStageModifiedFromDefault(stage.key, effectiveStageSetting(stage.key))).length;
+}
+
+function syncModelSettingsMeta() {
+  const modifiedCount = modelSettingsModifiedCount();
+  if (elements.modelSettingsSummaryPill) {
+    elements.modelSettingsSummaryPill.textContent = modifiedCount
+      ? `${globalModelStages.length} 个阶段 · 已改 ${modifiedCount} 项`
+      : state.hasCustomModelDefaults
+        ? `${globalModelStages.length} 个阶段 · 已存自定义默认`
+        : `${globalModelStages.length} 个阶段 · 全部默认`;
+    elements.modelSettingsSummaryPill.classList.toggle("is-modified", modifiedCount > 0);
+  }
+  if (elements.resetModelSettings) {
+    elements.resetModelSettings.textContent = !modifiedCount && state.hasCustomModelDefaults ? "恢复 .env 默认" : "恢复默认";
+  }
+}
+
+function applyModelSettingsFilter() {
+  if (!elements.modelStageList) return;
+  const query = String(elements.modelStageSearch?.value || "").trim().toLowerCase();
+  for (const tab of elements.modelSettingsGroupTabs?.querySelectorAll?.("[data-model-group-tab]") || []) {
+    const active = (tab.dataset?.modelGroupTab || "all") === modelSettingsGroupFilter;
+    tab.classList.toggle("is-active", active);
+    tab.setAttribute("aria-selected", active ? "true" : "false");
+  }
+  for (const groupEl of elements.modelStageList.querySelectorAll?.("[data-model-group]") || []) {
+    const groupId = groupEl.dataset?.modelGroup || "";
+    const groupMatch = modelSettingsGroupFilter === "all" || groupId === modelSettingsGroupFilter;
+    let visibleRows = 0;
+    for (const row of groupEl.querySelectorAll?.("[data-model-stage]") || []) {
+      const key = row.dataset?.modelStage || "";
+      const stage = globalModelStages.find((item) => item.key === key);
+      const current = effectiveStageSetting(key);
+      const searchText = [stage?.label, stage?.hint, stage?.capability, current.provider, current.model, modelPickerText(current.model)]
+        .filter(Boolean).join(" ").toLowerCase();
+      const rowMatch = groupMatch && (!query || query.split(/\s+/u).every((part) => searchText.includes(part)));
+      row.classList.toggle("hidden", !rowMatch);
+      if (rowMatch) visibleRows += 1;
+    }
+    groupEl.classList.toggle("hidden", visibleRows === 0);
+  }
+}
+
+function renderModelStageRowHtml(stage) {
+  const current = effectiveStageSetting(stage.key);
+  const defaultSetting = state.modelStages[stage.key] || {};
+  const providerOptions = stageProviderOptions(stage);
+  const selectedProvider = providerOptions.includes(current.provider) ? current.provider : providerOptions[0] || current.provider;
+  const selectedModel = modelAllowedForStage(current.model, selectedProvider, stage.key)
+    ? current.model
+    : providerDefaultModel(selectedProvider, stage.key);
+  const selectedThinking = resolvedStageThinkingLevel(selectedProvider, selectedModel, current.thinkingLevel || "");
+  const thinkingLevels = selectedProvider === "Gemini" ? geminiSupportedThinkingLevels(selectedModel) : [];
+  const showThinking = thinkingLevels.length > 0;
+  const modified = isStageModifiedFromDefault(stage.key, {
+    provider: selectedProvider,
+    model: selectedModel,
+    thinkingLevel: selectedThinking
+  }, defaultSetting);
+  const defaultLabel = modelDisplayLabel(defaultSetting.provider, defaultSetting.model, defaultSetting.thinkingLevel);
+  return `<div class="model-stage-row" data-model-stage="${escape(stage.key)}"${modified ? ' data-modified="true"' : ""}>
+    <div class="model-stage-label">
+      <div class="model-stage-title"><strong>${escape(stage.label)}</strong><span class="model-capability-tag ${escape(stage.capabilityKind)}">${escape(stage.capability)}</span>${modified ? `<span class="ms-mod-badge">已改</span><button class="ms-row-reset" type="button" data-model-row-reset="${escape(stage.key)}">还原</button>` : ""}</div>
+      <small>${escape(stage.hint)}${modified ? ` <span class="ms-default-diff">· 默认：${escape(defaultLabel)}</span>` : ""}</small>
+    </div>
+    <div class="model-stage-controls">
+      <select class="ms-seg-select" data-model-provider="${escape(stage.key)}" aria-label="${escape(stage.label)}供应商"${stage.providerLocked ? " disabled" : ""}>
+        ${providerOptions.map((provider) => `<option value="${escape(provider)}"${provider === selectedProvider ? " selected" : ""}>${escape(provider === "LocalH3" ? "本地 H3" : provider === "MetaAI" ? "Meta AI（本机标签页）" : provider === "GeminiOmni" ? "Google Gemini Omni" : provider === "Veo" ? "Google Veo 3.1（Vertex AI）" : provider === "GeminiImage" || provider === "Jimeng" ? imageGenerationProviderLabel(provider) : provider)}</option>`).join("")}
+      </select>
+      <div class="model-picker">
+        <select data-model-name="${escape(stage.key)}">
+          ${renderModelOptions(stage, selectedProvider, selectedModel, defaultSetting)}
+        </select>
+        <button class="model-picker-trigger" type="button" data-model-picker-trigger aria-haspopup="dialog" aria-expanded="false" aria-label="${escape(stage.label)}模型">
+          <span class="model-picker-value" data-model-picker-label>${escape(modelPickerText(selectedModel))}</span><span class="model-picker-caret" aria-hidden="true"></span>
+        </button>
+      </div>
+      <select class="ms-seg-select" data-model-thinking="${escape(stage.key)}" aria-label="${escape(stage.label)}推理等级"${showThinking ? "" : " hidden disabled"}>
+        ${renderThinkingOptions(thinkingLevels, selectedThinking)}
+      </select>
+    </div>
+  </div>`;
+}
+
 function openModelSettings() {
   setModelSettingsStatus("");
   renderModelSettings();
@@ -8167,40 +8352,30 @@ function closeModelSettings() {
 function renderModelSettings() {
   if (!elements.modelStageList) return;
   setBulkModelMode(false);
-  elements.modelStageList.innerHTML = globalModelStages.map((stage) => {
-    const current = effectiveStageSetting(stage.key);
-    const defaultSetting = state.modelStages[stage.key] || {};
-    const providerOptions = stageProviderOptions(stage);
-    const selectedProvider = providerOptions.includes(current.provider) ? current.provider : providerOptions[0] || current.provider;
-    const selectedModel = modelAllowedForStage(current.model, selectedProvider, stage.key)
-      ? current.model
-      : providerDefaultModel(selectedProvider, stage.key);
-    const selectedThinking = resolvedStageThinkingLevel(selectedProvider, selectedModel, current.thinkingLevel || "");
-    const thinkingLevels = selectedProvider === "Gemini" ? geminiSupportedThinkingLevels(selectedModel) : [];
-    const showThinking = thinkingLevels.length > 0;
-    return `<div class="model-stage-row" data-model-stage="${escape(stage.key)}">
-      <div class="model-stage-label">
-        <div class="model-stage-title"><strong>${escape(stage.label)}</strong><span class="model-capability-tag ${escape(stage.capabilityKind)}">${escape(stage.capability)}</span></div>
-        <small>默认：${escape(modelDisplayLabel(defaultSetting.provider, defaultSetting.model, defaultSetting.thinkingLevel))}<br>${escape(stage.hint)}</small>
-      </div>
-      <select data-model-provider="${escape(stage.key)}" aria-label="${escape(stage.label)}供应商"${stage.providerLocked ? " disabled" : ""}>
-        ${providerOptions.map((provider) => `<option value="${escape(provider)}"${provider === selectedProvider ? " selected" : ""}>${escape(provider === "LocalH3" ? "本地 H3" : provider === "MetaAI" ? "Meta AI（本机标签页）" : provider === "GeminiOmni" ? "Google Gemini Omni" : provider === "Veo" ? "Google Veo 3.1（Vertex AI）" : provider === "GeminiImage" || provider === "Jimeng" ? imageGenerationProviderLabel(provider) : provider)}</option>`).join("")}
-      </select>
-      <div class="model-stage-controls">
-        <div class="model-picker">
-          <select data-model-name="${escape(stage.key)}">
-            ${renderModelOptions(stage, selectedProvider, selectedModel, defaultSetting)}
-          </select>
-          <button class="model-picker-trigger" type="button" data-model-picker-trigger aria-haspopup="dialog" aria-expanded="false" aria-label="${escape(stage.label)}模型">
-            <span class="model-picker-value" data-model-picker-label>${escape(modelPickerText(selectedModel))}</span><span class="model-picker-caret" aria-hidden="true"></span>
-          </button>
-        </div>
-        <select data-model-thinking="${escape(stage.key)}" aria-label="${escape(stage.label)}推理等级"${showThinking ? "" : " hidden disabled"}>
-          ${renderThinkingOptions(thinkingLevels, selectedThinking)}
-        </select>
-      </div>
-    </div>`;
+  const grouped = new Map(MODEL_STAGE_GROUPS.map((group) => [group.id, []]));
+  for (const stage of globalModelStages) {
+    grouped.get(modelStageGroupFor(stage.key).id).push(stage);
+  }
+  if (elements.modelSettingsGroupTabs) {
+    const tabs = [
+      { id: "all", label: "全部", count: globalModelStages.length },
+      ...MODEL_STAGE_GROUPS.map((group) => ({ id: group.id, label: group.label, count: grouped.get(group.id).length }))
+    ];
+    elements.modelSettingsGroupTabs.innerHTML = tabs.map((tab) => {
+      const active = tab.id === modelSettingsGroupFilter;
+      return `<button class="ms-tab${active ? " is-active" : ""}" type="button" role="tab" data-model-group-tab="${escape(tab.id)}" aria-selected="${active ? "true" : "false"}">${escape(tab.label)} <span class="ms-tab-count">${tab.count}</span></button>`;
+    }).join("");
+  }
+  elements.modelStageList.innerHTML = MODEL_STAGE_GROUPS.map((group) => {
+    const stages = grouped.get(group.id);
+    if (!stages.length) return "";
+    return `<section class="model-stage-group" data-model-group="${escape(group.id)}">
+      <div class="ms-group-head"><span>${escape(group.title)}</span><small>${stages.length} 项</small></div>
+      ${stages.map((stage) => renderModelStageRowHtml(stage)).join("")}
+    </section>`;
   }).join("");
+  syncModelSettingsMeta();
+  applyModelSettingsFilter();
 }
 function resolvedStageThinkingLevel(provider, model, preferred = "") {
   if (provider !== "Gemini") return "";
@@ -8296,19 +8471,33 @@ async function connectLibTvAccount(report) {
 }
 function handleModelStageListChange(event) {
   const providerSelect = event.target.closest("[data-model-provider]");
-  if (!providerSelect) return;
-  const row = providerSelect.closest("[data-model-stage]");
+  const modelNameSelect = event.target.closest("[data-model-name]");
+  const thinkingSelect = event.target.closest("[data-model-thinking]");
+  const control = providerSelect || modelNameSelect || thinkingSelect;
+  if (!control) return;
+  const row = control.closest("[data-model-stage]");
   if (!row) return;
   const stage = MODEL_STAGE_DEFS.find((item) => item.key === row.dataset.modelStage);
   const modelSelect = row.querySelector("[data-model-name]");
   if (!stage || !modelSelect) return;
-  const provider = providerSelect.value;
-  const defaultSetting = state.modelStages[stage.key] || {};
-  const selectedModel = defaultSetting.provider === provider ? defaultSetting.model : providerDefaultModel(provider, stage.key);
-  modelSelect.innerHTML = renderModelOptions(stage, provider, selectedModel, defaultSetting);
-  closeModelPicker();
-  syncModelPickerLabel(row);
-  syncRowThinkingSelect(row, provider, selectedModel, defaultSetting.provider === provider ? defaultSetting.thinkingLevel : "");
+  if (providerSelect) {
+    const provider = providerSelect.value;
+    const defaultSetting = state.modelStages[stage.key] || {};
+    const selectedModel = defaultSetting.provider === provider ? defaultSetting.model : providerDefaultModel(provider, stage.key);
+    modelSelect.innerHTML = renderModelOptions(stage, provider, selectedModel, defaultSetting);
+    closeModelPicker();
+    syncModelPickerLabel(row);
+    syncRowThinkingSelect(row, provider, selectedModel, defaultSetting.provider === provider ? defaultSetting.thinkingLevel : "");
+  } else if (modelNameSelect) {
+    const provider = row.querySelector("[data-model-provider]")?.value || "";
+    const defaultSetting = state.modelStages[stage.key] || {};
+    closeModelPicker();
+    syncModelPickerLabel(row);
+    syncRowThinkingSelect(row, provider, modelNameSelect.value, defaultSetting.provider === provider && defaultSetting.model === modelNameSelect.value ? defaultSetting.thinkingLevel : "");
+  }
+  const activeProvider = row.querySelector("[data-model-provider]")?.value || "";
+  const activeModel = modelSelect.value || "";
+  void saveModelRows([stage], `已生效：${stage.label} → ${activeProvider} · ${modelPickerText(activeModel)}`);
 }
 // 模型级联菜单：第一级是系列（MiMo V2.5 / MiMo V2.6…），悬停或点击系列在右侧展开该系列的型号。
 // 隐藏的 <select data-model-name> 仍是唯一的取值来源，保存、校验逻辑不变；菜单只是它的另一张皮，
@@ -8434,8 +8623,12 @@ function openModelPicker(trigger) {
     const option = event.target.closest("[data-route-index]");
     if (!option) return;
     const route = routes[Number(option.dataset.routeIndex)];
-    if (row) setRowModel(row, route.provider, route.model);
-    else selectBulkModelTarget(route);
+    if (row) {
+      setRowModel(row, route.provider, route.model);
+      if (stage) {
+        void saveModelRows([stage], `已生效：${stage.label} → ${route.provider} · ${modelPickerText(route.model)}`);
+      }
+    } else selectBulkModelTarget(route);
     closeModelPicker();
     trigger.focus({ preventScroll: true });
   });
@@ -8500,11 +8693,15 @@ function chooseModelPickerValue(value) {
   select.value = value;
   const row = select.closest("[data-model-stage]");
   syncModelPickerLabel(row);
+  const stage = MODEL_STAGE_DEFS.find((item) => item.key === row?.dataset?.modelStage);
   const provider = row?.querySelector("[data-model-provider]")?.value || "";
   const defaults = state.modelStages[row?.dataset.modelStage] || {};
   syncRowThinkingSelect(row, provider, value, defaults.provider === provider && defaults.model === value ? defaults.thinkingLevel : "");
   closeModelPicker();
   trigger?.focus();
+  if (stage) {
+    void saveModelRows([stage], `已生效：${stage.label} → ${provider} · ${modelPickerText(value)}`);
+  }
 }
 function handleModelPickerMenuClick(event) {
   const option = event.target.closest("[data-model-value]");
@@ -8616,6 +8813,7 @@ function setBulkModelMode(open) {
   bulkModelTarget = null;
   $("#bulkModelPanel").classList.toggle("hidden", !open);
   elements.modelStageList.classList.toggle("hidden", open);
+  elements.modelSettingsFilterBar?.classList.toggle("hidden", open);
   $("#modelSettingsActions").classList.toggle("hidden", open);
   $("#bulkModelToggle").setAttribute("aria-expanded", String(open));
   $("#bulkModelToggle").textContent = open ? "返回逐阶段设置" : "批量替换模型";
@@ -8709,6 +8907,11 @@ async function saveModelRows(stages, message) {
     } else delete next[stage.key];
   }
   applyModelOverrides(next);
+  if (elements.modelStageList?.querySelectorAll?.("[data-model-stage]")?.length) {
+    renderModelSettings();
+  } else {
+    syncModelSettingsMeta();
+  }
   setModelSettingsStatus(message, "ready");
   await refreshOpenShotVideoPromptAfterModelChange();
 }
@@ -8719,9 +8922,78 @@ function applyModelOverrides(next) {
   updateModelStateLabel();
   updateModelActionLabels();
   elements.storyModelName.textContent = modelDisplayLabel(state.storyProvider, state.storyModel);
+  storyboardCanvas?.refreshTimelineModel?.();
+}
+
+async function resetSingleModelStage(stageKey) {
+  const stage = globalModelStages.find((item) => item.key === stageKey);
+  if (!stage) return;
+  const next = { ...state.modelOverrides };
+  delete next[stage.key];
+  applyModelOverrides(next);
+  renderModelSettings();
+  setModelSettingsStatus(`已还原「${stage.label}」为默认模型。`, "ready");
+  await refreshOpenShotVideoPromptAfterModelChange();
+}
+
+async function postModelDefaults(body) {
+  const response = await fetch("/api/model-defaults", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body)
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data?.ok) {
+    throw new Error(data?.error || `请求失败（${response.status}）`);
+  }
+  return data.result || {};
+}
+
+async function setDefaultModelSettings() {
+  const stages = Object.fromEntries(globalModelStages.map((stage) => {
+    const current = effectiveStageSetting(stage.key);
+    return [stage.key, {
+      provider: current.provider,
+      model: current.model,
+      ...(current.provider === "Gemini" && current.thinkingLevel ? { thinkingLevel: current.thinkingLevel } : {})
+    }];
+  }));
+  if (elements.setDefaultModelSettings) elements.setDefaultModelSettings.disabled = true;
+  try {
+    const result = await postModelDefaults({ stages });
+    state.modelStages = result.modelStages || state.modelStages;
+    state.hasCustomModelDefaults = Boolean(result.hasCustomModelDefaults);
+    const next = { ...state.modelOverrides };
+    for (const stage of globalModelStages) delete next[stage.key];
+    state.modelOverrides = next;
+    if (Object.keys(next).length) sessionStorage.setItem("directorModelOverrides", JSON.stringify(next));
+    else sessionStorage.removeItem("directorModelOverrides");
+    applyEffectiveModelState();
+    renderModelSettings();
+    updateModelStateLabel();
+    updateModelActionLabels();
+    elements.storyModelName.textContent = modelDisplayLabel(state.storyProvider, state.storyModel);
+    setModelSettingsStatus("已设为默认模型（重启服务后依然生效）。", "ready");
+    await refreshOpenShotVideoPromptAfterModelChange();
+  } catch (error) {
+    setModelSettingsStatus(error.message || "设为默认模型失败。", "error");
+  } finally {
+    if (elements.setDefaultModelSettings) elements.setDefaultModelSettings.disabled = false;
+  }
 }
 
 async function resetModelSettings() {
+  const hasGlobalOverrides = globalModelStages.some((stage) => Object.hasOwn(state.modelOverrides || {}, stage.key));
+  if (!hasGlobalOverrides && state.hasCustomModelDefaults) {
+    try {
+      const result = await postModelDefaults({ reset: true });
+      state.modelStages = result.modelStages || state.modelStages;
+      state.hasCustomModelDefaults = Boolean(result.hasCustomModelDefaults);
+    } catch (error) {
+      setModelSettingsStatus(error.message || "恢复 .env 默认模型失败。", "error");
+      return;
+    }
+  }
   const next = { ...state.modelOverrides };
   for (const stage of globalModelStages) delete next[stage.key];
   state.modelOverrides = next;

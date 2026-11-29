@@ -7,6 +7,7 @@
   <title>母题导演台 · AI 短视频工作流</title>
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/storyboard-canvas.css">
+  <link rel="stylesheet" href="/timeline-editor.css">
 </head>
 <body>
   <div class="ambient ambient-a"></div>
@@ -24,32 +25,48 @@
 
   <div class="modal-backdrop hidden" id="modelSettingsModal" aria-hidden="true">
     <div class="modal-card model-settings-modal" role="dialog" aria-modal="true" aria-labelledby="modelSettingsTitle">
-      <div class="modal-head">
-        <div>
-          <p class="eyebrow">MODEL ROUTING</p>
-          <h2 id="modelSettingsTitle">全局模型设置</h2>
+      <header class="ms-head">
+        <div class="ms-head-top">
+          <div>
+            <p class="eyebrow">MODEL ROUTING</p>
+            <div class="ms-title-row">
+              <h2 id="modelSettingsTitle">全局模型设置</h2>
+              <span class="ms-status-pill" id="modelSettingsSummaryPill"></span>
+            </div>
+          </div>
+          <div class="ms-head-actions">
+            <button class="outline-button ms-bulk-btn" id="bulkModelToggle" type="button" aria-expanded="false" aria-controls="bulkModelPanel">批量替换模型</button>
+            <button class="icon-button" id="closeModelSettings" type="button" aria-label="关闭">×</button>
+          </div>
         </div>
-        <button class="icon-button" id="closeModelSettings" type="button" aria-label="关闭">×</button>
-      </div>
-      <div class="model-settings-toolbar">
-        <button class="outline-button" id="bulkModelToggle" type="button" aria-expanded="false" aria-controls="bulkModelPanel">批量替换模型</button>
-      </div>
-      <div class="bulk-model-panel hidden" id="bulkModelPanel">
-        <label for="bulkModelTarget">替换为</label>
-        <button class="model-picker-trigger" id="bulkModelTarget" type="button" aria-haspopup="dialog" aria-expanded="false"><span class="model-picker-value" id="bulkModelTargetName">搜索供应商或型号…</span><span class="model-picker-caret" aria-hidden="true"></span></button>
-        <div class="hidden" id="bulkModelScope">
-          <label for="bulkModelSource">按当前模型勾选阶段</label>
-          <select id="bulkModelSource"></select>
-          <div class="bulk-model-stages" id="bulkModelStages"></div>
+        <div class="ms-toolbar" id="modelSettingsFilterBar">
+          <nav class="ms-tabs" id="modelSettingsGroupTabs" role="tablist" aria-label="阶段分组"></nav>
+          <label class="ms-search">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input id="modelStageSearch" type="search" placeholder="筛选阶段或模型…" aria-label="筛选阶段或模型">
+          </label>
         </div>
-        <button class="primary-button" id="bulkModelApply" type="button" disabled>应用到 0 个阶段</button>
+      </header>
+      <div class="ms-body">
+        <div class="bulk-model-panel hidden" id="bulkModelPanel">
+          <label for="bulkModelTarget">替换为</label>
+          <button class="model-picker-trigger" id="bulkModelTarget" type="button" aria-haspopup="dialog" aria-expanded="false"><span class="model-picker-value" id="bulkModelTargetName">搜索供应商或型号…</span><span class="model-picker-caret" aria-hidden="true"></span></button>
+          <div class="hidden" id="bulkModelScope">
+            <label for="bulkModelSource">按当前模型勾选阶段</label>
+            <select id="bulkModelSource"></select>
+            <div class="bulk-model-stages" id="bulkModelStages"></div>
+          </div>
+          <button class="primary-button" id="bulkModelApply" type="button" disabled>应用到 0 个阶段</button>
+        </div>
+        <div class="model-stage-list" id="modelStageList"></div>
       </div>
-      <div class="model-stage-list" id="modelStageList"></div>
-      <div class="model-settings-actions" id="modelSettingsActions">
-        <button class="outline-button" id="resetModelSettings" type="button">恢复默认</button>
-        <button class="primary-button" id="saveModelSettings" type="button"><span>应用模型设置</span></button>
+      <div class="model-settings-actions ms-foot" id="modelSettingsActions">
+        <p class="story-status ms-foot-status" id="modelSettingsStatus" role="status"></p>
+        <div class="ms-foot-actions">
+          <button class="outline-button" id="resetModelSettings" type="button">恢复默认</button>
+          <button class="primary-button" id="setDefaultModelSettings" type="button"><span>设为默认模型</span></button>
+        </div>
       </div>
-      <p class="story-status" id="modelSettingsStatus" role="status"></p>
     </div>
   </div>
 

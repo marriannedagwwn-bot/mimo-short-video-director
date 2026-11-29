@@ -76,6 +76,7 @@ const RETRY_ON_401_TOOLS = new Set([
   "upload_ticket",
   "upload_complete",
   "upload_media",
+  "read_project",
   "task_status",
   "read_node"
 ]);

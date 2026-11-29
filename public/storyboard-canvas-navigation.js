@@ -3,6 +3,7 @@ const paths = {
   list:"m3 8 9-5 9 5-9 5-9-5Zm0 7 9 5 9-5",
   assets:"M3 6h7l2 2h9v12H3V6Z",
   add:"M6 5h4v4H6zM16 15h4v4h-4zM3 17h6m-3-3v6m4-13c5 0 2 10 6 10",
+  edit:"M6 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm0 8a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm14-7L8.1 14.9M14.5 14.5 20 17M8.1 9.1 12 12",
   pointer:"m5 3 15 10-7 1-3 7-5-18Z",
   hand:"M8 13V7a1.5 1.5 0 0 1 3 0v5-8a1.5 1.5 0 0 1 3 0v8-6a1.5 1.5 0 0 1 3 0v7-3a1.5 1.5 0 0 1 3 0v5c0 4-3 7-7 7-3 0-5-2-7-5l-3-5c-1-2 1-3 3-1l2 2Z",
   map:"m2 5 7-2 6 3 7-2v15l-7 2-6-3-7 2V5Zm7-2v15m6-12v15",
@@ -18,6 +19,7 @@ export function canvasNavigationHtml() {
     <button type="button" data-nav-list aria-expanded="false">${symbol("list")}<span>节点列表</span></button>
     <button type="button" data-nav-assets aria-expanded="false">${symbol("assets")}<span>资产库</span></button>
     <button type="button" data-sc-add aria-expanded="false">${symbol("add")}<span>添加节点</span></button>
+    <button type="button" data-sc-edit aria-pressed="false">${symbol("edit")}<span>剪辑</span></button>
     <button type="button" data-nav-help title="快捷键" aria-label="快捷键">${symbol("keys")}</button>
   </nav>
   <aside class="sc-library" hidden aria-label="节点列表">

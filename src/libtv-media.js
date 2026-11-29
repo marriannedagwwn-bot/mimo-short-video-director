@@ -191,3 +191,99 @@ export async function generateLibTvVideo(request, runId, uploaded = new Map(), a
     return { provider: "LibTV", taskId: receipt.task_id, projectId, nodeId: receipt.nodeId, resolution: receipt.plan?.preflight?.effectiveParameters?.resolution || "" };
   });
 }
+
+// Read-only zero-credit recovery for a failed/disconnected LibTV shotVideo task:
+// Looks up the deterministic node(s) created by that taskId on the run's LibTV canvas,
+// verifies task_status === SUCCEEDED, and downloads the already-generated MP4 without re-submitting.
+export async function recoverLibTvShotVideo({
+  runId,
+  taskId,
+  shotId,
+  candidateCount = 1,
+  outputPathForCandidate
+}) {
+  const signal = AbortSignal.timeout(120_000);
+  const key = "mimo-" + String(taskId || "").trim();
+  const count = Math.max(1, Math.min(4, Math.round(Number(candidateCount) || 1)));
+  return withLibTv(async callTool => {
+    const call = (name, args) => callTool(name, args, { signal });
+    const projectId = await projectFor(call, runId);
+    const projectData = await call("read_project", { projectId });
+    const nodes = Array.isArray(projectData?.nodes) ? projectData.nodes : [];
+
+    const expectedNames = [];
+    for (let i = 0; i < count; i += 1) {
+      const videoKey = `${key}-video-${i}`;
+      expectedNames.push({
+        candidateIndex: i,
+        name: libTvNodeName(`${shotId}-${i + 1}`, videoKey)
+      });
+    }
+
+    const matched = expectedNames.map((item) => {
+      const node = nodes.find((n) => n?.type === "video" && String(n?.name || "") === item.name);
+      return node ? { ...item, nodeId: node.nodeId || node.id } : null;
+    }).filter(Boolean);
+
+    if (!matched.length) {
+      const err = new Error(`未在 LibTV 画布中找到 ${shotId} 该次任务对应的视频节点（预期名称：${expectedNames[0].name}）。`);
+      err.code = "LIBTV_RECOVER_NODE_NOT_FOUND";
+      err.httpStatus = 404;
+      throw err;
+    }
+
+    const recovered = [];
+    for (const item of matched) {
+      const full = await call("read_node", { projectId, node: item.nodeId });
+      const data = full?.node?.data || {};
+      const remoteTaskId = String(data?.taskInfo?.taskId || "").trim();
+      if (remoteTaskId) {
+        const status = await call("task_status", { project_id: projectId, task_id: remoteTaskId });
+        if (status?.outcome !== "SUCCEEDED") {
+          if (status?.error || status?.outcome || status?.readiness === "TERMINAL_READY") {
+            const err = new Error(`LibTV 远端任务未成功：${status?.error?.message || status?.result || status?.outcome || "生成失败"}`);
+            err.code = "LIBTV_RECOVER_REMOTE_FAILED";
+            err.httpStatus = 409;
+            throw err;
+          }
+          const err = new Error("LibTV 远端视频仍在生成中，请稍后再点重试获取。");
+          err.code = "LIBTV_RECOVER_STILL_RUNNING";
+          err.httpStatus = 409;
+          throw err;
+        }
+      }
+      let rawUrl = data.originalUrl?.find?.(Boolean) || data.url?.find?.(Boolean) || "";
+      if (!rawUrl && typeof data?.taskInfo?.taskResult === "string") {
+        try {
+          const parsed = JSON.parse(data.taskInfo.taskResult);
+          rawUrl = parsed?.videos?.[0]?.originalPath || parsed?.videos?.[0]?.previewPath || "";
+        } catch { /* ignore */ }
+      }
+      if (!rawUrl) {
+        const err = new Error("LibTV 远端任务已完成，但尚未返回可下载的视频地址，请稍后再试。");
+        err.code = "LIBTV_RECOVER_URL_MISSING";
+        err.httpStatus = 409;
+        throw err;
+      }
+      const res = await fetch(remoteUrl(rawUrl), { redirect: "error", signal });
+      if (!res.ok) {
+        throw new Error(`下载 LibTV 远端视频失败（HTTP ${res.status}）。`);
+      }
+      const outputPath = outputPathForCandidate(item.candidateIndex);
+      await fs.writeFile(outputPath, res.body, { signal });
+      recovered.push({
+        candidateIndex: item.candidateIndex,
+        outputPath,
+        receipt: {
+          provider: "LibTV",
+          taskId: remoteTaskId || `recovered-${item.nodeId}`,
+          projectId,
+          nodeId: item.nodeId,
+          resolution: String(data?.params?.resolution || "")
+        }
+      });
+    }
+
+    return { projectId, videos: recovered };
+  });
+}

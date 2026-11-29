@@ -11,6 +11,7 @@ import { selectedShotVideoCandidate } from "./shot-video-continuity.js";
 import { mountMaterialNodes, materialNodesForShot, materialTitle, nodeSkeleton } from "./storyboard-material-nodes.js";
 import { mountCanvasNodeDrop } from "./storyboard-node-drop.js";
 import { beatRow } from "./storyboard-render.js";
+import { mountTimelineEditor } from "./timeline-editor.js";
 
 // The history restore endpoint adopts a revision's previously selected candidate.
 export function comparisonSamples(item, history) {
@@ -99,12 +100,22 @@ function card(shot, active, item, e) {
     </button>${active && current ? shotPlayerControls() : ""}</div>`;
 }
 
-function cardDetails(item, history, e) {
+function recoverButtonHtml(shotId, item, e) {
+  if (item?.status !== "error") return "";
+  return `<button type="button" class="sc-recover-btn" data-sc-recover="${e(shotId)}" title="从 LibTV 重新获取该镜头生成状态与视频（不重复生成、不扣积分）">↻ 重新获取结果</button>`;
+}
+
+function errorCardDetails(shotId, item, e) {
+  if (item?.status !== "error") return "";
+  return `<small class="sc-task">${e(item.message || videoStatusLabels.error)}${recoverButtonHtml(shotId, item, e)}</small>`;
+}
+
+function cardDetails(shotId, item, history, e) {
   const versions = comparisonSamples(item, history);
   const current = selectedShotVideoCandidate(item);
   const status = videoStatusLabels[item?.status];
   return `${versions.length ? `<div class="sc-takes"><button type="button" data-sc-takes>样片 ${versions.length} 条${current ? ` · 已采用 ${current.selectedIndex + 1}` : ""} ›</button></div>` : ""}
-    ${status ? `<small class="sc-task">${e(item.message || status)}</small>` : ""}`;
+    ${status ? `<small class="sc-task">${e(item.message || status)}${recoverButtonHtml(shotId, item, e)}</small>` : ""}`;
 }
 
 export function storyboardCanvasHtml(plan, selected, getItem, e) {
@@ -119,7 +130,7 @@ export function storyboardCanvasHtml(plan, selected, getItem, e) {
     <div class="sc-viewport" tabindex="0" aria-label="镜头画布，可拖动平移，方向键切镜">
       <div class="sc-world"><svg class="sc-lines" aria-hidden="true"></svg><svg class="sc-input-lines sc-lines" aria-hidden="true"></svg><div class="sc-materials"></div>${shots.map((s,i) => `<div class="sc-column" data-sc-column="${e(s.shotId)}">${card(s,s.shotId === selected,getItem(s.shotId),e)}
         <button type="button" class="sc-port sc-in" aria-label="给 ${e(s.shotId)} 添加输入" data-input="${e(s.shotId)}"></button>
-        <div data-sc-card-details></div></div>${i < shots.length - 1 ? `<div class="sc-link"><button type="button" data-sc-cut="${i}">看衔接</button></div>` : ""}`).join("")}</div>
+        <div data-sc-card-details>${s.shotId === selected ? "" : errorCardDetails(s.shotId, getItem(s.shotId), e)}</div></div>${i < shots.length - 1 ? `<div class="sc-link"><button type="button" data-sc-cut="${i}">看衔接</button></div>` : ""}`).join("")}</div>
       <div class="sc-add-menu" hidden><button type="button" data-new-material="text">≡　文字节点</button><button type="button" data-new-material="image">▧　图片节点</button></div>
       <div class="sc-pick-notice" role="status" hidden>点击画布上的文字或图片以引用 <kbd>Esc</kbd></div>
       <section class="sc-material-editor" hidden aria-label="节点编辑器"></section>
@@ -138,17 +149,18 @@ export function storyboardCanvasHtml(plan, selected, getItem, e) {
       </div>
     </section>
     </div>
+    <section class="te-workspace" hidden aria-label="剪辑工作台"></section>
     <dialog class="sc-dialog" aria-label="分镜预览"><header><strong></strong><button type="button" data-sc-close aria-label="关闭">×</button></header><div data-sc-body></div></dialog>
     </section>`;
 }
 
-export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, select, renderResult, use, restore, getHistory, reference, getOverrides, requestPreview, materialTools, dropVideoFiles, reportVideoDropError, changed = () => {} }) {
+export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, select, renderResult, use, restore, getHistory, reference, getOverrides, requestPreview, materialTools, dropVideoFiles, reportVideoDropError, recoverShotVideo, timelineEditor, changed = () => {} }) {
   const find = s => root.querySelector(s);
-  const viewport = find(".sc-viewport"), world = find(".sc-world"), dialog = find("dialog");
+  const viewport = find(".sc-viewport"), world = find(".sc-world"), dialog = find("dialog"), timelineHost = find(".te-workspace");
   const shots = plan.shotPlan;
   const selected = () => shots.find(s => s.shotId === view.shotId);
   const columns = new Map([...world.querySelectorAll("[data-sc-column]")].map(el => [el.dataset.scColumn, el]));
-  let material, navigation, groups, nodeDrop;
+  let material, navigation, groups, nodeDrop, timelineInstance = null;
   let previewVideo = null;
   let previewMuted = false, resumeAfterDialog = false;
   let modalShot = "", lastFocus, drag, dialogKind = "";
@@ -337,7 +349,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
       column._markup = markup;
     }
     // History and task updates must not replace a playing media element.
-    const details = active ? cardDetails(item,getHistory(id),e) : "";
+    const details = active ? cardDetails(id, item, getHistory(id), e) : errorCardDetails(id, item, e);
     if (column._details !== details) {
       column.querySelector("[data-sc-card-details]").innerHTML = details;
       column._details = details;
@@ -510,11 +522,59 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
     presetEditor={field,start:field.selectionStart,end:field.selectionEnd};
     popup(trigger.textContent,`<div class="sc-presets">${presetValues.map(([label,value],i)=>`<button type="button" data-sc-insert="${i}"><strong>${e(label)}</strong><span>${e(value)}</span></button>`).join("") || "<p>这一镜暂未指定运镜。</p>"}</div>`,"presets");
   },true);
+  function setTimelineOpen(open) {
+    if (!timelineHost || !timelineEditor) return;
+    const editBtn = find("[data-sc-edit]");
+    if (open) {
+      setPreview(null);
+      if (!timelineInstance) {
+        timelineInstance = mountTimelineEditor(timelineHost, {
+          plan,
+          context: timelineEditor.context,
+          getAdoptedShots: timelineEditor.getAdoptedShots,
+          getReviewModelInfo: timelineEditor.getReviewModelInfo,
+          openModelSettings: timelineEditor.openModelSettings,
+          jumpToCanvasShot: (shotId) => {
+            setTimelineOpen(false);
+            if (shotId && columns.has(shotId)) select(shotId, true);
+          },
+          onClose: () => setTimelineOpen(false),
+          escape: e
+        });
+      }
+      timelineInstance.open();
+      editBtn?.setAttribute("aria-pressed", "true");
+    } else {
+      timelineInstance?.close();
+      editBtn?.setAttribute("aria-pressed", "false");
+    }
+  }
+
   root.addEventListener("click", async ev => {
+    if (ev.target.closest(".te-workspace")) return;
     const b = ev.target.closest("button");
     if (!b) return;
 
     const d = b.dataset;
+    if (d.scRecover !== undefined) {
+      if (!recoverShotVideo) return;
+      const origText = b.textContent;
+      b.disabled = true;
+      b.textContent = "↻ 获取中…";
+      try {
+        await recoverShotVideo(d.scRecover);
+      } finally {
+        if (b.isConnected) {
+          b.disabled = false;
+          b.textContent = origText;
+        }
+      }
+      return;
+    }
+    if (d.scEdit !== undefined) {
+      setTimelineOpen(timelineHost?.hidden !== false);
+      return;
+    }
     if(d.scInsert!==undefined && dialogKind==="presets"){
       const {field,start,end}=presetEditor;
       const panel=field?.closest(".sc-material-editor,.sc-inspector");
@@ -737,7 +797,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
     if (next) select(next.shotId,true);
   });
   function spaceDown(ev) {
-    if(ev.code!=="Space" || ev.metaKey || ev.ctrlKey || ev.altKey || ev.target.closest("button:focus-visible,input,select,textarea,[contenteditable=true]") || dialog.open) return;
+    if(ev.code!=="Space" || ev.metaKey || ev.ctrlKey || ev.altKey || ev.target.closest("button:focus-visible,input,select,textarea,[contenteditable=true],.te-workspace") || dialog.open || (timelineHost && !timelineHost.hidden)) return;
     ev.preventDefault();viewport.classList.add("sc-space");
   }
   const spaceUp=ev=>{if(ev.code==="Space" || ev.type==="blur")viewport.classList.remove("sc-space");};
@@ -781,7 +841,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
   const editorResize = new ResizeObserver(()=>{dockVideo();material.dock();});
   editorResize.observe(editor);editorResize.observe(material.panel);
 
-  return {root, showShot, inspector, center, dispose: () => {setPreview(null); endLayoutPreview(false); observer.disconnect(); editorResize.disconnect(); navigation.dispose(); nodeDrop?.dispose(); material.dispose(); window.removeEventListener("keyup",spaceUp);window.removeEventListener("blur",spaceUp);}, refreshImageParameters: material.refreshParameters, refreshMaterials: material.render, refreshJobs: material.refreshJobs, imagePending:material.imagePending,
+  return {root, showShot, inspector, center, setTimelineOpen, refreshTimelineModel: () => timelineInstance?.refreshModelInfo(), dispose: () => {timelineInstance?.dispose(); setPreview(null); endLayoutPreview(false); observer.disconnect(); editorResize.disconnect(); navigation.dispose(); nodeDrop?.dispose(); material.dispose(); window.removeEventListener("keyup",spaceUp);window.removeEventListener("blur",spaceUp);}, refreshImageParameters: material.refreshParameters, refreshMaterials: material.render, refreshJobs: material.refreshJobs, imagePending:material.imagePending,
     syncEmptySlots(seedSlots = []) {
       const filled = material.syncEmptySlots(seedSlots);
       if (filled.length) updateReferences();
