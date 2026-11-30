@@ -413,6 +413,18 @@ function buildQwenVisualContent(config, { frames = [], video = null, useVideo = 
       ...options
     }];
   }
+  if (frames.some((frame) => frame?.label)) {
+    return frames.flatMap((frame) => {
+      const url = frame?.dataUrl;
+      if (!url) return [];
+      const imageBlock = {
+        type: "image_url",
+        image_url: { url },
+        ...qwenImageOptions(config)
+      };
+      return frame?.label ? [{ type: "text", text: String(frame.label) }, imageBlock] : [imageBlock];
+    });
+  }
   const imageUrls = frames.map((frame) => frame?.dataUrl).filter(Boolean);
   if (imageUrls.length >= 4) {
     return [{

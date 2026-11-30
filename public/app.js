@@ -126,8 +126,10 @@ import { createDirectorAgentController } from "./director-agent-controller.js";
 import { renderDirectorAgentMessages, renderDirectorAgentStatus } from "./director-agent-panel.js";
 import { directorAgentEditTarget } from "./director-agent-actions.js";
 import { DIRECTOR_PLAN_LIMITS, formatDirectorPlanMarkdown } from "./director-plan-state.js";
+import { classifyDirectorPlanMediaFile, prepareDirectorPlanMediaFile } from "./director-plan-media.js";
 import { createDirectorPlanController } from "./director-plan-controller.js";
 import {
+  renderDirectorPlanAttachments,
   renderDirectorPlanDraftView,
   renderDirectorPlanMessages,
   renderDirectorPlanSheet,
@@ -331,6 +333,7 @@ const elements = {
   directorPlanUniverseBar: $("#directorPlanUniverseBar"), directorPlanBody: $("#directorPlanBody"),
   directorPlanMessages: $("#directorPlanMessages"), directorPlanSheet: $("#directorPlanSheet"),
   directorPlanDraftView: $("#directorPlanDraftView"), directorPlanComposer: $("#directorPlanComposer"),
+  directorPlanAttachments: $("#directorPlanAttachments"), directorPlanMediaStatus: $("#directorPlanMediaStatus"),
   directorPlanInput: $("#directorPlanInput"), directorPlanSend: $("#directorPlanSend"),
   directorPlanBringLeft: $("#directorPlanBringLeft"), directorPlanDelegateAll: $("#directorPlanDelegateAll"),
   directorPlanReset: $("#directorPlanReset"), directorPlanCopy: $("#directorPlanCopy"),
@@ -545,6 +548,8 @@ let directorAgentLastMessageId = "";
 let directorPlanMessagesSignature = "";
 let directorPlanLastMessageId = "";
 let directorPlanSheetSignature = "";
+let directorPlanMediaSignature = "";
+let directorPlanReadingFiles = false;
 let directorPlanRenderedDraftRef = null;
 // 一句话修改（2026-10-11）：修改稿只放在页面内存里，不进任何浏览器存储，刷新即丢（已经花的那次调用不退）。
 // 同一时间只有一份：{ id, status: "writing" | "ready" | "failed", target, variantId, shotId, artifactId,
@@ -10522,7 +10527,13 @@ function renderDirectorPlan({ forceDraftRender = false } = {}) {
     renderDirectorPlanSheet(elements.directorPlanSheet, directorPlan, creatorContext);
   }
 
-  const busy = Boolean(directorPlan.pendingKind);
+  const busy = Boolean(directorPlan.pendingKind) || directorPlanReadingFiles;
+  const mediaSignature = JSON.stringify([directorPlan.mediaAssets.map(a => a.id), directorPlan.stagedMedia.map(a => a.id), directorPlan.pendingKind, busy]);
+  if (mediaSignature !== directorPlanMediaSignature) {
+    directorPlanMediaSignature = mediaSignature;
+    renderDirectorPlanAttachments(elements.directorPlanAttachments, directorPlan, busy);
+  }
+  if (elements.directorPlanReset) elements.directorPlanReset.disabled = busy;
   if (elements.directorPlanSend) elements.directorPlanSend.disabled = busy || !directorAgentStarted;
   if (elements.directorPlanBringLeft) elements.directorPlanBringLeft.disabled = busy || !String(elements.storySourceText?.value || "").trim();
   if (elements.directorPlanDelegateAll) {
@@ -10602,7 +10613,67 @@ function updateDirectorPlanDraftInPlace() {
   if (startBtn) startBtn.disabled = !normalized || overLimit || busy || !effectiveChar || !effectiveVertical;
 }
 
+async function addDirectorPlanFiles(files) {
+  if (!files.length || directorPlanReadingFiles || directorPlan.pendingKind || !directorAgentStarted) return;
+  const status = elements.directorPlanMediaStatus;
+  const errors = [];
+  directorPlanReadingFiles = true;
+  renderDirectorPlan();
+  try {
+    for (const file of files) {
+      status.textContent = `正在读取 ${file.name || "附件"}…`;
+      try {
+        const kind = classifyDirectorPlanMediaFile(file);
+        if (!kind) throw new Error("请选择 JPG、PNG、WebP、GIF 图片或 MP4、WebM、MOV 视频。");
+        const slot = directorPlan.allocateMediaSlot(kind);
+        directorPlan.stageMedia(await prepareDirectorPlanMediaFile(file, slot));
+      } catch (error) {
+        errors.push(`${file.name || "附件"} · ${error.message}`);
+      }
+    }
+  } finally {
+    directorPlanReadingFiles = false;
+    status.textContent = errors.join("　");
+    renderDirectorPlan();
+  }
+}
+
+function bindDirectorPlanMedia() {
+  const form = elements.directorPlanComposer;
+  if (!form) return;
+  form.addEventListener("paste", event => {
+    const files = Array.from(event.clipboardData?.files || []);
+    if (!files.length) return;
+    event.preventDefault();
+    void addDirectorPlanFiles(files);
+  });
+  form.addEventListener("dragover", event => {
+    if (!Array.from(event.dataTransfer?.types || []).includes("Files")) return;
+    event.preventDefault();
+    form.classList.add("is-file-over");
+  });
+  form.addEventListener("dragleave", event => {
+    if (!form.contains(event.relatedTarget)) form.classList.remove("is-file-over");
+  });
+  form.addEventListener("drop", event => {
+    form.classList.remove("is-file-over");
+    const files = Array.from(event.dataTransfer?.files || []);
+    if (!files.length) return;
+    event.preventDefault();
+    void addDirectorPlanFiles(files);
+  });
+  elements.directorPlanAttachments.addEventListener("click", event => {
+    const button = event.target.closest("[data-dp-remove-media]");
+    if (!button || directorPlanReadingFiles || directorPlan.pendingKind) return;
+    const id = button.dataset.dpRemoveMedia;
+    if (!directorPlan.unstageMedia(id)) directorPlan.removeMediaAsset(id);
+    elements.directorPlanMediaStatus.textContent = "";
+    renderDirectorPlan();
+  });
+}
+
 function bindDirectorAgentEvents() {
+  bindDirectorPlanMedia();
   // 页面恢复完之前不能发消息（startDirectorAgent 之后由 renderDirectorAgent 打开）。
   elements.directorAgentSend.disabled = true;
   if (elements.directorPlanSend) elements.directorPlanSend.disabled = true;
@@ -10623,9 +10694,11 @@ function bindDirectorAgentEvents() {
   });
 
   elements.directorPlanReset?.addEventListener("click", () => {
-    if (directorPlan.pendingKind) return;
-    if ((directorPlan.messages.length || directorPlan.draft) && !window.confirm("确定清空当前故事规划对话与策划单，重新开始吗？")) return;
+    if (directorPlan.pendingKind || directorPlanReadingFiles) return;
+    if ((directorPlan.messages.length || directorPlan.draft || directorPlan.stagedMedia.length || elements.directorPlanInput?.value.trim()) && !window.confirm("确定清空当前故事规划对话与策划单，重新开始吗？")) return;
     directorPlan.reset();
+    elements.directorPlanMediaStatus.textContent = "";
+    elements.directorPlanInput.value = "";
     renderDirectorPlan({ forceDraftRender: true });
   });
 
@@ -10687,6 +10760,7 @@ function bindDirectorAgentEvents() {
       return renderDirectorPlan();
     }
     if ("dpQsubmit" in target.dataset) {
+      if (directorPlanReadingFiles || directorPlan.pendingKind) return;
       const freeText = elements.directorPlanInput?.value || "";
       if (freeText.trim() && elements.directorPlanInput) elements.directorPlanInput.value = "";
       return void sendDirectorPlanTurn({ freeText, useActiveAnswers: true });
@@ -10774,7 +10848,7 @@ function startDirectorAgent() {
 
 async function submitDirectorPlanInput() {
   const text = elements.directorPlanInput?.value || "";
-  if (!directorAgentStarted || !text.trim() || directorPlan.pendingKind) return;
+  if (!directorAgentStarted || (!text.trim() && !directorPlan.stagedMedia.length) || directorPlanReadingFiles || directorPlan.pendingKind) return;
   elements.directorPlanInput.value = "";
   await sendDirectorPlanTurn({ freeText: text, useActiveAnswers: true });
 }
@@ -10789,6 +10863,7 @@ async function bringLeftStoryToDirectorPlan() {
 }
 
 async function sendDirectorPlanTurn(input, { autoDraftAfter = false } = {}) {
+  if (directorPlanReadingFiles) return null;
   const workspaceEpoch = browserWorkspace.epoch;
   const creatorContext = directorPlanCreatorContext();
   const payload = directorPlan.beginTurn(input, creatorContext);
@@ -10811,6 +10886,7 @@ async function sendDirectorPlanTurn(input, { autoDraftAfter = false } = {}) {
 }
 
 async function requestDirectorPlanDraftNow({ draftFormat = "sceneScript", revisionInstruction = "" } = {}) {
+  if (directorPlanReadingFiles) return null;
   const workspaceEpoch = browserWorkspace.epoch;
   const creatorContext = directorPlanCreatorContext();
   const payload = directorPlan.beginDraft({ draftFormat, revisionInstruction }, creatorContext);

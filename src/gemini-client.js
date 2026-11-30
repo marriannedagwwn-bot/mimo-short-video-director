@@ -396,7 +396,14 @@ export class GeminiClient {
         })
       );
     }
-    const parts = hasVideoInput(video) ? [videoPart(video)] : frames.map((frame) => mediaPart(frame.dataUrl, "image"));
+    const parts = hasVideoInput(video)
+      ? [videoPart(video)]
+      : frames.some((frame) => frame?.label)
+        ? frames.flatMap((frame) => {
+          const media = mediaPart(frame?.dataUrl, String(frame?.dataUrl || "").startsWith("data:video/") ? "video" : "image");
+          return frame?.label ? [{ text: String(frame.label) }, media] : [media];
+        })
+        : frames.map((frame) => mediaPart(frame.dataUrl, "image"));
     parts.push({ text: prompt });
     const thinkingConfig = resolvedThinkingLevel
       ? { thinkingLevel: resolvedThinkingLevel, includeThoughts: true }

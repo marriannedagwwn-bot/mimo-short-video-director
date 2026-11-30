@@ -31,7 +31,31 @@ function durationSpec(targetDurationSeconds) {
   return { target: null, window: null };
 }
 
-export function directorPlanTurnPrompt({ creatorContext, planState, history, userInput }) {
+function mediaPromptSection(media = [], { forDraft = false, attachmentIds = [] } = {}) {
+  const list = Array.isArray(media) ? media : [];
+  if (!list.length) return "";
+  const itemsText = list.map((item) => {
+    const label = attachmentIds.includes(item.id) ? item.label + " · 本条消息新增" : item.label;
+    if (item.kind === "video") {
+      const namePart = item.name ? ` · ${item.name}` : "";
+      const durPart = item.durationSeconds ? `，时长 ${item.durationSeconds} 秒` : "";
+      return `- ${label}（视频${namePart}${durPart}，${item.frames?.length || 0} 帧关键画面）`;
+    }
+    return `- ${label}（图片${item.name ? ` · ${item.name}` : ""}）`;
+  }).join("\n");
+
+  const rules = forDraft
+    ? `请依作者指定的用途和已确认设定写稿，只使用素材里能看清、或确实听到的信息：
+- 作者用来参考角色的素材可帮助写外貌与服饰；只用来说明动作、节奏、颜色或其他意图的素材，仅在对应细节上使用。
+- 绝对禁止在 storyText、suggestedFixedCharacter 或 dialogueLines 里出现「图 1」「图一」「视频 1」等素材编号文字。`
+    : `请先阅读参考素材，结合这条消息说明的用途来回应。素材用途不清楚时可以问一句；仅凭画面不把新角色或情节定为作者的决定。
+- 作者常用「图 1 / 图一 / 视频 1 / 视频一」指代这些素材；请把作者给出的角色/场景/节奏绑定记入 planPatch.addConfirmed（如 topic 写「角色形象」「场景参考」「参考节奏」）。
+- 从图片或视频里已经能看清的外观、服装、配饰、画风与基础动作不要重复反问作者；每轮仍只问最影响剧情走向的 1–3 个关键分叉。`;
+
+  return `\n## 作者附带的参考素材（按标号与上方视觉输入一一对应）\n${itemsText}\n${rules}\n`;
+}
+
+export function directorPlanTurnPrompt({ creatorContext, planState, history, userInput, media = [] }) {
   const fixedName = extractFixedCharacterName(creatorContext.fixedCharacter);
   const { target, window } = durationSpec(creatorContext.targetDurationSeconds);
   const durationLine = target && window
@@ -63,7 +87,7 @@ ${fixedName ? `- 已识别主角名（成稿必须使用）：「${fixedName}」
 - 角色画风：${creatorContext.characterArtStyle || "（未指定）"}
 - 目标画幅：${creatorContext.aspectRatio || "16:9"}
 ${durationLine}
-
+${mediaPromptSection(media, { attachmentIds: userInput.attachmentIds })}
 ## 当前策划单快照（planState）
 ${JSON.stringify(planState, null, 2)}
 
@@ -139,7 +163,7 @@ ${lines}
 请严格修正以上问题后重新输出完整 JSON（字符串内部禁用半角双引号 "）。`;
 }
 
-export function directorPlanDraftPrompt({ creatorContext, planState, draftFormat = "sceneScript", existingDraft = null, revisionInstruction = "" }) {
+export function directorPlanDraftPrompt({ creatorContext, planState, draftFormat = "sceneScript", existingDraft = null, revisionInstruction = "", media = [] }) {
   const fixedName = extractFixedCharacterName(creatorContext.fixedCharacter);
   const { target, window } = durationSpec(creatorContext.targetDurationSeconds);
   const durationLine = target && window
@@ -179,7 +203,7 @@ ${fixedName ? `- 主角姓名（storyText 里必须原样写出这个名字）�
 - 角色画风：${creatorContext.characterArtStyle || "（未指定）"}
 - 目标画幅：${creatorContext.aspectRatio || "16:9"}
 ${durationLine}
-
+${mediaPromptSection(media, { forDraft: true })}
 ## 已确认策划单（planState）
 ${JSON.stringify(planState, null, 2)}
 ${revisionBlock}

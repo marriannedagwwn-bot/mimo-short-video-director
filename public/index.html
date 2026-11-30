@@ -610,9 +610,13 @@
                 <button class="outline-button" id="directorPlanBringLeft" type="button">带入左侧已有正文</button>
                 <button class="outline-button" id="directorPlanDelegateAll" type="button">剩下的交给 AI，直接写故事</button>
               </div>
-              <form class="director-agent-composer" id="directorPlanComposer">
-                <textarea id="directorPlanInput" rows="2" maxlength="1500" placeholder="说说你的故事念头、修改上一条决定，或随时插话讨论…"></textarea>
-                <button class="director-agent-send" id="directorPlanSend" type="submit" aria-label="发送" title="发送"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg></button>
+              <form class="director-agent-composer dp-media-composer" id="directorPlanComposer">
+                <div id="directorPlanAttachments" class="dp-attachments" aria-label="本次规划的参考素材" hidden></div>
+                <div class="dp-compose-row">
+                  <textarea id="directorPlanInput" rows="2" maxlength="1500" placeholder="说说你的故事念头，也可以拖入图片、视频或粘贴截图…"></textarea>
+                  <button class="director-agent-send" id="directorPlanSend" type="submit" aria-label="发送" title="发送"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg></button>
+                </div>
+                <div class="dp-media-status" id="directorPlanMediaStatus" role="status"></div>
               </form>
             </div>
           </div>

@@ -2,7 +2,7 @@
 //
 // 走官方 SDK @anthropic-ai/sdk（package.json 锁死版本），只做纯文本阶段，与 DeepSeek 同一档：
 // 要看图或视频的阶段一律拒绝（generateJsonWithMedia 直接报错，workflow 与页面各有一道关）。
-// 唯一例外是参考片仿写（2026-10-24）：它经 requestCompletion 的 frames 发接触表图片，见 buildClaudeRequestBody。
+// 参考片仿写的接触表、作者在故事规划中附带的图片和视频抽帧经 requestCompletion 的 frames 传入。
 // 对外接口与 DeepSeek / MiMo / 千问客户端一样，返回同样的 7 个字段，所以 coordinator、
 // 截断与审核判定、记账、Durable 心跳都不用为 Claude 加分支。
 //
@@ -431,12 +431,14 @@ function claudeUserContent(prompt, frames) {
   if (typeof prompt !== "string" || !prompt.trim()) {
     throw new ModelResponseError("带图片的请求必须有文字提示词", "", 0, { provider: PROVIDER, code: "MODEL_MEDIA_INVALID" });
   }
-  const images = list.map((frame, index) => {
+  const hasLabels = list.some((frame) => frame?.label);
+  const images = list.flatMap((frame, index) => {
     const match = CLAUDE_IMAGE_DATA_URL.exec(String(frame?.dataUrl || ""));
     if (!match) {
       throw new ModelResponseError(`第 ${index + 1} 张图片不是 jpeg/png/gif/webp 的 base64 data URL`, "", 0, { provider: PROVIDER, code: "MODEL_MEDIA_INVALID" });
     }
-    return { type: "image", source: { type: "base64", media_type: match[1], data: match[2] } };
+    const imageBlock = { type: "image", source: { type: "base64", media_type: match[1], data: match[2] } };
+    return hasLabels && frame?.label ? [{ type: "text", text: String(frame.label) }, imageBlock] : [imageBlock];
   });
   return [...images, { type: "text", text: prompt }];
 }

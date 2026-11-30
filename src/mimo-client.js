@@ -355,7 +355,12 @@ function isRecoverableVideoJsonError(error) {
 export function buildRequestBody(config, { prompt, frames = [], video = null, useVideo = false }, overrides = {}) {
   const visualContent = useVideo && video?.dataUrl
     ? [{ type: "video_url", video_url: { url: video.dataUrl }, fps: config.videoFps ?? 2, media_resolution: config.videoMediaResolution || "default" }]
-    : frames.map((frame) => ({ type: "image_url", image_url: { url: frame.dataUrl } }));
+    : frames.some((frame) => frame?.label)
+      ? frames.flatMap((frame) => [
+        ...(frame?.label ? [{ type: "text", text: String(frame.label) }] : []),
+        { type: "image_url", image_url: { url: frame.dataUrl } }
+      ])
+      : frames.map((frame) => ({ type: "image_url", image_url: { url: frame.dataUrl } }));
   // 单次请求可以覆盖全局思考开关（src/thinking-override.js，只有导演助手会传）；不传照旧。
   const thinkingType = resolveThinkingOverride(overrides.thinking) || config.thinking || "disabled";
   const promptText = thinkingType === "enabled" ? prompt : `${prompt}\n/no_think`;

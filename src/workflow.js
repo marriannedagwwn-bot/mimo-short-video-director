@@ -76,6 +76,7 @@ import { DIRECTOR_AGENT_TURN_MODEL_SCHEMA_NAME, directorAgentTurnModelSchema } f
 import { turnAllowsModifyingExistingConfirmed } from "../public/director-plan-state.js";
 import {
   STORY_PLANNER_STAGE,
+  buildDirectorPlanProviderFrames,
   ensureDirectorPlanDraftContract,
   ensureDirectorPlanTurnContract,
   mockDirectorPlanDraft,
@@ -680,7 +681,7 @@ export class WorkflowService {
     };
   }
 
-  async _runStoryPlannerJson({ input, prompt, retryPromptBuilder, responseSchema, validate, mockResult }) {
+  async _runStoryPlannerJson({ input, prompt, retryPromptBuilder, responseSchema, validate, mockResult, media = [] }) {
     if (!this.hasLiveClient) {
       return {
         data: validate(mockResult()),
@@ -694,6 +695,15 @@ export class WorkflowService {
     }
     const settings = this.resolveStage(STORY_PLANNER_STAGE, input);
     this.assertStageClient(settings, stageLabel(STORY_PLANNER_STAGE));
+    let frames = [];
+    if (Array.isArray(media) && media.length > 0) {
+      if (settings.provider === "DeepSeek" || (settings.provider === "Qwen" && isKnownQwenTextOnlyModel(settings.model))) {
+        throw new InputError(
+          `故事规划已附带图片或视频参考，但当前选用的「${settings.provider}${settings.model ? ` (${settings.model})` : ""}」仅支持纯文本；请在模型设置里为「故事规划」选择支持视觉的 Gemini、Claude、MiMo 或 Qwen 视觉模型。`
+        );
+      }
+      frames = buildDirectorPlanProviderFrames(media, { provider: settings.provider });
+    }
     let providerCalls = 0;
     const rejections = [];
     const outputLogWriter = this.stageModelOutputLogWriters?.get(STORY_PLANNER_STAGE) || null;
@@ -705,6 +715,7 @@ export class WorkflowService {
         request: {
           prompt,
           systemPrompt: DIRECTOR_PLAN_SYSTEM_PROMPT,
+          ...(frames.length ? { frames } : {}),
           model: settings.model,
           maxCompletionTokens: settings.maxCompletionTokens,
           requestTimeoutMs: settings.requestTimeoutMs,
@@ -763,6 +774,7 @@ export class WorkflowService {
     const allowModifyExisting = turnAllowsModifyingExistingConfirmed(turn.userInput);
     const { data, metadata } = await this._runStoryPlannerJson({
       input,
+      media: turn.media,
       prompt: directorPlanTurnPrompt(turn),
       retryPromptBuilder: directorPlanTurnRetryPrompt,
       responseSchema: { name: DIRECTOR_PLAN_TURN_MODEL_SCHEMA_NAME, schema: directorPlanTurnModelSchema() },
@@ -783,6 +795,7 @@ export class WorkflowService {
     const draftInput = normalizeDirectorPlanDraftRequest(input);
     const { data, metadata } = await this._runStoryPlannerJson({
       input,
+      media: draftInput.media,
       prompt: directorPlanDraftPrompt(draftInput),
       retryPromptBuilder: directorPlanDraftRetryPrompt,
       responseSchema: { name: DIRECTOR_PLAN_DRAFT_MODEL_SCHEMA_NAME, schema: directorPlanDraftModelSchema() },
@@ -802,7 +815,7 @@ export class WorkflowService {
    * 素材（接触表图片、转写稿）由后台任务在本机做好再交进来（src/reference-rewrite-materials.js），
    * 这里只负责验签角色边界、调模型与校验；id、format、schemaVersion 由调用方签发（sealScriptThemeVariants）。
    * 不给模型看 MiMo 写的分析、还原与简报正文；它们只用来验角色边界的签名。
-   * 各供应商经 requestCompletion 的 frames 逐张接收图片。这是 Claude 在工作流中唯一收图的阶段。
+   * 各供应商经 requestCompletion 的 frames 逐张接收图片。这是参考片生产流水线中 Claude 唯一收图的阶段。
    * 走 coordinator，最多 2 次调用、禁止第三次；重试只发校验诊断，不把失败的输出发回去。审核拦截不重试。
    */
   // 服务端建 AI 导演任务前也用这份许可清单和配置检查。

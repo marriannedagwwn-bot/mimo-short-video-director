@@ -43,13 +43,30 @@ export const DIRECTOR_PLAN_LIMITS = Object.freeze({
   artStyleChars: 200
 });
 
+export const DIRECTOR_PLAN_MEDIA_LIMITS = Object.freeze({
+  maxImages: 6,
+  maxVideos: 2,
+  maxTotal: 8,
+  maxVideoFrames: 6,
+  maxImageDataUrlChars: 3_500_000,
+  maxVideoFrameDataUrlChars: 1_200_000,
+  maxVideoInlineDataUrlChars: 12_000_000,
+  maxTotalPayloadChars: 18_000_000,
+  maxNameChars: 120,
+  maxLabelChars: 24,
+  maxVideoDurationSeconds: 180
+});
+
+const IMAGE_DATA_URL_PATTERN = /^data:image\/(?:jpeg|png|webp|gif);base64,[A-Za-z0-9+/]+=*$/u;
+const VIDEO_DATA_URL_PATTERN = /^data:video\/[\w.+-]+;base64,[A-Za-z0-9+/]+=*$/u;
+
 const CREATOR_CONTEXT_KEYS = ["fixedCharacter", "vertical", "constraints", "characterArtStyle", "aspectRatio", "targetDurationSeconds"];
 const PLAN_STATE_KEYS = [
   "schemaVersion", "workingTitle", "narrativeMode", "premise",
   "openingPremises", "confirmed", "delegated", "lockedDialogue", "openTopics", "beatPreview"
 ];
-const TURN_INPUT_KEYS = ["creatorContext", "planState", "history", "userInput", "modelOverrides"];
-const DRAFT_INPUT_KEYS = ["creatorContext", "planState", "draftFormat", "existingDraft", "revisionInstruction", "modelOverrides"];
+const TURN_INPUT_KEYS = ["creatorContext", "planState", "history", "userInput", "media", "modelOverrides"];
+const DRAFT_INPUT_KEYS = ["creatorContext", "planState", "draftFormat", "existingDraft", "revisionInstruction", "media", "modelOverrides"];
 const QUESTION_ANSWER_KEYS = ["questionId", "header", "question", "choiceType", "selectedOptionId", "selectedLabel", "text"];
 const ASPECT_RATIOS = new Set(["", "16:9", "9:16"]);
 
@@ -187,21 +204,23 @@ export function normalizeDirectorPlanState(value) {
 }
 
 export function normalizeDirectorPlanTurnInput(input) {
-  exactKeys(input, "请求", TURN_INPUT_KEYS, { optional: ["creatorContext", "planState", "history", "modelOverrides"] });
+  exactKeys(input, "请求", TURN_INPUT_KEYS, { optional: ["creatorContext", "planState", "history", "media", "modelOverrides"] });
   const creatorContext = normalizeDirectorPlanCreatorContext(input.creatorContext);
   const planState = normalizeDirectorPlanState(input.planState);
   const history = normalizeHistory(input.history);
-  const userInput = normalizeUserInput(input.userInput);
+  const media = normalizeDirectorPlanMedia(input.media);
+  const userInput = normalizeUserInput(input.userInput, media);
   return {
     creatorContext,
     planState,
     history,
-    userInput
+    userInput,
+    media
   };
 }
 
 export function normalizeDirectorPlanDraftInput(input) {
-  exactKeys(input, "请求", DRAFT_INPUT_KEYS, { optional: ["creatorContext", "draftFormat", "existingDraft", "revisionInstruction", "modelOverrides"] });
+  exactKeys(input, "请求", DRAFT_INPUT_KEYS, { optional: ["creatorContext", "draftFormat", "existingDraft", "revisionInstruction", "media", "modelOverrides"] });
   const creatorContext = normalizeDirectorPlanCreatorContext(input.creatorContext);
   const planState = normalizeDirectorPlanState(input.planState);
   const draftFormat = input.draftFormat === undefined || input.draftFormat === null || input.draftFormat === ""
@@ -215,6 +234,7 @@ export function normalizeDirectorPlanDraftInput(input) {
   if (revisionInstruction && !existingDraft) {
     throw new DirectorPlanInputError("提供了 revisionInstruction 时必须同时提供 existingDraft");
   }
+  const media = normalizeDirectorPlanMedia(input.media);
   if (!planState.premise && !planState.confirmed.length && !existingDraft) {
     throw new DirectorPlanInputError("至少需要一句话想法、已确认决定或现有成稿，才能生成完整故事");
   }
@@ -223,7 +243,8 @@ export function normalizeDirectorPlanDraftInput(input) {
     planState,
     draftFormat,
     existingDraft,
-    revisionInstruction
+    revisionInstruction,
+    media
   };
 }
 
@@ -468,8 +489,137 @@ function normalizeHistory(value) {
   });
 }
 
-function normalizeUserInput(value) {
-  exactKeys(value, "userInput", ["freeText", "answers"], { optional: ["freeText", "answers"] });
+export function normalizeDirectorPlanMedia(value) {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) throw new DirectorPlanInputError("media 必须是数组");
+  if (value.length > DIRECTOR_PLAN_MEDIA_LIMITS.maxTotal) {
+    throw new DirectorPlanInputError(`参考素材总数不能超过 ${DIRECTOR_PLAN_MEDIA_LIMITS.maxTotal} 个`);
+  }
+  const seenIds = new Set();
+  const seenLabels = new Set();
+  let imageCount = 0;
+  let videoCount = 0;
+  let totalChars = 0;
+
+  const normalized = value.map((item, index) => {
+    const name = `media[${index}]`;
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new DirectorPlanInputError(`${name} 必须是对象`);
+    }
+    const kind = String(item.kind || "").trim();
+    if (!["image", "video"].includes(kind)) {
+      throw new DirectorPlanInputError(`${name}.kind 只能是 image 或 video`);
+    }
+    if (kind === "image") {
+      exactKeys(item, name, ["id", "kind", "label", "name", "dataUrl"], { optional: ["name"] });
+      imageCount += 1;
+      if (imageCount > DIRECTOR_PLAN_MEDIA_LIMITS.maxImages) {
+        throw new DirectorPlanInputError(`参考图片最多 ${DIRECTOR_PLAN_MEDIA_LIMITS.maxImages} 张`);
+      }
+      const id = boundedText(item.id, `${name}.id`, 40, { required: true });
+      const label = boundedText(item.label, `${name}.label`, DIRECTOR_PLAN_MEDIA_LIMITS.maxLabelChars, { required: true });
+      if (seenIds.has(id)) throw new DirectorPlanInputError(`media 存在重复编号：${id}`);
+      if (seenLabels.has(label)) throw new DirectorPlanInputError(`media 存在重复标签：${label}`);
+      seenIds.add(id);
+      seenLabels.add(label);
+
+      const dataUrl = String(item.dataUrl || "").trim();
+      if (!IMAGE_DATA_URL_PATTERN.test(dataUrl)) {
+        throw new DirectorPlanInputError(`${name}.dataUrl 必须是 jpeg/png/webp/gif 的 base64 data URL`);
+      }
+      if (dataUrl.length > DIRECTOR_PLAN_MEDIA_LIMITS.maxImageDataUrlChars) {
+        throw new DirectorPlanInputError(`${label} 体积过大，请压缩后再上传`);
+      }
+      totalChars += dataUrl.length;
+      return {
+        id,
+        kind: "image",
+        label,
+        name: boundedText(item.name, `${name}.name`, DIRECTOR_PLAN_MEDIA_LIMITS.maxNameChars),
+        dataUrl
+      };
+    }
+
+    exactKeys(item, name, ["id", "kind", "label", "name", "durationSeconds", "frames", "videoDataUrl"], {
+      optional: ["name", "durationSeconds", "videoDataUrl"]
+    });
+    videoCount += 1;
+    if (videoCount > DIRECTOR_PLAN_MEDIA_LIMITS.maxVideos) {
+      throw new DirectorPlanInputError(`参考视频最多 ${DIRECTOR_PLAN_MEDIA_LIMITS.maxVideos} 个`);
+    }
+    const id = boundedText(item.id, `${name}.id`, 40, { required: true });
+    const label = boundedText(item.label, `${name}.label`, DIRECTOR_PLAN_MEDIA_LIMITS.maxLabelChars, { required: true });
+    if (seenIds.has(id)) throw new DirectorPlanInputError(`media 存在重复编号：${id}`);
+    if (seenLabels.has(label)) throw new DirectorPlanInputError(`media 存在重复标签：${label}`);
+    seenIds.add(id);
+    seenLabels.add(label);
+
+    let durationSeconds = null;
+    if (item.durationSeconds !== undefined && item.durationSeconds !== null) {
+      const dur = Number(item.durationSeconds);
+      if (!Number.isFinite(dur) || dur <= 0 || dur > DIRECTOR_PLAN_MEDIA_LIMITS.maxVideoDurationSeconds) {
+        throw new DirectorPlanInputError(`${label} 的时长必须大于 0 且不超过 ${DIRECTOR_PLAN_MEDIA_LIMITS.maxVideoDurationSeconds} 秒`);
+      }
+      durationSeconds = Number(dur.toFixed(2));
+    }
+
+    if (!Array.isArray(item.frames) || !item.frames.length || item.frames.length > DIRECTOR_PLAN_MEDIA_LIMITS.maxVideoFrames) {
+      throw new DirectorPlanInputError(`${label} 需要 1–${DIRECTOR_PLAN_MEDIA_LIMITS.maxVideoFrames} 帧抽样画面`);
+    }
+    const frames = item.frames.map((frame, fIndex) => {
+      const fName = `${name}.frames[${fIndex}]`;
+      exactKeys(frame, fName, ["timestamp", "dataUrl"], { optional: ["timestamp"] });
+      const ts = frame.timestamp === undefined || frame.timestamp === null ? 0 : Number(frame.timestamp);
+      if (!Number.isFinite(ts) || ts < 0) {
+        throw new DirectorPlanInputError(`${fName}.timestamp 必须是非负数字`);
+      }
+      const dataUrl = String(frame.dataUrl || "").trim();
+      if (!IMAGE_DATA_URL_PATTERN.test(dataUrl)) {
+        throw new DirectorPlanInputError(`${fName}.dataUrl 必须是 jpeg/png/webp/gif 的 base64 data URL`);
+      }
+      if (dataUrl.length > DIRECTOR_PLAN_MEDIA_LIMITS.maxVideoFrameDataUrlChars) {
+        throw new DirectorPlanInputError(`${label} 的第 ${fIndex + 1} 帧体积过大`);
+      }
+      totalChars += dataUrl.length;
+      return { timestamp: Number(ts.toFixed(2)), dataUrl };
+    });
+
+    let videoDataUrl = "";
+    if (item.videoDataUrl !== undefined && item.videoDataUrl !== null && item.videoDataUrl !== "") {
+      videoDataUrl = String(item.videoDataUrl).trim();
+      if (!VIDEO_DATA_URL_PATTERN.test(videoDataUrl)) {
+        throw new DirectorPlanInputError(`${label}.videoDataUrl 必须是 video/* 的 base64 data URL`);
+      }
+      if (videoDataUrl.length > DIRECTOR_PLAN_MEDIA_LIMITS.maxVideoInlineDataUrlChars) {
+        throw new DirectorPlanInputError(`${label} 原视频内联体积过大`);
+      }
+      totalChars += videoDataUrl.length;
+    }
+
+    return {
+      id,
+      kind: "video",
+      label,
+      name: boundedText(item.name, `${name}.name`, DIRECTOR_PLAN_MEDIA_LIMITS.maxNameChars),
+      ...(durationSeconds !== null ? { durationSeconds } : {}),
+      frames,
+      ...(videoDataUrl ? { videoDataUrl } : {})
+    };
+  });
+
+  if (totalChars > DIRECTOR_PLAN_MEDIA_LIMITS.maxTotalPayloadChars) {
+    throw new DirectorPlanInputError("上传的参考素材总体积过大，请减少数量或改用更小的文件");
+  }
+  return normalized;
+}
+
+function normalizeUserInput(value, media) {
+  const fields = ["freeText", "answers", "attachmentIds"];
+  exactKeys(value, "userInput", fields, { optional: fields });
+  const ids = value.attachmentIds ?? [];
+  if (!Array.isArray(ids) || ids.length > media.length || new Set(ids).size !== ids.length || ids.some(id => !media.some(item => item.id === id))) {
+    throw new DirectorPlanInputError("本条消息的附件编号必须对应已提供的参考素材");
+  }
   const freeText = boundedText(value.freeText, "userInput.freeText", DIRECTOR_PLAN_LIMITS.freeTextChars);
   const rawAnswers = value.answers === undefined || value.answers === null ? [] : value.answers;
   if (!Array.isArray(rawAnswers)) throw new DirectorPlanInputError("userInput.answers 必须是数组");
@@ -500,10 +650,10 @@ function normalizeUserInput(value) {
     }
     return normalized;
   });
-  if (!freeText && !answers.length) {
-    throw new DirectorPlanInputError("请填写你的想法，或至少提交一项询问卡选择");
+  if (!freeText && !answers.length && !media.length) {
+    throw new DirectorPlanInputError("请填写你的想法、上传参考素材，或至少提交一项询问卡选择");
   }
-  return { freeText, answers };
+  return { freeText, answers, ...(ids.length ? {attachmentIds: ids} : {}) };
 }
 
 function normalizeExistingDraft(value) {

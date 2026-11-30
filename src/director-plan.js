@@ -185,20 +185,57 @@ export function ensureDirectorPlanDraftContract(candidate, { creatorContext = {}
   };
 }
 
+export function buildDirectorPlanProviderFrames(media = [], { provider = "" } = {}) {
+  const list = Array.isArray(media) ? media : [];
+  const frames = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    if (item.kind === "image" && item.dataUrl) {
+      frames.push({
+        label: `【${item.label}】${item.name || "参考图片"}`,
+        dataUrl: item.dataUrl
+      });
+      continue;
+    }
+    if (item.kind === "video") {
+      if (provider === "Gemini" && item.videoDataUrl) {
+        const dur = item.durationSeconds ? `，时长 ${item.durationSeconds} 秒` : "";
+        frames.push({
+          label: `【${item.label}】${item.name || "参考视频"}${dur}（原生视频）`,
+          dataUrl: item.videoDataUrl
+        });
+        continue;
+      }
+      const videoFrames = Array.isArray(item.frames) ? item.frames : [];
+      videoFrames.forEach((frame, idx) => {
+        if (!frame?.dataUrl) return;
+        const ts = Number.isFinite(Number(frame.timestamp)) ? `（${Number(frame.timestamp)}s）` : "";
+        frames.push({
+          label: `【${item.label} · 帧 ${idx + 1}/${videoFrames.length}${ts}】${item.name || "参考视频"}`,
+          dataUrl: frame.dataUrl
+        });
+      });
+    }
+  }
+  return frames;
+}
+
 export function mockDirectorPlanTurn(input) {
-  const { creatorContext, planState, userInput } = input;
+  const { creatorContext, planState, userInput, media = [] } = input;
   const fixedName = extractFixedCharacterName(creatorContext.fixedCharacter) || "小满";
   const allowModifyExisting = turnAllowsModifyingExistingConfirmed(userInput);
   const freeText = String(userInput.freeText || "").trim();
   const answers = userInput.answers || [];
   const hasExistingPlan = Boolean(planState.premise || planState.confirmed.length);
+  const mediaLabels = media.map((m) => m.label).filter(Boolean).join("、");
 
   if (!hasExistingPlan) {
-    const idea = freeText || "主角遇到一件突发小事";
+    const idea = freeText || (mediaLabels ? `结合上传素材（${mediaLabels}）展开故事` : "主角遇到一件突发小事");
+    const mediaNote = mediaLabels ? `；本轮附有${mediaLabels}（演示模式仅显示素材编号）` : "";
     return {
-      reply: `演示模式已记住你的起点：「${truncate(idea, 40)}」，并按剧情事件节奏推演。接下来先定两个最关键的走向分叉：`,
+      reply: `演示模式已记住你的起点：「${truncate(idea, 40)}」${mediaNote}，并按剧情事件节奏推演。接下来先定两个最关键的走向分叉：`,
       planPatch: {
-        addConfirmed: [{ topic: "故事起点", statement: truncate(idea, 120) }],
+        addConfirmed: [{ topic: freeText ? "故事起点" : "参考素材", statement: truncate(idea, 120) }],
         updateConfirmed: [],
         removeConfirmed: [],
         addDelegated: [],
@@ -269,6 +306,8 @@ export function mockDirectorPlanTurn(input) {
     } else {
       addConfirmed.push({ topic: "作者补充", statement: truncate(freeText, 120) });
     }
+  } else if (!answers.length && mediaLabels) {
+    addConfirmed.push({ topic: "参考素材", statement: `补充参考：${mediaLabels}` });
   }
 
   const explicitTarget = Number(creatorContext.targetDurationSeconds);
@@ -306,7 +345,7 @@ export function mockDirectorPlanTurn(input) {
 }
 
 export function mockDirectorPlanDraft(input) {
-  const { creatorContext, planState, existingDraft, revisionInstruction } = input;
+  const { creatorContext, planState, existingDraft, revisionInstruction, media = [] } = input;
   const fixedName = extractFixedCharacterName(creatorContext.fixedCharacter) || "小满";
   const explicitTarget = Number(creatorContext.targetDurationSeconds);
   const sceneTimes = Number.isFinite(explicitTarget) && explicitTarget > 0
@@ -344,6 +383,7 @@ export function mockDirectorPlanDraft(input) {
       : "治愈系日常反差短片，面向喜欢轻松生活流与小动物互动的观众",
     dialogueLines,
     aiFilledDetails: [
+      ...(media.length ? [`本次规划附有${media.map((m) => m.label).join("、")}（演示模式仅显示素材编号）`] : []),
       "演示模式补全了街角花坛与路灯下的场景过渡",
       "演示模式补出了主角蹲身尝试的肢体节奏"
     ],

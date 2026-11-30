@@ -63,13 +63,27 @@ export function renderDirectorPlanMessages(el, controller, { scrollToEnd = false
   if (scrollToEnd) el.scrollTop = el.scrollHeight;
 }
 
+export function renderDirectorPlanAttachments(el, controller, busy) {
+  if (!el) return;
+  const staged = controller.stagedMedia;
+  const items = [...controller.mediaAssets, ...staged];
+  el.hidden = items.length === 0;
+  el.innerHTML = items.map(item => {
+    const name = escapeHtml([item.label, item.name].filter(Boolean).join(" · "));
+    const state = staged.includes(item) ? (controller.pendingKind === "turn" ? "发送中" : "待发送") : "后续对话继续参考";
+    return `<div class="dp-attachment"><img alt="" src="${escapeHtml(item.previewUrl)}"><span title="${name}">${name}<small>${state}</small></span><button type="button" data-dp-remove-media="${escapeHtml(item.id)}" aria-label="移除 ${name}"${busy ? " disabled" : ""}>×</button></div>`;
+  }).join("");
+}
+
 function messageHtml(msg, activeQuestions) {
   const who = msg.role === "user" ? "" : msg.role === "error" ? "故事规划助手 · 出错了" : "故事规划助手";
   const whoHtml = who ? `<span class="dp-msg-who">${escapeHtml(who)}</span>` : "";
   const body = msg.text ? `<p class="dp-msg-body">${escapeHtml(msg.text)}</p>` : "";
+  const files = (msg.attachments || []).map(a => escapeHtml([a.label, a.name].filter(Boolean).join(" · ")));
+  const attachments = files.length ? `<p class="dp-msg-attachments">${files.join("　")}</p>` : "";
   const meta = msg.meta ? `<p class="dp-msg-meta">${escapeHtml(msg.meta)}</p>` : "";
   const qCard = msg.questions?.length ? questionCardHtml(msg, activeQuestions) : "";
-  return `<div class="dp-msg dp-msg-${escapeHtml(msg.role)}">${whoHtml}${body}${qCard}${meta}</div>`;
+  return `<div class="dp-msg dp-msg-${escapeHtml(msg.role)}">${whoHtml}${body}${attachments}${qCard}${meta}</div>`;
 }
 
 function questionCardHtml(msg, activeQuestions) {

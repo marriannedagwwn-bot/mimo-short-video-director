@@ -9,6 +9,7 @@ import { WorkflowService } from "../src/workflow.js";
 import { InputError, OutputContractError } from "../src/validation.js";
 import { MODEL_OUTPUT_LOG_SCOPES } from "../src/full-model-output-log.js";
 import { GEMINI_4_STAGE_DEFAULTS } from "../public/gemini-models.js";
+import { createDirectorPlanController } from "../public/director-plan-controller.js";
 import { createEmptyDirectorPlanState } from "../public/director-plan-state.js";
 import {
   STORY_PLANNER_STAGE,
@@ -96,6 +97,39 @@ function validTurnAnswer(overrides = {}) {
     ...overrides
   };
 }
+
+test("故事规划：仅发送附件也能重试，后续可区分新增素材并单独停用", async () => {
+  const controller = createDirectorPlanController();
+  const image = { ...controller.allocateMediaSlot("image"), kind: "image", name: "角色.png", dataUrl: "data:image/png;base64,AQ==" };
+  controller.stageMedia(image);
+  const first = controller.beginTurn({}, creatorContext);
+  assert.equal(first.userInput.freeText, "");
+  assert.deepEqual(first.userInput.attachmentIds, [image.id]);
+  controller.failTurn(new Error("连接失败"));
+  assert.deepEqual(controller.stagedMedia, [image]);
+
+  const { workflow, requests } = liveWorkflow([validTurnAnswer(), validTurnAnswer()], { provider: "Gemini", model: GEMINI_4_STAGE_DEFAULTS.storyPlanner.model });
+  const retry = controller.beginTurn({}, creatorContext);
+  const { planTurn } = await workflow.createDirectorPlanTurn(retry);
+  assert.equal(requests[0].frames[0].dataUrl, image.dataUrl);
+  controller.finishTurn({ planTurn });
+  assert.equal(controller.stagedMedia.length, 0);
+  const video = { ...controller.allocateMediaSlot("video"), kind: "video", name: "动作.mp4", durationSeconds: 1,
+    videoDataUrl: "data:video/mp4;base64,Ag==", frames: [{ timestamp: 0.5, dataUrl: "data:image/jpeg;base64,Aw==" }] };
+  controller.stageMedia(video);
+  const mixed = controller.beginTurn({ freeText: "这段视频只参考动作。", useActiveAnswers: false }, creatorContext);
+  assert.deepEqual(mixed.userInput.attachmentIds, [video.id]);
+  await assert.rejects(workflow.createDirectorPlanTurn({ ...mixed, userInput: { ...mixed.userInput, attachmentIds: ["不存在"] } }), /附件编号/u);
+  const second = await workflow.createDirectorPlanTurn(mixed);
+  assert.deepEqual(requests[1].frames.map(frame => frame.dataUrl), [image.dataUrl, video.videoDataUrl]);
+  assert.match(requests[1].prompt, /视频 1 · 本条消息新增/u);
+  assert.doesNotMatch(requests[1].prompt, /图 1 · 本条消息新增/u);
+  controller.finishTurn(second);
+  assert.ok(controller.removeMediaAsset(image.id));
+  assert.deepEqual(controller.beginDraft({}, creatorContext).media.map(item => item.id), [video.id]);
+  controller.reset();
+  assert.equal(controller.mediaAssets.length + controller.stagedMedia.length, 0);
+});
 
 test("模型侧 Schema 从严格 Schema 派生且只用 MiMo 实测过关键字", () => {
   for (const [schema, strictFn] of [

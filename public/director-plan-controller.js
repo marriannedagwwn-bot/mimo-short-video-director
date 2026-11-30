@@ -2,6 +2,7 @@
 // 策划单状态、成稿审阅与累计用量。零 DOM 依赖，不写任何浏览器存储。
 import {
   DIRECTOR_PLAN_LIMITS,
+  DIRECTOR_PLAN_MEDIA_LIMITS,
   createEmptyDirectorPlanState
 } from "./director-plan-state.js";
 import { formatStageUsageSuffix } from "./token-usage-format.js";
@@ -15,6 +16,10 @@ export function createDirectorPlanController({ maxMessages = 120 } = {}) {
   let pendingKind = "";
   let activeQuestions = null;
   let usageTotal = emptyUsage();
+  let mediaAssets = [];
+  let stagedMedia = [];
+  let imageSeq = 0;
+  let videoSeq = 0;
 
   function push(message) {
     const entry = { id: `plan-msg-${++sequence}`, ...message };
@@ -54,6 +59,8 @@ export function createDirectorPlanController({ maxMessages = 120 } = {}) {
     get pendingKind() { return pendingKind; },
     get activeQuestions() { return activeQuestions; },
     get usageTotal() { return { ...usageTotal }; },
+    get mediaAssets() { return mediaAssets; },
+    get stagedMedia() { return stagedMedia; },
 
     reset() {
       messages = [];
@@ -63,6 +70,70 @@ export function createDirectorPlanController({ maxMessages = 120 } = {}) {
       pendingKind = "";
       activeQuestions = null;
       usageTotal = emptyUsage();
+      mediaAssets = [];
+      stagedMedia = [];
+      imageSeq = 0;
+      videoSeq = 0;
+    },
+
+    allocateMediaSlot(kind) {
+      const combined = [...mediaAssets, ...stagedMedia];
+      if (combined.length >= DIRECTOR_PLAN_MEDIA_LIMITS.maxTotal) {
+        throw new Error(`最多只能保留 ${DIRECTOR_PLAN_MEDIA_LIMITS.maxTotal} 个参考素材，请先删掉不用的再上传`);
+      }
+      if (kind === "image") {
+        const imageCount = combined.filter((item) => item.kind === "image").length;
+        if (imageCount >= DIRECTOR_PLAN_MEDIA_LIMITS.maxImages) {
+          throw new Error(`参考图片最多 ${DIRECTOR_PLAN_MEDIA_LIMITS.maxImages} 张`);
+        }
+        const seq = ++imageSeq;
+        return { id: `img-${seq}`, label: `图 ${seq}` };
+      }
+      if (kind === "video") {
+        const videoCount = combined.filter((item) => item.kind === "video").length;
+        if (videoCount >= DIRECTOR_PLAN_MEDIA_LIMITS.maxVideos) {
+          throw new Error(`参考视频最多 ${DIRECTOR_PLAN_MEDIA_LIMITS.maxVideos} 个`);
+        }
+        const seq = ++videoSeq;
+        return { id: `vid-${seq}`, label: `视频 ${seq}` };
+      }
+      throw new Error("未知素材类型");
+    },
+
+    stageMedia(asset) {
+      if (!asset || typeof asset !== "object") return null;
+      const next = [...mediaAssets, ...stagedMedia, asset];
+      if (totalMediaPayloadChars(next) > DIRECTOR_PLAN_MEDIA_LIMITS.maxTotalPayloadChars) {
+        throw new Error("参考素材总体积超过上限，请减少数量或先移除旧素材");
+      }
+      stagedMedia = [...stagedMedia, asset];
+      return asset;
+    },
+
+    unstageMedia(id) {
+      if (pendingKind) return false;
+      const target = stagedMedia.find((item) => item.id === id);
+      if (!target) return false;
+      stagedMedia = stagedMedia.filter((item) => item.id !== id);
+      if (target.kind === "image" && id === `img-${imageSeq}` && !mediaAssets.some((item) => item.id === id)) {
+        imageSeq = Math.max(0, imageSeq - 1);
+      } else if (target.kind === "video" && id === `vid-${videoSeq}` && !mediaAssets.some((item) => item.id === id)) {
+        videoSeq = Math.max(0, videoSeq - 1);
+      }
+      return true;
+    },
+
+    removeMediaAsset(id) {
+      if (pendingKind) return false;
+      const before = mediaAssets.length;
+      mediaAssets = mediaAssets.filter((item) => item.id !== id);
+      return mediaAssets.length !== before;
+    },
+
+    findMediaById(id) {
+      return stagedMedia.find((item) => item.id === id)
+        || mediaAssets.find((item) => item.id === id)
+        || null;
     },
 
     setViewMode(mode) {
@@ -131,12 +202,19 @@ export function createDirectorPlanController({ maxMessages = 120 } = {}) {
       if (pendingKind) return null;
       const text = String(freeText || "").trim();
       const answers = useActiveAnswers ? this.collectActiveAnswers() : [];
-      if (!text && !answers.length) return null;
+      if (!text && !answers.length && !stagedMedia.length) return null;
 
       const history = messages
         .filter((entry) => entry.role === "user" || entry.role === "agent")
         .slice(-DIRECTOR_PLAN_LIMITS.historyEntries)
-        .map((entry) => ({ role: entry.role, text: truncate(entry.text, DIRECTOR_PLAN_LIMITS.historyChars) }));
+        .map((entry) => ({
+          role: entry.role,
+          text: truncate(
+            [entry.attachments?.length ? `[附件：${entry.attachments.map(a => a.label).join("、")}]` : "", entry.text].filter(Boolean).join(" "),
+            DIRECTOR_PLAN_LIMITS.historyChars
+          )
+        }))
+        .filter((entry) => entry.text.trim());
 
       const answerSummary = answers.map((answer) => {
         if (answer.choiceType === "option") return `${answer.header}：${answer.selectedLabel}`;
@@ -150,13 +228,23 @@ export function createDirectorPlanController({ maxMessages = 120 } = {}) {
         else closePendingQuestionCard("superseded", "已改用你的新想法");
       }
 
+      const attachments = stagedMedia.map((item) => ({
+        id: item.id,
+        kind: item.kind,
+        label: item.label,
+        name: item.name || "",
+        ...(item.durationSeconds ? { durationSeconds: item.durationSeconds } : {})
+      }));
+      const references = [...mediaAssets, ...stagedMedia];
+
       const displayText = [text, answerSummary && !text ? answerSummary : answerSummary ? `（附选择：${answerSummary}）` : ""]
         .filter(Boolean)
         .join("\n");
 
       push({
         role: "user",
-        text: truncate(displayText, DIRECTOR_PLAN_LIMITS.freeTextChars)
+        text: truncate(displayText, DIRECTOR_PLAN_LIMITS.freeTextChars),
+        ...(attachments.length ? { attachments } : {})
       });
       pendingKind = "turn";
       viewMode = "plan";
@@ -167,12 +255,16 @@ export function createDirectorPlanController({ maxMessages = 120 } = {}) {
         history,
         userInput: {
           freeText: truncate(text, DIRECTOR_PLAN_LIMITS.freeTextChars),
+          ...(attachments.length ? { attachmentIds: attachments.map(a => a.id) } : {}),
           answers
-        }
+        },
+        ...(references.length ? { media: serializeMediaForApi(references) } : {})
       };
     },
 
     finishTurn({ planTurn, usage = null } = {}) {
+      mediaAssets = [...mediaAssets, ...stagedMedia];
+      stagedMedia = [];
       pendingKind = "";
       accumulateUsage(usage);
       if (planTurn?.planState) planState = planTurn.planState;
@@ -215,7 +307,8 @@ export function createDirectorPlanController({ maxMessages = 120 } = {}) {
       const payload = {
         creatorContext,
         planState: structuredClone(planState),
-        draftFormat
+        draftFormat,
+        ...(mediaAssets.length ? { media: serializeMediaForApi(mediaAssets) } : {})
       };
       if (draft && instruction) {
         payload.existingDraft = {
@@ -272,6 +365,44 @@ function usageText(usage, label) {
   if (!usage) return "";
   const suffix = formatStageUsageSuffix(usage, { label: `${label}用了` });
   return suffix.replace(/^ · /u, "");
+}
+
+function serializeMediaForApi(items) {
+  return items.map((item) => {
+    if (item.kind === "image") {
+      return {
+        id: item.id,
+        kind: "image",
+        label: item.label,
+        ...(item.name ? { name: item.name } : {}),
+        dataUrl: item.dataUrl
+      };
+    }
+    return {
+      id: item.id,
+      kind: "video",
+      label: item.label,
+      ...(item.name ? { name: item.name } : {}),
+      ...(item.durationSeconds ? { durationSeconds: item.durationSeconds } : {}),
+      frames: (item.frames || []).map((frame) => ({
+        timestamp: frame.timestamp ?? 0,
+        dataUrl: frame.dataUrl
+      })),
+      ...(item.videoDataUrl ? { videoDataUrl: item.videoDataUrl } : {})
+    };
+  });
+}
+
+function totalMediaPayloadChars(items) {
+  let total = 0;
+  for (const item of items) {
+    if (item?.kind === "image") total += String(item.dataUrl || "").length;
+    else if (item?.kind === "video") {
+      for (const frame of item.frames || []) total += String(frame?.dataUrl || "").length;
+      if (item.videoDataUrl) total += String(item.videoDataUrl).length;
+    }
+  }
+  return total;
 }
 
 function truncate(text, max) {
