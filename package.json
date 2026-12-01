@@ -17,6 +17,7 @@
     "@anthropic-ai/sdk": "0.131.0",
     "@modelcontextprotocol/sdk": "1.32.2",
     "ajv": "^8.20.0",
+    "formidable": "3.5.4",
     "undici": "7.29.0"
   }
 }

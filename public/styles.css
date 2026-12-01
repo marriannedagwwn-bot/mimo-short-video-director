@@ -1039,7 +1039,7 @@ body.director-agent-open { overflow: hidden; }
 .dp-media-composer.is-file-over { border-color: var(--accent); }
 .dp-attachments:not([hidden]) { display: flex; flex-wrap: wrap; gap: 6px; max-height: 110px; overflow: auto; padding: 2px 0 8px; }
 .dp-attachment { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; border: 1px solid rgba(29,27,24,.14); border-radius: 8px; padding: 3px 5px; font-size: 12px; }
-.dp-attachment img { width: 34px; height: 34px; border-radius: 4px; object-fit: contain; }
+.dp-attachment :is(img, video) { width: 34px; height: 34px; border-radius: 4px; object-fit: contain; }
 .dp-attachment span { min-width: 0; max-width: 16em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dp-attachment small { display: block; color: var(--muted); font-size: var(--fs-xs); }
 .dp-attachment button { background: transparent; border: 0; color: var(--muted); font-size: 16px; cursor: pointer; }
@@ -1384,3 +1384,19 @@ body:not(.script-variant-mode) .script-variant-only { display: none !important; 
   .dossier-premise { padding-right: 0; }
   .dossier-rules { padding-left: 0; border-left: 0; padding-top: 14px; border-top: 1px solid var(--line-soft); }
 }
+
+.dp-series-picker { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; }
+.dp-series-picker select { max-width: 10em; padding: 4px 5px; color: var(--ink); background: var(--paper); border: 1px solid rgba(29,27,24,.15); border-radius: 8px; font: inherit; }
+#directorPlanQuickRow[hidden], .dp-library-question[hidden], .dp-library-question img[hidden], .dp-series-picker.hidden { display: none; }
+.dp-library-question { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.dp-library-proposal { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.dp-library-proposal small, .dp-library-refs small { display: block; color: var(--muted); }
+.dp-library-question img, .dp-library-refs img { width: 44px; height: 44px; object-fit: contain; border-radius: 5px; vertical-align: middle; }
+.dp-library-status:empty { display: none; }
+.dp-library-status, .dp-library-empty, .dp-library-refs { font-size: 12px; color: var(--muted); }
+.dp-library-refs { margin: 8px 0; }
+.dp-library-refs summary { cursor: pointer; }
+.dp-library-refs ul { list-style: none; padding: 0 0 0 12px; }
+.dp-library-refs li { margin: 8px 0; }
+.dp-library-refs a { display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; }
+.dp-library-refs p { margin: 3px 0; }

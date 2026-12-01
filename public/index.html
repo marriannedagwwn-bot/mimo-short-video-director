@@ -594,6 +594,7 @@
           </div>
         </div>
         <div class="director-agent-modal-tools">
+          <label class="dp-series-picker" id="directorPlanSeriesLabel">系列 <select id="directorPlanSeries" aria-label="故事系列"><option>默认系列</option></select></label>
           <button class="outline-button" id="directorPlanCopy" type="button">复制策划</button>
           <button class="outline-button" id="directorPlanReset" type="button">新建规划</button>
           <button class="icon-button" id="closeDirectorAgent" type="button" aria-label="关闭导演助手">×</button>
@@ -606,10 +607,17 @@
             <div class="dp-universe-bar" id="directorPlanUniverseBar"></div>
             <div class="dp-messages" id="directorPlanMessages" aria-live="polite"></div>
             <div class="dp-composer-shell">
-              <div class="dp-quick-row">
+              <div class="dp-quick-row" id="directorPlanQuickRow">
                 <button class="outline-button" id="directorPlanBringLeft" type="button">带入左侧已有正文</button>
                 <button class="outline-button" id="directorPlanDelegateAll" type="button">剩下的交给 AI，直接写故事</button>
               </div>
+              <div class="dp-library-question" id="directorPlanLibraryQuestion" hidden>
+                <img id="directorPlanLibraryThumb" alt="待保存的参考图" hidden>
+                <div class="dp-library-proposal"><strong id="directorPlanLibraryText"></strong><small id="directorPlanLibraryDetail"></small></div>
+                <button type="button" class="outline-button" id="directorPlanLibraryYes">是</button>
+                <button type="button" class="outline-button" id="directorPlanLibraryNo">否</button>
+              </div>
+              <div class="dp-library-status" id="directorPlanLibraryStatus" role="status"></div>
               <form class="director-agent-composer dp-media-composer" id="directorPlanComposer">
                 <div id="directorPlanAttachments" class="dp-attachments" aria-label="本次规划的参考素材" hidden></div>
                 <div class="dp-compose-row">

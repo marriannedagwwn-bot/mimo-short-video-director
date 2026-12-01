@@ -523,3 +523,40 @@ test("Gemini 4 streaming thought parts report reasoningChars heartbeat without p
   assert.ok(heartbeats.some((h) => h.reasoningChars > 0 && h.streamedChars === 0));
   assert.ok(heartbeats.some((h) => h.streamedChars > 0));
 });
+
+test("显式缓存保存原视频与系统指令，聊天只发动态输入，已失效的缓存直接回用云端文件", async t => {
+  const video = { label: "视频 1", fileUri: "https://generativelanguage.googleapis.com/v1beta/files/clip", mimeType: "video/mp4" };
+  const image = { label: "图 1", dataUrl: "data:image/png;base64,YQ==" };
+  const model = "gemini-3.8-flash", name = "cachedContents/abc123";
+  const requests = [];
+  let expired = false;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url.endsWith("/cachedContents")) {
+      const creation = JSON.parse(init.body);
+      assert.equal(creation.model, "models/" + model);
+      assert.deepEqual(creation.systemInstruction.parts, [{ text: "系统" }]);
+      assert.deepEqual(creation.contents[0].parts, [{ text: video.label }, { fileData: { fileUri: video.fileUri, mimeType: video.mimeType } }]);
+      return Response.json({ name });
+    }
+    const request = JSON.parse(init.body);
+    requests.push(request);
+    if (expired && request.cachedContent) return Response.json({ error: { message: "CachedContent not found" } }, { status: 404 });
+    return new Response(data({ ...result("{}", "STOP"), usageMetadata: {
+      promptTokenCount: 9200, candidatesTokenCount: 60, totalTokenCount: 9260,
+      ...(request.cachedContent ? { cachedContentTokenCount: 9100 } : {})
+    } }));
+  });
+  const cached = await client.createCachedContent({ videos: [video], systemPrompt: "系统", model, ttlSeconds: 1800 });
+  const options = { frames: [video, image], systemPrompt: "系统", cachedContent: cached.name, model, prompt: "问题" };
+  const { usage } = await runWithUsageAccounting(() => client.requestCompletion(options));
+  assert.equal(usage.cachedTokens, 9100);
+  assert.equal(usage.totalTokens, 9260);
+  assert.equal(requests[0].systemInstruction, undefined);
+  assert.deepEqual(requests[0].contents[0].parts, [{ text: "图 1" }, { inlineData: { mimeType: "image/png", data: "YQ==" } }, { text: "问题" }]);
+  expired = true;
+  let cleared = 0;
+  await client.requestCompletion({ ...options, onCacheMissing: () => { cleared++; } });
+  assert.equal(cleared, 1);
+  assert.equal(requests[2].cachedContent, undefined);
+  assert.equal(requests[2].contents[0].parts[1].fileData.fileUri, video.fileUri);
+});

@@ -39,7 +39,9 @@ function mediaPromptSection(media = [], { forDraft = false, attachmentIds = [] }
     if (item.kind === "video") {
       const namePart = item.name ? ` · ${item.name}` : "";
       const durPart = item.durationSeconds ? `，时长 ${item.durationSeconds} 秒` : "";
-      return `- ${label}（视频${namePart}${durPart}，${item.frames?.length || 0} 帧关键画面）`;
+      const inputDescription = item.originalVideo || !item.frames?.length
+        ? "原视频，可结合画面与原有音轨" : `${item.frames.length} 帧关键画面`;
+      return `- ${label}（视频${namePart}${durPart}，${inputDescription}）`;
     }
     return `- ${label}（图片${item.name ? ` · ${item.name}` : ""}）`;
   }).join("\n");

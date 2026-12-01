@@ -5,6 +5,9 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
+import { createDirectorPlanVideoSession, directorPlanRequestOptions, prepareDirectorPlanMediaFile } from "../public/director-plan-media.js";
+import { DirectorPlanGeminiSessions } from "../src/director-plan-gemini-session.js";
+import { withDirectorPlanUpload } from "../src/director-plan-upload.js";
 import { WorkflowService } from "../src/workflow.js";
 import { InputError, OutputContractError } from "../src/validation.js";
 import { MODEL_OUTPUT_LOG_SCOPES } from "../src/full-model-output-log.js";
@@ -55,7 +58,7 @@ function liveWorkflow(answers, { provider = "MiMo", model = "mimo-v2.6-pro", thi
       storyPlanner: { provider, model, maxCompletionTokens: 32768, ...(thinkingLevel ? { thinkingLevel } : {}) }
     }
   });
-  return { workflow, requests };
+  return { workflow, requests, client };
 }
 
 function validTurnAnswer(overrides = {}) {
@@ -129,6 +132,68 @@ test("故事规划：仅发送附件也能重试，后续可区分新增素材�
   assert.deepEqual(controller.beginDraft({}, creatorContext).media.map(item => item.id), [video.id]);
   controller.reset();
   assert.equal(controller.mediaAssets.length + controller.stagedMedia.length, 0);
+});
+
+test("故事规划原视频：超过 8 MiB 的文件与第二个视频按原字节传递，对话与成稿沿用文件", async (t) => {
+  const draft = { title: "雨夜门灯", storyText: "阿岚修好了门灯。", estimatedSeconds: 60,
+    suggestedFixedCharacter: "", suggestedVertical: "", dialogueLines: [], aiFilledDetails: [], notes: [] };
+  const { workflow, requests, client } = liveWorkflow([validTurnAnswer(), validTurnAnswer(), draft], {
+    provider: "Gemini", model: GEMINI_4_STAGE_DEFAULTS.storyPlanner.model
+  });
+  const first = Buffer.alloc(8 * 1024 * 1024 + 1, 73);
+  const second = Buffer.from("second video");
+  const temporaryPaths = [];
+  client.withUploadedFile = async (spec, action) => {
+    temporaryPaths.push(spec.filePath);
+    assert.deepEqual(await fs.readFile(spec.filePath), spec.displayName === "first.mp4" ? first : second);
+    return action({ uri: `https://generativelanguage.googleapis.com/v1beta/files/${spec.displayName}`, mimeType: spec.mimeType });
+  };
+  const server = http.createServer(async (req, res) => {
+    try {
+      const data = await withDirectorPlanUpload(req, (body, files) => req.url === "/draft"
+        ? workflow.createDirectorPlanDraft(body, files) : workflow.createDirectorPlanTurn(body, files));
+      res.end(JSON.stringify(data));
+    } catch (error) {
+      res.writeHead(400);
+      res.end(JSON.stringify({ error: error.message }));
+    }
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const controller = createDirectorPlanController();
+  for (const [name, bytes] of [["first.mp4", first], ["second.mp4", second]]) {
+    controller.stageMedia(await prepareDirectorPlanMediaFile(new File([bytes], name, { type: "video/mp4" }),
+      controller.allocateMediaSlot("video"), "Gemini"));
+  }
+  const image = { ...controller.allocateMediaSlot("image"), kind: "image", dataUrl: "data:image/png;base64,AQ==" };
+  controller.stageMedia(image);
+  const send = async (route, payload) => {
+    const options = await directorPlanRequestOptions(payload, "Gemini", id => controller.findMediaById(id));
+    const response = await fetch(url + route, { method: "POST", ...options });
+    const data = await response.json();
+    assert.equal(response.status, 200, data.error);
+    return data;
+  };
+  const initial = controller.beginTurn({}, creatorContext);
+  await assert.rejects(workflow.createDirectorPlanTurn(initial), /抽样画面|原视频/u);
+  const malformed = await directorPlanRequestOptions(initial, "Gemini", id => controller.findMediaById(id));
+  malformed.body.delete("vid-2");
+  const missingFile = await fetch(url + "/turn", { method: "POST", ...malformed });
+  assert.equal(missingFile.status, 400);
+  assert.match(await missingFile.text(), /清单不一致/u);
+  controller.finishTurn(await send("/turn", initial));
+  controller.finishTurn(await send("/turn", controller.beginTurn({ freeText: "继续参考动作" }, creatorContext)));
+  await send("/draft", controller.beginDraft({}, creatorContext));
+  assert.equal(requests.length, 3);
+  for (const request of requests) {
+    assert.deepEqual(request.frames.map(part => part.fileUri || part.dataUrl), [
+      "https://generativelanguage.googleapis.com/v1beta/files/first.mp4",
+      "https://generativelanguage.googleapis.com/v1beta/files/second.mp4", image.dataUrl
+    ]);
+    assert.match(request.prompt, /原视频，可结合画面与原有音轨/u);
+  }
+  for (const filePath of temporaryPaths) await assert.rejects(fs.stat(filePath), { code: "ENOENT" });
 });
 
 test("模型侧 Schema 从严格 Schema 派生且只用 MiMo 实测过关键字", () => {
@@ -471,4 +536,82 @@ test("边界：ensureDirectorPlanTurnContract 拒绝重复题号或多项推荐"
   }), { planState: createEmptyDirectorPlanState() }), (error) => (
     error instanceof OutputContractError && error.details[0].code === "DIRECTOR_PLAN_MULTIPLE_RECOMMENDED"
   ));
+});
+
+test("同一规划两轮对话与成稿共用云端原片；跨规划隔离，换模型重建缓存，释放与重新连接按附件生效", async () => {
+  const { client, workflow, requests } = liveWorkflow([validTurnAnswer(), validTurnAnswer(),
+    { title: "雨夜门灯", storyText: "阿岚修好门灯。", estimatedSeconds: 60, suggestedFixedCharacter: "",
+      suggestedVertical: "", dialogueLines: [], aiFilledDetails: [], notes: [] }], { provider: "Gemini", model: "gemini-4-argon" });
+  const file = { name: "files/one", uri: "https://generativelanguage.googleapis.com/v1beta/files/one", mimeType: "video/mp4" };
+  let uploaded = 0, created = 0;
+  const deleted = [];
+  Object.assign(client, {
+    async uploadFile() { uploaded++; return file; },
+    async waitForFileActive(value) { return value; },
+    async deleteFile(name) { deleted.push(name); },
+    async createCachedContent() { return { name: "cachedContents/" + ++created }; },
+    async deleteCachedContent(name) { deleted.push(name); }
+  });
+  const sessions = new DirectorPlanGeminiSessions(client);
+  const controller = createDirectorPlanController();
+  const asset = await prepareDirectorPlanMediaFile(new File(["original"], "clip.mp4", { type: "video/mp4" }),
+    controller.allocateMediaSlot("video"), "Gemini");
+  controller.stageMedia(asset);
+  let browserUploads = 0, release;
+  const browser = createDirectorPlanVideoSession(async (_url, options) => {
+    const key = options.headers["x-director-plan-session"], ref = options.headers["x-director-plan-video"];
+    if (options.method === "DELETE") {
+      release = sessions.use(key, session => session.release(ref));
+      await release;
+    } else {
+      browserUploads++;
+      assert.equal(await options.body.get("vid-1").text(), "original");
+      await sessions.use(key, session => session.upload(ref, {}));
+    }
+    return Response.json({ ok: true });
+  });
+  const sendOptions = body => directorPlanRequestOptions(body, "Gemini", id => controller.findMediaById(id), browser);
+  const first = controller.beginTurn({ freeText: "雨夜" }, creatorContext);
+  const [options, concurrent] = await Promise.all([sendOptions(first), sendOptions(first)]);
+  assert.equal(options.body, concurrent.body);
+  const id = browser.id, ref = JSON.parse(options.body).media[0].videoRef;
+  async function send(opts, route) {
+    assert.equal(opts.headers["content-type"], "application/json");
+    return sessions.use(id, async session => {
+      const { body, originals } = session.resolve(JSON.parse(opts.body));
+      return workflow[route](body, originals, session);
+    });
+  }
+  controller.finishTurn(await send(options, "createDirectorPlanTurn"));
+  controller.finishTurn(await send(await sendOptions(controller.beginTurn({ freeText: "再看视频" }, creatorContext)), "createDirectorPlanTurn"));
+  await send(await sendOptions(controller.beginDraft({}, creatorContext)), "createDirectorPlanDraft");
+  assert.equal(requests.length, 3);
+  assert.ok(requests.every(r => r.frames[0].fileUri === file.uri && !r.cachedContent));
+  assert.equal(created, 0);
+  assert.equal(uploaded, 1);
+  assert.equal(browserUploads, 1);
+  const unavailable = error => error.code === "STORY_PLANNER_VIDEO_REF_EXPIRED" && error.details.includes(ref);
+  await assert.rejects(sessions.use(crypto.randomUUID(), session => session.resolve(JSON.parse(options.body))), unavailable);
+  await sessions.use(id, async session => {
+    const args = ["gemini-3.8-flash", DIRECTOR_PLAN_SYSTEM_PROMPT, requests[0].frames];
+    assert.equal(await session.context(...args), "cachedContents/1");
+    assert.equal(await session.context(...args), "cachedContents/1");
+    session.cache.expires = Date.now();
+    assert.equal(await session.context(...args), "cachedContents/2");
+    await session.context("gemini-4-argon", DIRECTOR_PLAN_SYSTEM_PROMPT, requests[0].frames);
+    client.createCachedContent = async () => { created++; throw Object.assign(new Error(), { status: 400, raw: "Cached content is too small" }); };
+    assert.equal(await session.context(...args), "");
+    assert.equal(await session.context(...args), "");
+  });
+  assert.equal(created, 3);
+  assert.deepEqual(deleted, ["cachedContents/1", "cachedContents/2"]);
+  await sessions.use(id, session => session.release(ref));
+  await assert.rejects(sessions.use(id, session => session.resolve(JSON.parse(options.body))), unavailable);
+  browser.forget([ref]);
+  assert.equal((await sendOptions(first)).body, options.body);
+  assert.equal(uploaded, 2);
+  browser.reset();
+  await release;
+  assert.equal(sessions.sessions.size, 0);
+  assert.deepEqual(deleted.slice(-2), [file.name, file.name]);
 });

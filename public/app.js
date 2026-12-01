@@ -128,7 +128,8 @@ import { createDirectorAgentController } from "./director-agent-controller.js";
 import { renderDirectorAgentMessages, renderDirectorAgentStatus } from "./director-agent-panel.js";
 import { directorAgentEditTarget } from "./director-agent-actions.js";
 import { DIRECTOR_PLAN_LIMITS, formatDirectorPlanMarkdown } from "./director-plan-state.js";
-import { classifyDirectorPlanMediaFile, prepareDirectorPlanMediaFile } from "./director-plan-media.js";
+import { createDirectorPlanVideoSession, classifyDirectorPlanMediaFile, directorPlanRequestOptions, prepareDirectorPlanMediaFile } from "./director-plan-media.js";
+import { createPlanLibraryUi } from "./director-plan-library-ui.js";
 import { createDirectorPlanController } from "./director-plan-controller.js";
 import {
   renderDirectorPlanAttachments,
@@ -539,6 +540,8 @@ const MODEL_OPTION_CATALOG = {
 // resetDirectorClientState 等钩子用到它们，声明在后面就是暂时性死区。对话只在页面内存里，刷新即清空。
 const directorAgent = createDirectorAgentController();
 const directorPlan = createDirectorPlanController();
+const directorPlanVideoSession = createDirectorPlanVideoSession();
+const planLibraryUi = createPlanLibraryUi({ find: $, plan: directorPlan, canReset: canResetDirectorPlan, resetPlan: resetDirectorPlan, render: renderDirectorPlan });
 let directorAgentTab = "plan";
 let directorAgentRefreshTimer = null;
 let directorAgentStarted = false;
@@ -612,7 +615,10 @@ async function init() {
   });
   const restorePromise = restoreBrowserWorkspace();
   window.addEventListener("pagehide", event => {
-    if (!event.persisted) for (const writer of pendingCanvasWriters) writer.finishOnUnload();
+    if (!event.persisted) {
+      directorPlanVideoSession.reset();
+      for (const writer of pendingCanvasWriters) writer.finishOnUnload();
+    }
     browserWorkspace.close();
   });
   window.addEventListener("pageshow", (event) => {
@@ -10533,6 +10539,7 @@ function setDirectorAgentOpen(open) {
   document.body.classList.toggle("director-agent-open", open);
   elements.directorAgentToggle.setAttribute("aria-expanded", open ? "true" : "false");
   if (open) {
+    void planLibraryUi.refresh();
     renderDirectorAgentTabUi();
     renderDirectorPlan();
   }
@@ -10549,6 +10556,7 @@ function renderDirectorAgentTabUi() {
   elements.directorEditPane?.classList.toggle("hidden", isPlan);
   elements.directorPlanReset?.classList.toggle("hidden", !isPlan);
   elements.directorPlanCopy?.classList.toggle("hidden", !isPlan);
+  $("#directorPlanSeriesLabel")?.classList.toggle("hidden", !isPlan);
   for (const button of elements.directorAgentPanel.querySelectorAll?.("[data-director-tab]") || []) {
     const active = button.dataset.directorTab === (isPlan ? "plan" : "edit");
     button.classList.toggle("is-active", active);
@@ -10574,6 +10582,9 @@ function renderDirectorPlan({ forceDraftRender = false } = {}) {
   const creatorContext = directorPlanCreatorContext();
   renderDirectorPlanUniverseBar(elements.directorPlanUniverseBar, creatorContext);
 
+  const busy = Boolean(directorPlan.pendingKind) || directorPlanReadingFiles || planLibraryUi.busy;
+  planLibraryUi.draw(Boolean(directorPlan.pendingKind) || directorPlanReadingFiles);
+  if (elements.directorPlanReset) elements.directorPlanReset.disabled = busy;
   const inDraft = directorPlan.viewMode === "draft" && Boolean(directorPlan.draft);
   elements.directorPlanBody?.classList.toggle("hidden", inDraft);
   elements.directorPlanDraftView?.classList.toggle("hidden", !inDraft);
@@ -10613,7 +10624,6 @@ function renderDirectorPlan({ forceDraftRender = false } = {}) {
     renderDirectorPlanSheet(elements.directorPlanSheet, directorPlan, creatorContext);
   }
 
-  const busy = Boolean(directorPlan.pendingKind) || directorPlanReadingFiles;
   const mediaSignature = JSON.stringify([directorPlan.mediaAssets.map(a => a.id), directorPlan.stagedMedia.map(a => a.id), directorPlan.pendingKind, busy]);
   if (mediaSignature !== directorPlanMediaSignature) {
     directorPlanMediaSignature = mediaSignature;
@@ -10700,7 +10710,7 @@ function updateDirectorPlanDraftInPlace() {
 }
 
 async function addDirectorPlanFiles(files) {
-  if (!files.length || directorPlanReadingFiles || directorPlan.pendingKind || !directorAgentStarted) return;
+  if (!files.length || directorPlanReadingFiles || directorPlan.pendingKind || !directorAgentStarted || planLibraryUi.busy) return;
   const status = elements.directorPlanMediaStatus;
   const errors = [];
   directorPlanReadingFiles = true;
@@ -10712,7 +10722,7 @@ async function addDirectorPlanFiles(files) {
         const kind = classifyDirectorPlanMediaFile(file);
         if (!kind) throw new Error("请选择 JPG、PNG、WebP、GIF 图片或 MP4、WebM、MOV 视频。");
         const slot = directorPlan.allocateMediaSlot(kind);
-        directorPlan.stageMedia(await prepareDirectorPlanMediaFile(file, slot));
+        directorPlan.stageMedia(await prepareDirectorPlanMediaFile(file, slot, effectiveStageSetting("storyPlanner").provider));
       } catch (error) {
         errors.push(`${file.name || "附件"} · ${error.message}`);
       }
@@ -10752,14 +10762,30 @@ function bindDirectorPlanMedia() {
     const button = event.target.closest("[data-dp-remove-media]");
     if (!button || directorPlanReadingFiles || directorPlan.pendingKind) return;
     const id = button.dataset.dpRemoveMedia;
+    directorPlanVideoSession.remove(directorPlan.findMediaById(id));
     if (!directorPlan.unstageMedia(id)) directorPlan.removeMediaAsset(id);
     elements.directorPlanMediaStatus.textContent = "";
     renderDirectorPlan();
   });
 }
 
+function canResetDirectorPlan(message) {
+  if (directorPlan.pendingKind || directorPlanReadingFiles || planLibraryUi.busy) return false;
+  return !(directorPlan.messages.length || directorPlan.draft || directorPlan.stagedMedia.length || elements.directorPlanInput?.value.trim()) || window.confirm(message);
+}
+
+function resetDirectorPlan() {
+  directorPlanVideoSession.reset();
+  directorPlan.reset();
+  planLibraryUi.clear();
+  elements.directorPlanMediaStatus.textContent = "";
+  elements.directorPlanInput.value = "";
+  renderDirectorPlan({ forceDraftRender: true });
+}
+
 function bindDirectorAgentEvents() {
   bindDirectorPlanMedia();
+  planLibraryUi.bind();
   // 页面恢复完之前不能发消息（startDirectorAgent 之后由 renderDirectorAgent 打开）。
   elements.directorAgentSend.disabled = true;
   if (elements.directorPlanSend) elements.directorPlanSend.disabled = true;
@@ -10780,12 +10806,7 @@ function bindDirectorAgentEvents() {
   });
 
   elements.directorPlanReset?.addEventListener("click", () => {
-    if (directorPlan.pendingKind || directorPlanReadingFiles) return;
-    if ((directorPlan.messages.length || directorPlan.draft || directorPlan.stagedMedia.length || elements.directorPlanInput?.value.trim()) && !window.confirm("确定清空当前故事规划对话与策划单，重新开始吗？")) return;
-    directorPlan.reset();
-    elements.directorPlanMediaStatus.textContent = "";
-    elements.directorPlanInput.value = "";
-    renderDirectorPlan({ forceDraftRender: true });
+    if (canResetDirectorPlan("确定清空当前故事规划对话与策划单，重新开始吗？")) resetDirectorPlan();
   });
 
   elements.directorPlanCopy?.addEventListener("click", async () => {
@@ -10934,8 +10955,9 @@ function startDirectorAgent() {
 
 async function submitDirectorPlanInput() {
   const text = elements.directorPlanInput?.value || "";
-  if (!directorAgentStarted || (!text.trim() && !directorPlan.stagedMedia.length) || directorPlanReadingFiles || directorPlan.pendingKind) return;
+  if (!directorAgentStarted || (!text.trim() && !directorPlan.stagedMedia.length) || directorPlanReadingFiles || directorPlan.pendingKind || planLibraryUi.busy) return;
   elements.directorPlanInput.value = "";
+  if (!directorPlan.stagedMedia.length && await planLibraryUi.acceptTyped(text)) return;
   await sendDirectorPlanTurn({ freeText: text, useActiveAnswers: true });
 }
 
@@ -10949,7 +10971,7 @@ async function bringLeftStoryToDirectorPlan() {
 }
 
 async function sendDirectorPlanTurn(input, { autoDraftAfter = false } = {}) {
-  if (directorPlanReadingFiles) return null;
+  if (directorPlanReadingFiles || planLibraryUi.busy) return null;
   const workspaceEpoch = browserWorkspace.epoch;
   const creatorContext = directorPlanCreatorContext();
   const payload = directorPlan.beginTurn(input, creatorContext);
@@ -10958,6 +10980,7 @@ async function sendDirectorPlanTurn(input, { autoDraftAfter = false } = {}) {
   try {
     const response = await requestDirectorPlanEndpoint("/api/director-agent/plan/turn", payload);
     if (!browserWorkspace.isCurrent(workspaceEpoch)) return null;
+    planLibraryUi.receive(response.result.planTurn.libraryOffers);
     directorPlan.finishTurn({ planTurn: response.result.planTurn, usage: response.usage });
     renderDirectorPlan();
     if (autoDraftAfter) {
@@ -10972,7 +10995,7 @@ async function sendDirectorPlanTurn(input, { autoDraftAfter = false } = {}) {
 }
 
 async function requestDirectorPlanDraftNow({ draftFormat = "sceneScript", revisionInstruction = "" } = {}) {
-  if (directorPlanReadingFiles) return null;
+  if (directorPlanReadingFiles || planLibraryUi.busy) return null;
   const workspaceEpoch = browserWorkspace.epoch;
   const creatorContext = directorPlanCreatorContext();
   const payload = directorPlan.beginDraft({ draftFormat, revisionInstruction }, creatorContext);
@@ -10994,19 +11017,24 @@ async function requestDirectorPlanDraftNow({ draftFormat = "sceneScript", revisi
 // 与导演助手同规格：不走 api()，避免把规划对话/成稿的用量混进生产步骤的合计。
 async function requestDirectorPlanEndpoint(route, body) {
   const workspaceEpoch = browserWorkspace.epoch;
-  const response = await fetch(route, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(withModelOverrides(body))
-  });
-  const data = await response.json().catch(() => ({}));
-  assertWorkspaceCurrent(workspaceEpoch);
-  if (!response.ok || !data.ok) {
+  const payload = withModelOverrides({ ...body, series: planLibraryUi.series });
+  const provider = effectiveStageSetting("storyPlanner").provider;
+  for (let attempt = 0; ; attempt++) {
+    const options = await directorPlanRequestOptions(payload, provider, id => directorPlan.findMediaById(id),
+      state.mode === "demo" ? null : directorPlanVideoSession);
+    assertWorkspaceCurrent(workspaceEpoch);
+    const response = await fetch(route, { method: "POST", ...options });
+    const data = await response.json().catch(() => ({}));
+    assertWorkspaceCurrent(workspaceEpoch);
+    if (response.ok && data.ok) return { result: data.result, usage: data.usage || null };
+    if (!attempt && response.status === 409 && data.code === "STORY_PLANNER_VIDEO_REF_EXPIRED" && data.details?.length) {
+      directorPlanVideoSession.forget(data.details);
+      continue;
+    }
     const error = createApiRequestError(data, response.status, `请求失败（${response.status}）`);
     error.usage = data.usage || null;
     throw error;
   }
-  return { result: data.result, usage: data.usage || null };
 }
 
 async function adoptDirectorPlanDraft({ autoStart = false } = {}) {

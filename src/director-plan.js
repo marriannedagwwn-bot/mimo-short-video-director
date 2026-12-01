@@ -19,18 +19,18 @@ import { InputError, OutputContractError, extractFixedCharacterName, normalizeDi
 
 export const STORY_PLANNER_STAGE = "storyPlanner";
 
-export function normalizeDirectorPlanTurnRequest(input) {
+export function normalizeDirectorPlanTurnRequest(input, originalVideos) {
   try {
-    return normalizeDirectorPlanTurnInput(input);
+    return normalizeDirectorPlanTurnInput(input, originalVideos);
   } catch (error) {
     if (error instanceof DirectorPlanInputError) throw new InputError(error.message, error.details);
     throw error;
   }
 }
 
-export function normalizeDirectorPlanDraftRequest(input) {
+export function normalizeDirectorPlanDraftRequest(input, originalVideos) {
   try {
-    return normalizeDirectorPlanDraftInput(input);
+    return normalizeDirectorPlanDraftInput(input, originalVideos);
   } catch (error) {
     if (error instanceof DirectorPlanInputError) throw new InputError(error.message, error.details);
     throw error;
@@ -198,13 +198,20 @@ export function buildDirectorPlanProviderFrames(media = [], { provider = "" } = 
       continue;
     }
     if (item.kind === "video") {
-      if (provider === "Gemini" && item.videoDataUrl) {
+      if (provider === "Gemini") {
+        if (!item.originalVideo && !item.videoDataUrl) {
+          throw new InputError(`${item.label} 缺少原视频，请刷新后重新拖入视频。`);
+        }
         const dur = item.durationSeconds ? `，时长 ${item.durationSeconds} 秒` : "";
         frames.push({
           label: `【${item.label}】${item.name || "参考视频"}${dur}（原生视频）`,
-          dataUrl: item.videoDataUrl
+          ...(item.originalVideo?.fileUri ? item.originalVideo
+            : item.originalVideo ? { originalVideo: item.originalVideo } : { dataUrl: item.videoDataUrl })
         });
         continue;
+      }
+      if (item.originalVideo || !item.frames?.length) {
+        throw new InputError(`${item.label} 需要按当前故事规划模型重新发送。`);
       }
       const videoFrames = Array.isArray(item.frames) ? item.frames : [];
       videoFrames.forEach((frame, idx) => {

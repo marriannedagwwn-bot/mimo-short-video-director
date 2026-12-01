@@ -272,6 +272,8 @@ export function createDirectorPlanController({ maxMessages = 120 } = {}) {
       const entry = push({
         role: "agent",
         text: planTurn?.reply || "",
+        libraryRefs: planTurn?.libraryRefs,
+        memeCandidateCount: planTurn?.memeCandidateCount,
         meta: usageText(usage, "本轮"),
         questions,
         questionCardState: questions.length ? "pending" : "",
@@ -364,7 +366,8 @@ function emptyUsage() {
 function usageText(usage, label) {
   if (!usage) return "";
   const suffix = formatStageUsageSuffix(usage, { label: `${label}用了` });
-  return suffix.replace(/^ · /u, "");
+  const cached = usage.cachedTokens ? ` · 缓存命中 ${usage.cachedTokens.toLocaleString("zh-CN")} tokens` : "";
+  return suffix.replace(/^ · /u, "") + cached;
 }
 
 function serializeMediaForApi(items) {

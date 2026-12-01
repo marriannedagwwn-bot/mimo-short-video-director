@@ -67,12 +67,38 @@ export function renderDirectorPlanAttachments(el, controller, busy) {
   if (!el) return;
   const staged = controller.stagedMedia;
   const items = [...controller.mediaAssets, ...staged];
+  for (const video of el.querySelectorAll("video[data-dp-preview]")) URL.revokeObjectURL(video.src);
   el.hidden = items.length === 0;
   el.innerHTML = items.map(item => {
     const name = escapeHtml([item.label, item.name].filter(Boolean).join(" · "));
     const state = staged.includes(item) ? (controller.pendingKind === "turn" ? "发送中" : "待发送") : "后续对话继续参考";
-    return `<div class="dp-attachment"><img alt="" src="${escapeHtml(item.previewUrl)}"><span title="${name}">${name}<small>${state}</small></span><button type="button" data-dp-remove-media="${escapeHtml(item.id)}" aria-label="移除 ${name}"${busy ? " disabled" : ""}>×</button></div>`;
+    let preview = "";
+    if (item.previewUrl) preview = `<img alt="" src="${escapeHtml(item.previewUrl)}">`;
+    else if (item.originalFile) {
+      preview = `<video data-dp-preview muted playsinline preload="metadata" aria-hidden="true" src="${escapeHtml(URL.createObjectURL(item.originalFile))}"></video>`;
+    }
+    return `<div class="dp-attachment">${preview}<span title="${name}">${name}<small>${state}</small></span><button type="button" data-dp-remove-media="${escapeHtml(item.id)}" aria-label="移除 ${name}"${busy ? " disabled" : ""}>×</button></div>`;
   }).join("");
+}
+
+function libraryRefsHtml(refs, memeCandidateCount) {
+  if (!Array.isArray(refs)) return "";
+  const memeSummary = Number.isSafeInteger(memeCandidateCount) && memeCandidateCount > 0
+    ? `已提供 ${memeCandidateCount} 条系列梗，采用 ${refs.filter(ref => ref.kind === "meme").length} 条`
+    : "";
+  if (!refs.length) return `<small class="dp-library-empty">${memeSummary || "本次未引用系列资料"}</small>`;
+  const rows = refs.map(ref => {
+    const imageUrl = "/api/director-agent/plan/library/image/" + encodeURIComponent(ref.id) + "?series=" + encodeURIComponent(ref.series);
+    const image = ref.imageSent ? `<a href="${escapeHtml(imageUrl)}" target="_blank" rel="noopener"><img src="${escapeHtml(imageUrl)}" alt="" loading="lazy">${escapeHtml(ref.imageName)}</a>` : "";
+    if (ref.kind === "meme") {
+      const meme = ref.meme;
+      const link = /^https?:\/\//iu.test(meme.url || "") ? ` · <a href="${escapeHtml(meme.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(meme.title || "查看出处")}</a>` : "";
+      return `<li><strong>梗 · ${escapeHtml(ref.subject)}</strong>${image}<p>${escapeHtml(ref.reason)}</p><blockquote>${escapeHtml(ref.quote)}</blockquote><small>适用情境 · ${escapeHtml(meme.scene)}</small><small>出处 · ${escapeHtml([meme.origin, meme.videoName].filter(Boolean).join(" · "))}${link}</small></li>`;
+    }
+    return `<li><strong>${escapeHtml(ref.subject)} · ${escapeHtml(ref.facet)}</strong>${image}<p>${escapeHtml(ref.detail)}</p><small>作者原话 · ${escapeHtml(ref.source)}</small></li>`;
+  }).join("");
+  const summary = memeSummary || `${refs.length} 条系列资料`;
+  return `<details class="dp-library-refs"><summary>本次参考 · ${summary}</summary><ul>${rows}</ul></details>`;
 }
 
 function messageHtml(msg, activeQuestions) {
@@ -83,7 +109,7 @@ function messageHtml(msg, activeQuestions) {
   const attachments = files.length ? `<p class="dp-msg-attachments">${files.join("　")}</p>` : "";
   const meta = msg.meta ? `<p class="dp-msg-meta">${escapeHtml(msg.meta)}</p>` : "";
   const qCard = msg.questions?.length ? questionCardHtml(msg, activeQuestions) : "";
-  return `<div class="dp-msg dp-msg-${escapeHtml(msg.role)}">${whoHtml}${body}${attachments}${qCard}${meta}</div>`;
+  return `<div class="dp-msg dp-msg-${escapeHtml(msg.role)}">${whoHtml}${body}${attachments}${qCard}${libraryRefsHtml(msg.libraryRefs, msg.memeCandidateCount)}${meta}</div>`;
 }
 
 function questionCardHtml(msg, activeQuestions) {
@@ -401,6 +427,7 @@ export function renderDirectorPlanDraftView(el, controller, creatorContext) {
         ${sidePill}
       </div>
       <div class="dp-sheet-scroll">
+        ${libraryRefsHtml(draft.libraryRefs, draft.memeCandidateCount)}
         ${suggestedUniverseHtml}
         <section class="dp-sheet-sec">
           <h5>AI 自主补齐的关键细节</h5>

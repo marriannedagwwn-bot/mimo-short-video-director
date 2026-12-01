@@ -1,6 +1,7 @@
 import {beatForCamera} from "./public/shot-camera.js";
 import {selectCanvasCameras} from "./src/canvas-camera-selection.js";
 import { promptImageRoles, promptImagesDigest } from "./public/shot-prompt-images.js";
+import { DirectorPlanLibrary, planSeries } from "./src/director-plan-library.js";
 import http from "node:http";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -31,6 +32,8 @@ import { IMAGE_GENERATION_PROVIDERS, GEMINI_IMAGE_SUPPORTED_ASPECT_RATIOS, CANVA
 import { finishLibTvLogin, libTvCatalog, libTvImageFormats, libTvVideoResolutions, localLibTvRequest, startLibTvLogin } from "./src/libtv-connection.js";
 import { libTvImageClient, recoverLibTvShotVideo } from "./src/libtv-media.js";
 import { WorkflowService } from "./src/workflow.js";
+import { DirectorPlanGeminiSessions } from "./src/director-plan-gemini-session.js";
+import { withDirectorPlanUpload } from "./src/director-plan-upload.js";
 import {
   clearSavedModelStageDefaults,
   diffStageDefaults,
@@ -248,6 +251,8 @@ const clients = {
   MiMo: mimoClient, Qwen: qwenClient, DeepSeek: deepseekClient, Claude: claudeClient,
   Gemini: config.gemini.enabled ? new GeminiClient(config.gemini) : null
 };
+const directorPlanSessions = new DirectorPlanGeminiSessions(clients.Gemini);
+setInterval(() => directorPlanSessions.sweep(), 60_000).unref();
 const hasAnyLiveLlmClient = Object.values(clients).some(Boolean);
 const MEDIA_ONLY_STAGES = new Set(["analysis", "reconstruction", "visualGuardrails", "characterReference"]);
 const TEXT_ONLY_PROVIDERS = new Set(["DeepSeek", "Claude"]);
@@ -299,7 +304,11 @@ const characterBoundaryKeyEntry = await loadOrCreatePersistentKey({
   label: "全局角色边界密钥",
   envValue: process.env.WORKFLOW_CHARACTER_BOUNDARY_KEY
 });
+const directorPlanLibrary = new DirectorPlanLibrary(
+  path.join(config.workflowRuntime.productionStateDirectory + "-story-library", "library.sqlite"), groundingKeyEntry.key
+);
 const workflow = new WorkflowService({
+  directorPlanLibrary,
   clients,
   stageDefaults,
   characterBoundarySignatureRequired: config.workflowRuntime.characterBoundarySignatureRequired,
@@ -486,8 +495,8 @@ const routes = {
   // 不签发任何东西、不执行任何东西；执行只在用户点卡片上的「确认执行」之后，由页面调原有按钮。
   "/api/director-agent/turn": (body) => workflow.createDirectorAgentTurn(body),
   // 故事规划助手（2026-11-29）：渐进剧作共创与成稿，同步运行并统计用量，不签发 Artifact。
-  "/api/director-agent/plan/turn": (body) => workflow.createDirectorPlanTurn(body),
-  "/api/director-agent/plan/draft": (body) => workflow.createDirectorPlanDraft(body),
+  "/api/director-agent/plan/turn": (body, { originalVideos, planSession } = {}) => workflow.createDirectorPlanTurn(body, originalVideos, planSession),
+  "/api/director-agent/plan/draft": (body, { originalVideos, planSession } = {}) => workflow.createDirectorPlanDraft(body, originalVideos, planSession),
   // 一句话修改（2026-10-11）：按用户在导演助手里说的原话写修改稿。**只出修改稿，不签发任何东西**；
   // 被改的那一份与它的上游由服务端从 Run 里读当前版本，请求里不收任何副本。采纳走
   // /api/production/one-sentence-edit/adopt，由服务端重新应用、核对摘要后签发。
@@ -2851,6 +2860,53 @@ const server = http.createServer(async (request, response) => {
         result: { audio },
         usage: null
       });
+    }
+    if (url.pathname === "/api/director-agent/plan/series") {
+      if (request.method === "GET") return json(response, 200, { ok: true, series: directorPlanLibrary.seriesNames() });
+      if (request.method === "POST") {
+        const body = await readJson(request);
+        return json(response, 200, { ok: true, name: directorPlanLibrary.addSeries(body.name) });
+      }
+    }
+    if (url.pathname === "/api/director-agent/plan/library/accept" && request.method === "POST") {
+      const body = await readJson(request);
+      return json(response, 200, { ok: true, ...directorPlanLibrary.accept(body.ticket, body.dataUrl) });
+    }
+    if (url.pathname.startsWith("/api/director-agent/plan/library/image/") && request.method === "GET") {
+      const pic = directorPlanLibrary.picture(planSeries(url.searchParams.get("series")), url.pathname.split("/").at(-1));
+      if (!pic) return json(response, 404, { ok: false, error: "未找到这版资料图片" });
+      response.writeHead(200, { "Content-Type": pic.mime, "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=86400, immutable" });
+      return response.end(pic.bytes);
+    }
+    if (url.pathname === "/api/director-agent/plan/videos" && ["POST", "DELETE"].includes(request.method)) {
+      const ref = request.headers["x-director-plan-video"];
+      await directorPlanSessions.use(request.headers["x-director-plan-session"], async session => {
+        if (request.method === "DELETE") return session.release(ref);
+        await withDirectorPlanUpload(request, async (body, originals) => {
+          if (originals.size !== 1 || workflow.resolveStage("storyPlanner", body).provider !== "Gemini") {
+            throw new InputError("请选择 Gemini 并逐个添加故事规划视频");
+          }
+          await session.upload(ref, originals.values().next().value);
+        });
+      });
+      return json(response, 200, { ok: true });
+    }
+    if (request.method === "POST" && ["/api/director-agent/plan/turn", "/api/director-agent/plan/draft"].includes(url.pathname)
+        && request.headers["x-director-plan-session"]) {
+      const input = await readJson(request);
+      if (!Array.isArray(input?.media)) throw new InputError("缺少故事规划附件清单");
+      const { result, usage } = await directorPlanSessions.use(request.headers["x-director-plan-session"], session => {
+        const { body, originals } = session.resolve(input);
+        return runWithUsageAccounting(() => routes[url.pathname](body, { originalVideos: originals, planSession: session }),
+          { prices: config.modelPrices });
+      });
+      return json(response, 200, { ok: true, mode: workflow.mode, result, usage });
+    }
+    if (request.method === "POST" && ["/api/director-agent/plan/turn", "/api/director-agent/plan/draft"].includes(url.pathname)
+        && /^multipart\/form-data(?:;|$)/i.test(request.headers["content-type"] || "")) {
+      const { result, usage } = await withDirectorPlanUpload(request, (body, originalVideos) =>
+        runWithUsageAccounting(() => routes[url.pathname](body, { originalVideos }), { prices: config.modelPrices }));
+      return json(response, 200, { ok: true, mode: workflow.mode, result, usage });
     }
     if (request.method === "POST" && routes[url.pathname]) {
       const body = await readJson(request, {

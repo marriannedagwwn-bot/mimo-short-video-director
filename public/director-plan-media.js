@@ -1,4 +1,4 @@
-// 故事规划助手（2026-11-30）：图片与视频上传前端预处理（缩放、视频抽帧与小视频内联），
+// 故事规划助手（2026-11-30）：图片预处理与按故事规划模型选择视频输入，
 // 仅保留在页面内存里，绝不写任何浏览器存储。
 import { DIRECTOR_PLAN_MEDIA_LIMITS } from "./director-plan-state.js";
 
@@ -7,7 +7,6 @@ const VIDEO_EXT_PATTERN = /\.(?:mp4|webm|mov|m4v)$/iu;
 const IMAGE_MAX_DIMENSION = 1024;
 const IMAGE_PNG_MAX_CHARS = 1_500_000;
 const VIDEO_FRAME_MAX_DIMENSION = 720;
-const VIDEO_INLINE_MAX_FILE_BYTES = 8 * 1024 * 1024;
 const GIF_INLINE_MAX_FILE_BYTES = 2 * 1024 * 1024;
 
 export function classifyDirectorPlanMediaFile(file) {
@@ -24,7 +23,7 @@ export function classifyDirectorPlanMediaFile(file) {
   return "";
 }
 
-export async function prepareDirectorPlanMediaFile(file, { label, id } = {}) {
+export async function prepareDirectorPlanMediaFile(file, { label, id } = {}, provider = "") {
   const kind = classifyDirectorPlanMediaFile(file);
   if (!kind) {
     throw new Error(`不支持的文件格式：${file?.name || "未知文件"}（仅支持 JPG/PNG/WebP/GIF 图片与 MP4/WebM/MOV 视频）`);
@@ -42,18 +41,101 @@ export async function prepareDirectorPlanMediaFile(file, { label, id } = {}) {
       size: Number(file.size) || 0
     };
   }
-  const video = await prepareVideoAsset(file, label);
+  if (!file.size) throw new Error("视频文件为空");
+  const asset = { id, kind, label, name: cleanName, originalFile: file, frames: [] };
+  if (provider !== "Gemini") await sampleDirectorPlanVideo(asset);
+  return asset;
+}
+
+async function sampleDirectorPlanVideo(asset) {
+  const video = await prepareVideoAsset(asset.originalFile, asset.label);
+  Object.assign(asset, video, { previewUrl: video.frames[0].dataUrl });
+}
+
+const videosEndpoint = "/api/director-agent/plan/videos";
+
+export function createDirectorPlanVideoSession(send = (...args) => fetch(...args)) {
+  let sessionId;
+  const entries = new Map();
+  function release(headers) {
+    void send(videosEndpoint, { method: "DELETE", headers, keepalive: true }).catch(() => {});
+  }
   return {
-    id,
-    kind: "video",
-    label,
-    name: cleanName,
-    durationSeconds: video.durationSeconds,
-    frames: video.frames,
-    ...(video.videoDataUrl ? { videoDataUrl: video.videoDataUrl } : {}),
-    previewUrl: video.frames[0]?.dataUrl || "",
-    size: Number(file.size) || 0
+    get id() { return sessionId; },
+    async register(asset, file, item, modelOverrides) {
+      sessionId ||= crypto.randomUUID();
+      let entry = entries.get(asset);
+      if (!entry) {
+        entry = { ref: crypto.randomUUID(), ready: null };
+        entries.set(asset, entry);
+      }
+      if (!entry.ready) {
+        const form = new FormData();
+        form.append("request", JSON.stringify({ modelOverrides, media: [item] }));
+        form.append(item.id, file, asset.originalFile.name);
+        entry.ready = send(videosEndpoint, { method: "POST", body: form, headers: {
+          "x-director-plan-media": "original", "x-director-plan-session": sessionId, "x-director-plan-video": entry.ref
+        } }).then(async response => {
+          if (!response.ok) {
+            const data = await response.json().catch(() => ({}));
+            throw new Error(data.error || `上传原视频失败（${response.status}）`);
+          }
+        }).catch(error => { entry.ready = null; throw error; });
+      }
+      await entry.ready;
+      return entry.ref;
+    },
+    forget(refs) {
+      for (const entry of entries.values()) if (refs.includes(entry.ref)) entry.ready = null;
+    },
+    remove(asset) {
+      const entry = entries.get(asset);
+      if (entry) release({ "x-director-plan-session": sessionId, "x-director-plan-video": entry.ref });
+      entries.delete(asset);
+    },
+    reset() {
+      if (sessionId) release({ "x-director-plan-session": sessionId });
+      entries.clear();
+      sessionId = null;
+    }
   };
+}
+
+export async function directorPlanRequestOptions(body, provider, findAsset, session) {
+  const originals = [];
+  const media = [];
+  for (const item of body.media || []) {
+    const asset = item.kind === "video" && findAsset(item.id);
+    if (!asset?.originalFile) {
+      media.push(item);
+      continue;
+    }
+    if (provider === "Gemini") {
+      const file = asset.originalFile;
+      const ext = file.name.split(".").pop().toLowerCase();
+      const mime = file.type.startsWith("video/") ? file.type
+        : ({ mp4: "video/mp4", m4v: "video/mp4", mov: "video/quicktime", webm: "video/webm" })[ext];
+      if (!mime) throw new Error(`无法识别 ${file.name} 的视频格式`);
+      const video = file.type === mime ? file : file.slice(0, file.size, mime);
+      const info = { ...item, frames: [] };
+      if (session) info.videoRef = await session.register(asset, video, info, body.modelOverrides);
+      else originals.push({ id: item.id, file: video, name: file.name });
+      media.push(info);
+    } else {
+      if (!asset.frames.length) await sampleDirectorPlanVideo(asset);
+      media.push({ ...item, durationSeconds: asset.durationSeconds, frames: asset.frames });
+    }
+  }
+  const json = JSON.stringify(body.media ? { ...body, media } : body);
+  if (!originals.length) {
+    const headers = { "content-type": "application/json" };
+    if (media.some(item => item.videoRef)) headers["x-director-plan-session"] = session.id;
+    return { headers, body: json };
+  }
+  const form = new FormData();
+  form.append("request", json);
+  for (const original of originals) form.append(original.id, original.file, original.name);
+  return { headers: { "x-director-plan-media": "original" }, body: form };
 }
 
 async function prepareImageDataUrl(file) {
@@ -118,9 +200,6 @@ async function prepareVideoAsset(file, label) {
     if (!Number.isFinite(duration) || duration <= 0) {
       throw new Error("未识别到有效视频时长");
     }
-    if (duration > DIRECTOR_PLAN_MEDIA_LIMITS.maxVideoDurationSeconds) {
-      throw new Error(`${label || "视频"} 时长 ${Math.round(duration)} 秒，超过 ${DIRECTOR_PLAN_MEDIA_LIMITS.maxVideoDurationSeconds} 秒上限`);
-    }
     durationSeconds = Number(duration.toFixed(2));
     const count = Math.max(4, Math.min(DIRECTOR_PLAN_MEDIA_LIMITS.maxVideoFrames, Math.ceil(duration / 4)));
     const srcW = video.videoWidth || 1280;
@@ -147,22 +226,7 @@ async function prepareVideoAsset(file, label) {
     URL.revokeObjectURL(url);
   }
 
-  let videoDataUrl = "";
-  if ((Number(file.size) || 0) > 0 && file.size <= VIDEO_INLINE_MAX_FILE_BYTES) {
-    try {
-      const candidate = await readFileAsDataUrl(file);
-      if (
-        /^data:video\/[\w.+-]+;base64,[A-Za-z0-9+/]+=*$/u.test(candidate)
-        && candidate.length <= DIRECTOR_PLAN_MEDIA_LIMITS.maxVideoInlineDataUrlChars
-      ) {
-        videoDataUrl = candidate;
-      }
-    } catch {
-      // 小视频转 dataUrl 失败时自动退回已抽取的关键帧，不阻断上传。
-    }
-  }
-
-  return { durationSeconds, frames, videoDataUrl };
+  return { durationSeconds, frames };
 }
 
 function loadImageElement(file) {

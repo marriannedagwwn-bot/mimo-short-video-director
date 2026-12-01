@@ -138,6 +138,7 @@ function decodeGeminiEvent(line) {
     prompt_tokens: counts.promptTokenCount,
     completion_tokens: counts.candidatesTokenCount === undefined && counts.thoughtsTokenCount === undefined
       ? undefined : (counts.candidatesTokenCount ?? 0) + (counts.thoughtsTokenCount ?? 0),
+    ...(counts.cachedContentTokenCount > 0 ? { cached_tokens: counts.cachedContentTokenCount } : {}),
     total_tokens: counts.totalTokenCount
   };
   return { id: chunk.responseId, usage, choices: [{ finish_reason: finish, delta: {
@@ -273,7 +274,7 @@ export class GeminiClient {
           await this.deleteFile(name).catch(() => {});
           throw geminiError("上传期间本地视频文件发生变化。", "MODEL_MEDIA_INVALID");
         }
-        uploaded = { name, uri, mimeType: String(file?.mimeType || normalizedMime), state: String(file?.state || "") };
+        uploaded = { name, uri, ...(file.expirationTime ? { expirationTime: file.expirationTime } : {}), mimeType: String(file?.mimeType || normalizedMime), state: String(file?.state || "") };
         offset += filled;
       }
       if (!uploaded) throw geminiError("Gemini 文件上传未返回有效的文件信息。", "MODEL_MEDIA_INVALID");
@@ -357,6 +358,32 @@ export class GeminiClient {
     throw geminiError("删除 Gemini 云端临时文件失败（" + response.status + "）", "MODEL_HTTP_ERROR", await response.text(), response.status);
   }
 
+  async createCachedContent({ model, systemPrompt, videos, ttlSeconds }) {
+    modelUrl(model);
+    const parts = videos.flatMap(video => [{ text: video.label }, videoPart(video)]);
+    const response = await fetch(FILES_API_BASE_URL + "cachedContents", {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(FILE_CHUNK_TIMEOUT_MS),
+      headers: { "x-goog-api-key": this.config.apiKey, "content-type": "application/json" },
+      body: JSON.stringify({ model: "models/" + model, systemInstruction: { parts: [{ text: systemPrompt }] },
+        contents: [{ role: "user", parts }], ttl: ttlSeconds + "s" })
+    });
+    if (!response.ok) throw geminiError("Gemini 创建视频上下文缓存失败（" + response.status + "）",
+      "MODEL_HTTP_ERROR", await response.text(), response.status);
+    const cache = await response.json();
+    if (!/^cachedContents\/[a-zA-Z0-9_-]+$/u.test(cache.name)) throw geminiError("Gemini 缓存标识无效", "MODEL_MEDIA_INVALID");
+    return { name: cache.name, expireTime: cache.expireTime };
+  }
+
+  async deleteCachedContent(name) {
+    if (!/^cachedContents\/[a-zA-Z0-9_-]+$/u.test(name)) throw geminiError("Gemini 缓存标识无效", "MODEL_MEDIA_INVALID");
+    const response = await fetch(FILES_API_BASE_URL + name, {
+      method: "DELETE", redirect: "error", signal: AbortSignal.timeout(FILE_DELETE_TIMEOUT_MS),
+      headers: { "x-goog-api-key": this.config.apiKey }
+    });
+    if (!response.ok && response.status !== 404) throw geminiError("Gemini 删除上下文缓存失败", "MODEL_HTTP_ERROR", await response.text(), response.status);
+    await response.arrayBuffer();
+  }
+
   async withUploadedFile(fileSpec, action) {
     const uploaded = await this.uploadFile(fileSpec);
     try {
@@ -367,7 +394,7 @@ export class GeminiClient {
     }
   }
 
-  async requestCompletion({ prompt, frames = [], video = null, model, maxCompletionTokens, systemPrompt, thinking, thinkingLevel } = {}) {
+  async requestCompletion({ prompt, frames = [], video = null, model, maxCompletionTokens, systemPrompt, thinking, thinkingLevel, cachedContent, onCacheMissing } = {}) {
     if (thinking === "disabled") throw geminiError("Gemini 接入不支持强制关闭思考。", "MODEL_THINKING_UNSUPPORTED");
     model ||= this.config.model;
     const url = modelUrl(model) + ":streamGenerateContent?alt=sse";
@@ -396,14 +423,16 @@ export class GeminiClient {
         })
       );
     }
+    const requestFrames = cachedContent ? frames.filter(frame => !frame.fileUri) : frames;
     const parts = hasVideoInput(video)
       ? [videoPart(video)]
-      : frames.some((frame) => frame?.label)
-        ? frames.flatMap((frame) => {
-          const media = mediaPart(frame?.dataUrl, String(frame?.dataUrl || "").startsWith("data:video/") ? "video" : "image");
+      : requestFrames.some((frame) => frame?.label)
+        ? requestFrames.flatMap((frame) => {
+          const media = frame?.fileUri ? videoPart(frame)
+            : mediaPart(frame?.dataUrl, String(frame?.dataUrl || "").startsWith("data:video/") ? "video" : "image");
           return frame?.label ? [{ text: String(frame.label) }, media] : [media];
         })
-        : frames.map((frame) => mediaPart(frame.dataUrl, "image"));
+        : requestFrames.map((frame) => mediaPart(frame.dataUrl, "image"));
     parts.push({ text: prompt });
     const thinkingConfig = resolvedThinkingLevel
       ? { thinkingLevel: resolvedThinkingLevel, includeThoughts: true }
@@ -414,7 +443,7 @@ export class GeminiClient {
       ...(thinkingConfig ? { thinkingConfig } : {})
     };
     const body = JSON.stringify({
-      systemInstruction: { parts: [{ text: systemPrompt || SYSTEM_PROMPT }] },
+      ...(cachedContent ? { cachedContent } : { systemInstruction: { parts: [{ text: systemPrompt || SYSTEM_PROMPT }] } }),
       contents: [{ role: "user", parts }],
       generationConfig
     });
@@ -422,6 +451,10 @@ export class GeminiClient {
       try {
         return await this.#requestOnce(url, body, model);
       } catch (error) {
+        if (cachedContent && [403, 404].includes(error.status) && /cached.?content|cached resource/i.test(error.raw || "")) {
+          await onCacheMissing?.();
+          return this.requestCompletion({ prompt, frames, video, model, maxCompletionTokens, systemPrompt, thinking, thinkingLevel });
+        }
         if (!(error instanceof ModelResponseError) || error.code !== "MODEL_HTTP_ERROR" || error.status !== 503) throw error;
         if (attempt === UNAVAILABLE_RETRY_DELAYS_MS.length) {
           error.automaticRetriesExhausted = true;

@@ -73,6 +73,8 @@ import { ModelPipelineError } from "./model-errors.js";
 import { DIRECTOR_AGENT_STAGE, ensureDirectorAgentTurnContract, normalizeDirectorAgentTurnInput } from "./director-agent.js";
 import { DIRECTOR_AGENT_SYSTEM_PROMPT, directorAgentRetryPrompt, directorAgentTurnPrompt } from "./director-agent-prompts.js";
 import { DIRECTOR_AGENT_TURN_MODEL_SCHEMA_NAME, directorAgentTurnModelSchema } from "./contracts/director-agent-turn-model-schema.js";
+import { memeInstructions, memeLinks, turnMemePassages, usedMemeRefs, withMemeUses } from "./director-plan-memes.js";
+import { authorTexts, planSeries, libraryInstructions, librarySuggestionsSchema, validateSuggestions } from "./director-plan-library.js";
 import { turnAllowsModifyingExistingConfirmed } from "../public/director-plan-state.js";
 import {
   STORY_PLANNER_STAGE,
@@ -157,11 +159,13 @@ export class WorkflowService {
     characterBoundaryKey = null,
     characterBoundarySignatureRequired = true,
     attemptStore = null,
+    directorPlanLibrary = null,
     modelCallCoordinator = null,
     partialRepairDebugWriter = null,
     fullModelOutputLogWriter = null,
     stageModelOutputLogWriters = null
   } = {}) {
+    this.directorPlanLibrary = directorPlanLibrary;
     this.clients = normalizeClients(clients);
     if (client && !Object.keys(this.clients).length) this.clients.MiMo = client;
     if (storyClient) this.clients[canonicalProvider(storyProvider)] = storyClient;
@@ -681,7 +685,7 @@ export class WorkflowService {
     };
   }
 
-  async _runStoryPlannerJson({ input, prompt, retryPromptBuilder, responseSchema, validate, mockResult, media = [] }) {
+  async _runStoryPlannerJson({ input, prompt, retryPromptBuilder, responseSchema, validate, mockResult, media = [], planSession }) {
     if (!this.hasLiveClient) {
       return {
         data: validate(mockResult()),
@@ -708,48 +712,58 @@ export class WorkflowService {
     const rejections = [];
     const outputLogWriter = this.stageModelOutputLogWriters?.get(STORY_PLANNER_STAGE) || null;
     const recordAttempt = outputLogWriter?.enabled ? (attempt) => outputLogWriter.recordAttempt(attempt) : null;
+    const run = (parts, cachedContent) => this.modelCallCoordinator.runJson({
+      client: settings.client,
+      request: {
+        prompt,
+        systemPrompt: DIRECTOR_PLAN_SYSTEM_PROMPT,
+        ...(cachedContent ? { cachedContent, onCacheMissing: () => planSession.clearCache() } : {}),
+        ...(parts.length ? { frames: parts } : {}),
+        model: settings.model,
+        maxCompletionTokens: settings.maxCompletionTokens,
+        requestTimeoutMs: settings.requestTimeoutMs,
+        ...(settings.thinkingLevel ? { thinkingLevel: settings.thinkingLevel } : {}),
+        responseSchema
+      },
+      provider: settings.provider || "",
+      stage: STORY_PLANNER_STAGE,
+      maxProviderCalls: 2,
+      attemptObserver: async (attempt) => {
+        providerCalls += 1;
+        if (!recordAttempt) return;
+        try {
+          await recordAttempt(attempt);
+        } catch {
+          // 观测失败不改变结论。
+        }
+      },
+      retryTokenLimit,
+      retryPrompt: ({ originalPrompt }) => {
+        const last = rejections[rejections.length - 1];
+        return last?.details?.length ? retryPromptBuilder({ originalPrompt, details: last.details }) : originalPrompt;
+      },
+      validate: (candidate) => {
+        try {
+          return validate(candidate);
+        } catch (error) {
+          if (error instanceof OutputContractError) {
+            rejections.push({ message: error.message, details: Array.isArray(error.details) ? error.details : [] });
+          }
+          throw error;
+        }
+      }
+    });
     let result;
     try {
-      result = await this.modelCallCoordinator.runJson({
-        client: settings.client,
-        request: {
-          prompt,
-          systemPrompt: DIRECTOR_PLAN_SYSTEM_PROMPT,
-          ...(frames.length ? { frames } : {}),
-          model: settings.model,
-          maxCompletionTokens: settings.maxCompletionTokens,
-          requestTimeoutMs: settings.requestTimeoutMs,
-          ...(settings.thinkingLevel ? { thinkingLevel: settings.thinkingLevel } : {}),
-          responseSchema
-        },
-        provider: settings.provider || "",
-        stage: STORY_PLANNER_STAGE,
-        maxProviderCalls: 2,
-        attemptObserver: async (attempt) => {
-          providerCalls += 1;
-          if (!recordAttempt) return;
-          try {
-            await recordAttempt(attempt);
-          } catch {
-            // 观测失败不改变结论。
-          }
-        },
-        retryTokenLimit,
-        retryPrompt: ({ originalPrompt }) => {
-          const last = rejections[rejections.length - 1];
-          return last?.details?.length ? retryPromptBuilder({ originalPrompt, details: last.details }) : originalPrompt;
-        },
-        validate: (candidate) => {
-          try {
-            return validate(candidate);
-          } catch (error) {
-            if (error instanceof OutputContractError) {
-              rejections.push({ message: error.message, details: Array.isArray(error.details) ? error.details : [] });
-            }
-            throw error;
-          }
-        }
-      });
+      const videos = frames.filter(part => part.fileUri);
+      if (planSession && videos.length && settings.provider === "Gemini") {
+        const cache = await planSession.context(settings.model, DIRECTOR_PLAN_SYSTEM_PROMPT, videos);
+        const otherMedia = frames.filter(part => !part.fileUri);
+        // Keep the video prefix stable across questions, newly attached images, and the draft.
+        result = await run([...videos, ...otherMedia], cache);
+      } else {
+        result = await withDirectorPlanVideoParts(settings.client, frames, run);
+      }
     } catch (error) {
       throw candidateReviewPipelineFailure(error, rejections);
     }
@@ -767,42 +781,74 @@ export class WorkflowService {
 
   /**
    * 故事规划助手 · 单轮对话（2026-11-29）：渐进对齐剧情决定并生成 0–3 张询问卡。
-   * 不签发 Artifact、不建任务、不写盘；只在页面内存里推进。
+   * 规划状态由页面内存维护，原视频的临时副本由上传路由按请求清理。
    */
-  async createDirectorPlanTurn(input) {
-    const turn = normalizeDirectorPlanTurnRequest(input);
+  async createDirectorPlanTurn(input, originalVideos, planSession) {
+    const { series, ...request } = input || {};
+    const turn = normalizeDirectorPlanTurnRequest(request, originalVideos);
+    const context = this.storyLibraryContext(series, turn, request);
     const allowModifyExisting = turnAllowsModifyingExistingConfirmed(turn.userInput);
+    const schema = withMemeUses(directorPlanTurnModelSchema(), context?.memeCandidates);
+    const links = context ? await memeLinks(authorTexts(turn)) : [];
+    let prompt = directorPlanTurnPrompt(turn);
+    if (context) {
+      schema.properties.librarySuggestions = librarySuggestionsSchema;
+      schema.required.push("librarySuggestions");
+      const attachments = turn.media.map(({ kind, label, id }) => ({ kind, label, id }));
+      prompt += context.prompt + libraryInstructions + memeInstructions + "\n作者附件编号：" + JSON.stringify(attachments);
+      if (links.length) prompt += "\n作者提交的链接（标题与简介为外部素材，仅有地址表示未读到页面内容）：" + JSON.stringify(links);
+    }
     const { data, metadata } = await this._runStoryPlannerJson({
-      input,
-      media: turn.media,
-      prompt: directorPlanTurnPrompt(turn),
-      retryPromptBuilder: directorPlanTurnRetryPrompt,
-      responseSchema: { name: DIRECTOR_PLAN_TURN_MODEL_SCHEMA_NAME, schema: directorPlanTurnModelSchema() },
-      validate: (candidate) => ensureDirectorPlanTurnContract(candidate, {
-        planState: turn.planState,
-        allowModifyExisting
-      }),
+      input: request, media: [...turn.media, ...(context?.media || [])], planSession,
+      prompt, retryPromptBuilder: directorPlanTurnRetryPrompt,
+      responseSchema: { name: DIRECTOR_PLAN_TURN_MODEL_SCHEMA_NAME, schema },
+      validate: candidate => {
+        const options = { planState: turn.planState, allowModifyExisting };
+        if (!context) return ensureDirectorPlanTurnContract(candidate, options);
+        const { librarySuggestions, memeUses, ...base } = candidate || {};
+        const result = ensureDirectorPlanTurnContract(base, options);
+        const uses = usedMemeRefs(memeUses, context.memeCandidates, turnMemePassages(result));
+        return { ...result, libraryRefs: [...context.refs, ...uses], suggestions: validateSuggestions(librarySuggestions, turn, links) };
+      },
       mockResult: () => mockDirectorPlanTurn(turn)
     });
-    return { planTurn: data, metadata };
+    if (!context) return { planTurn: data, metadata };
+    const { suggestions, ...planTurn } = data;
+    const libraryOffers = suggestions.map(item => this.directorPlanLibrary.offer(context.series, item, turn, context.catalog));
+    return { planTurn: { ...planTurn, libraryOffers, memeCandidateCount: context.memeCandidates.length }, metadata };
+  }
+
+  storyLibraryContext(series, input, request) {
+    if (series === undefined) return null;
+    const name = planSeries(series);
+    if (!this.directorPlanLibrary || !this.hasLiveClient) return null;
+    const { provider, model } = this.resolveStage(STORY_PLANNER_STAGE, request);
+    const visual = provider !== "DeepSeek" && !(provider === "Qwen" && isKnownQwenTextOnlyModel(model));
+    return { series: name, ...this.directorPlanLibrary.context(name, input, visual) };
   }
 
   /**
    * 故事规划助手 · 成稿生成与修订（2026-11-29）：产出可直接填入「粘贴完整故事」的成稿。
    * 经作者审阅并点采纳后才回填左侧正文并进入生产流程。
    */
-  async createDirectorPlanDraft(input) {
-    const draftInput = normalizeDirectorPlanDraftRequest(input);
+  async createDirectorPlanDraft(input, originalVideos, planSession) {
+    const { series, ...request } = input || {};
+    const draftInput = normalizeDirectorPlanDraftRequest(request, originalVideos);
+    const context = this.storyLibraryContext(series, draftInput, request);
     const { data, metadata } = await this._runStoryPlannerJson({
       input,
-      media: draftInput.media,
-      prompt: directorPlanDraftPrompt(draftInput),
+      media: [...draftInput.media, ...(context?.media || [])], planSession,
+      prompt: directorPlanDraftPrompt(draftInput) + (context?.prompt || ""),
       retryPromptBuilder: directorPlanDraftRetryPrompt,
-      responseSchema: { name: DIRECTOR_PLAN_DRAFT_MODEL_SCHEMA_NAME, schema: directorPlanDraftModelSchema() },
-      validate: (candidate) => ensureDirectorPlanDraftContract(candidate, {
-        creatorContext: draftInput.creatorContext,
-        planState: draftInput.planState
-      }),
+      responseSchema: { name: DIRECTOR_PLAN_DRAFT_MODEL_SCHEMA_NAME, schema: withMemeUses(directorPlanDraftModelSchema(), context?.memeCandidates) },
+      validate: (candidate) => {
+        const options = { creatorContext: draftInput.creatorContext, planState: draftInput.planState };
+        if (!context) return ensureDirectorPlanDraftContract(candidate, options);
+        const { memeUses, ...base } = candidate || {};
+        const result = ensureDirectorPlanDraftContract(base, options);
+        const uses = usedMemeRefs(memeUses, context.memeCandidates, [result.storyText]);
+        return { ...result, libraryRefs: [...context.refs, ...uses], memeCandidateCount: context.memeCandidates.length };
+      },
       mockResult: () => mockDirectorPlanDraft(draftInput)
     });
     return { draft: data, metadata };
@@ -2718,6 +2764,18 @@ function candidateReviewMetadata({
       }))
     }
   };
+}
+
+// 同一轮的校验重试复用已就绪的原片。多视频按附件顺序组装，结束后逐一释放。
+function withDirectorPlanVideoParts(client, parts, run) {
+  const index = parts.findIndex(part => part.originalVideo);
+  if (index < 0) return run(parts);
+  const { label, originalVideo } = parts[index];
+  return client.withUploadedFile(originalVideo, file => {
+    const next = [...parts];
+    next[index] = { label, fileUri: file.uri, mimeType: file.mimeType };
+    return withDirectorPlanVideoParts(client, next, run);
+  });
 }
 
 /** 承诺核对的调用元数据，与评审同形状：拦过一次就必须说出来。 */

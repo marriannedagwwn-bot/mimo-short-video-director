@@ -34,6 +34,20 @@ test("空态与 creatorContext 校验：未填固定角色或赛道也能开始�
   assert.throws(() => normalizeDirectorPlanCreatorContext({ targetDurationSeconds: 999 }), DirectorPlanInputError);
 });
 
+test("301 秒的视频可用于故事讨论与成稿，附件时长须为有限正数", () => {
+  const video = {
+    id: "vid-1", kind: "video", label: "视频 1", durationSeconds: 301,
+    frames: [{ timestamp: 290, dataUrl: "data:image/jpeg;base64,AQ==" }]
+  };
+  const turn = { media: [video], userInput: { attachmentIds: [video.id] } };
+  assert.equal(normalizeDirectorPlanTurnInput(turn).media[0].durationSeconds, 301);
+  const planState = { ...createEmptyDirectorPlanState(), premise: "角色回到家中" };
+  assert.equal(normalizeDirectorPlanDraftInput({ planState, media: [video] }).media[0].durationSeconds, 301);
+  for (const durationSeconds of [0, -1, Infinity, NaN]) {
+    assert.throws(() => normalizeDirectorPlanTurnInput({ ...turn, media: [{ ...video, durationSeconds }] }), /时长必须为有限正数/u);
+  }
+});
+
 test("输入校验：turn 必须含自由文字或询问卡作答，draft 必须至少有故事核/决定/成稿", () => {
   assert.throws(() => normalizeDirectorPlanTurnInput({
     planState: createEmptyDirectorPlanState(),

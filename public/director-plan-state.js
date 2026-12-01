@@ -53,8 +53,7 @@ export const DIRECTOR_PLAN_MEDIA_LIMITS = Object.freeze({
   maxVideoInlineDataUrlChars: 12_000_000,
   maxTotalPayloadChars: 18_000_000,
   maxNameChars: 120,
-  maxLabelChars: 24,
-  maxVideoDurationSeconds: 180
+  maxLabelChars: 24
 });
 
 const IMAGE_DATA_URL_PATTERN = /^data:image\/(?:jpeg|png|webp|gif);base64,[A-Za-z0-9+/]+=*$/u;
@@ -203,12 +202,12 @@ export function normalizeDirectorPlanState(value) {
   };
 }
 
-export function normalizeDirectorPlanTurnInput(input) {
+export function normalizeDirectorPlanTurnInput(input, originalVideos) {
   exactKeys(input, "请求", TURN_INPUT_KEYS, { optional: ["creatorContext", "planState", "history", "media", "modelOverrides"] });
   const creatorContext = normalizeDirectorPlanCreatorContext(input.creatorContext);
   const planState = normalizeDirectorPlanState(input.planState);
   const history = normalizeHistory(input.history);
-  const media = normalizeDirectorPlanMedia(input.media);
+  const media = normalizeDirectorPlanMedia(input.media, originalVideos);
   const userInput = normalizeUserInput(input.userInput, media);
   return {
     creatorContext,
@@ -219,7 +218,7 @@ export function normalizeDirectorPlanTurnInput(input) {
   };
 }
 
-export function normalizeDirectorPlanDraftInput(input) {
+export function normalizeDirectorPlanDraftInput(input, originalVideos) {
   exactKeys(input, "请求", DRAFT_INPUT_KEYS, { optional: ["creatorContext", "draftFormat", "existingDraft", "revisionInstruction", "media", "modelOverrides"] });
   const creatorContext = normalizeDirectorPlanCreatorContext(input.creatorContext);
   const planState = normalizeDirectorPlanState(input.planState);
@@ -234,7 +233,7 @@ export function normalizeDirectorPlanDraftInput(input) {
   if (revisionInstruction && !existingDraft) {
     throw new DirectorPlanInputError("提供了 revisionInstruction 时必须同时提供 existingDraft");
   }
-  const media = normalizeDirectorPlanMedia(input.media);
+  const media = normalizeDirectorPlanMedia(input.media, originalVideos);
   if (!planState.premise && !planState.confirmed.length && !existingDraft) {
     throw new DirectorPlanInputError("至少需要一句话想法、已确认决定或现有成稿，才能生成完整故事");
   }
@@ -489,7 +488,7 @@ function normalizeHistory(value) {
   });
 }
 
-export function normalizeDirectorPlanMedia(value) {
+export function normalizeDirectorPlanMedia(value, originalVideos) {
   if (value === undefined || value === null) return [];
   if (!Array.isArray(value)) throw new DirectorPlanInputError("media 必须是数组");
   if (value.length > DIRECTOR_PLAN_MEDIA_LIMITS.maxTotal) {
@@ -557,13 +556,17 @@ export function normalizeDirectorPlanMedia(value) {
     let durationSeconds = null;
     if (item.durationSeconds !== undefined && item.durationSeconds !== null) {
       const dur = Number(item.durationSeconds);
-      if (!Number.isFinite(dur) || dur <= 0 || dur > DIRECTOR_PLAN_MEDIA_LIMITS.maxVideoDurationSeconds) {
-        throw new DirectorPlanInputError(`${label} 的时长必须大于 0 且不超过 ${DIRECTOR_PLAN_MEDIA_LIMITS.maxVideoDurationSeconds} 秒`);
+      if (!Number.isFinite(dur) || dur <= 0) {
+        throw new DirectorPlanInputError(`${label} 的时长必须为有限正数`);
       }
       durationSeconds = Number(dur.toFixed(2));
     }
 
-    if (!Array.isArray(item.frames) || !item.frames.length || item.frames.length > DIRECTOR_PLAN_MEDIA_LIMITS.maxVideoFrames) {
+    const originalVideo = originalVideos?.get(id);
+    if (originalVideo && (item.videoDataUrl || item.frames?.length)) {
+      throw new DirectorPlanInputError(`${label} 的原视频附件重复提供了其他画面`);
+    }
+    if (!Array.isArray(item.frames) || (!originalVideo && !item.videoDataUrl && !item.frames.length) || item.frames.length > DIRECTOR_PLAN_MEDIA_LIMITS.maxVideoFrames) {
       throw new DirectorPlanInputError(`${label} 需要 1–${DIRECTOR_PLAN_MEDIA_LIMITS.maxVideoFrames} 帧抽样画面`);
     }
     const frames = item.frames.map((frame, fIndex) => {
@@ -603,6 +606,7 @@ export function normalizeDirectorPlanMedia(value) {
       name: boundedText(item.name, `${name}.name`, DIRECTOR_PLAN_MEDIA_LIMITS.maxNameChars),
       ...(durationSeconds !== null ? { durationSeconds } : {}),
       frames,
+      ...(originalVideo ? { originalVideo } : {}),
       ...(videoDataUrl ? { videoDataUrl } : {})
     };
   });

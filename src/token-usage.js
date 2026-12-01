@@ -46,7 +46,8 @@ export function normalizeModelUsage(usage) {
   const completion = completionTokens ?? 0;
   // 供应商报了总数就用它；只有分项时自己求和。两者都缺的分项按 0 计。
   const totalTokens = reportedTotal ?? (prompt + completion);
-  return { promptTokens: prompt, completionTokens: completion, totalTokens };
+  const cachedTokens = firstFiniteNumber(usage, ["cached_tokens"]);
+  return { promptTokens: prompt, completionTokens: completion, totalTokens, ...(cachedTokens ? { cachedTokens } : {}) };
 }
 
 /**
@@ -91,6 +92,7 @@ export function summarizeModelUsage(calls = [], prices = new Map()) {
   const list = Array.isArray(calls) ? calls : [];
   const lookup = prices instanceof Map ? prices : new Map();
   const byModelKey = new Map();
+  let cachedTokens = 0;
   let promptTokens = 0;
   let completionTokens = 0;
   let totalTokens = 0;
@@ -112,6 +114,10 @@ export function summarizeModelUsage(calls = [], prices = new Map()) {
       totalTokens: 0,
       costCny: null
     };
+    if (call.cachedTokens) {
+      cachedTokens += call.cachedTokens;
+      entry.cachedTokens = (entry.cachedTokens || 0) + call.cachedTokens;
+    }
     entry.calls += 1;
     entry.promptTokens += call.promptTokens;
     entry.completionTokens += call.completionTokens;
@@ -121,7 +127,7 @@ export function summarizeModelUsage(calls = [], prices = new Map()) {
 
   for (const entry of byModelKey.values()) {
     const price = lookup.get(entry.model);
-    if (!price) {
+    if (!price || entry.cachedTokens) {
       costKnown = false;
       continue;
     }
@@ -133,6 +139,7 @@ export function summarizeModelUsage(calls = [], prices = new Map()) {
 
   return {
     calls: list.length,
+    ...(cachedTokens ? { cachedTokens } : {}),
     promptTokens,
     completionTokens,
     totalTokens,
