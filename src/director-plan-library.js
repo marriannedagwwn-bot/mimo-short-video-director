@@ -1,12 +1,15 @@
 // Series facts are independent of a Run or an open planning conversation.
-// A proposed write travels in a signed ticket. Only approved revisions go on disk.
+// Manual edits and confirmed proposals append revisions to the same slots.
 import { DatabaseSync } from "node:sqlite";
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { memeFields, memePrompt } from "./director-plan-memes.js";
-import { InputError, OutputContractError } from "./validation.js";
-import { DIRECTOR_PLAN_MEDIA_LIMITS } from "../public/director-plan-state.js";
+import { memeFields, memeLinks, memePrompt } from "./director-plan-memes.js";
+import { InputError, OutputContractError, requireObject } from "./validation.js";
+import { ProductionStateError } from "./production-lineage.js";
+import {
+  DIRECTOR_PLAN_LIMITS, DIRECTOR_PLAN_MEDIA_LIMITS, DirectorPlanInputError, normalizeDirectorPlanCreatorContext
+} from "../public/director-plan-state.js";
 
 export const DEFAULT_PLAN_SERIES = "默认系列";
 export function planSeries(value) {
@@ -21,6 +24,8 @@ export function planSeries(value) {
 }
 
 const textField = { type: "string" };
+const kinds = ["character", "setting", "meme"];
+const fieldLimits = { subject: 80, facet: 80, detail: 700, source: 1500 };
 export const librarySuggestionsSchema = {
   type: "array",
   maxItems: 6,
@@ -29,7 +34,7 @@ export const librarySuggestionsSchema = {
     additionalProperties: false,
     required: ["kind", "subject", "facet", "detail", "source", "terms", "aliases", "imageId", "intent", "origin", "scene", "sourceRef"],
     properties: {
-      kind: { type: "string", enum: ["character", "setting", "meme"] },
+      kind: { type: "string", enum: kinds },
       origin: textField,
       scene: textField,
       sourceRef: textField,
@@ -64,7 +69,7 @@ export function validateSuggestions(items, turn, links = []) {
   return items.map((x) => {
     if (!x || !["character", "setting", "meme"].includes(x.kind) || !["remember", "suggest"].includes(x.intent))
       invalid("类别或保存意图无效");
-    for (const [field, max] of Object.entries({ subject: 80, facet: 80, detail: 700, source: 1500 })) {
+    for (const [field, max] of Object.entries(fieldLimits)) {
       if (typeof x[field] !== "string" || !x[field].trim() || x[field].length > max)
         invalid(field + " 缺失或过长");
     }
@@ -200,12 +205,126 @@ function rankedRecords(rows, input, aliasCatalog = rows) {
 function hash(s) {
   return createHash("sha256").update(s).digest("hex");
 }
-function decodeImage(dataUrl) {
+function decodeImage(dataUrl, { checkEncoding = false } = {}) {
   if (typeof dataUrl !== "string" || dataUrl.length > DIRECTOR_PLAN_MEDIA_LIMITS.maxImageDataUrlChars)
     throw new InputError("资料图片过大或缺失");
   const match = /^data:(image\/(?:jpeg|png|gif|webp));base64,([a-zA-Z0-9+/]+=*)$/u.exec(dataUrl);
   if (!match) throw new InputError("资料图片格式无效");
-  return { mime: match[1], bytes: Buffer.from(match[2], "base64") };
+  const bytes = Buffer.from(match[2], "base64");
+  if (checkEncoding) {
+    const encoded = bytes.toString("base64");
+    if (!bytes.length || (match[2] !== encoded && match[2] !== encoded.replace(/=+$/u, "")))
+      throw new InputError("资料图片 base64 无效");
+  }
+  return { mime: match[1], bytes };
+}
+
+function fields(value, name, allowed) {
+  requireObject(value, name);
+  const unknown = Object.keys(value).find(key => !allowed.includes(key));
+  if (unknown !== undefined) throw new InputError(name + " 包含未知字段 " + unknown);
+}
+
+function textValue(value, name, max, optional = false) {
+  if (optional && value === undefined) return "";
+  if (typeof value !== "string" || value.length > max || (!optional && !value.trim()))
+    throw new InputError(name + " 须为" + (optional ? "" : "非空") + "字符串，最多 " + max + " 字符");
+  return value.trim();
+}
+
+function booleanValue(value, name) {
+  if (value !== undefined && typeof value !== "boolean") throw new InputError(name + " 须为布尔值");
+  return value;
+}
+
+function stringList(value, name, max, { limitAfterDedup = false } = {}) {
+  if (!Array.isArray(value) || (!limitAfterDedup && value.length > max))
+    throw new InputError(name + " 须为数组，最多 " + max + " 条");
+  const unique = new Set();
+  for (const word of value) {
+    unique.add(textValue(word, name, 80));
+    if (unique.size > max) throw new InputError(name + " 最多 " + max + " 条");
+  }
+  return [...unique];
+}
+
+export function normalizeLibraryControl(value = {}) {
+  fields(value, "libraryControl", ["disableMemes", "pinnedMemeIds"]);
+  return {
+    disableMemes: booleanValue(value.disableMemes, "disableMemes") === true,
+    pinnedMemeIds: stringList(value.pinnedMemeIds === undefined ? [] : value.pinnedMemeIds, "pinnedMemeIds", 3)
+  };
+}
+
+function manualRecord(body) {
+  fields(body, "资料", ["series", "expectedId", "kind", "subject", "facet", "detail", "source", "terms", "aliases",
+    "alwaysInclude", "meme", "imageAction", "imageName", "dataUrl", "overwrite"]);
+  const { kind } = body;
+  if (!kinds.includes(kind)) throw new InputError("kind 须为 character、setting 或 meme");
+  const facet = textValue(body.facet, "facet", fieldLimits.facet, kind === "meme");
+  const alwaysInclude = booleanValue(body.alwaysInclude, "alwaysInclude");
+  const record = {
+    series: planSeries(body.series), kind,
+    subject: textValue(body.subject, "subject", fieldLimits.subject),
+    facet: kind === "meme" ? "用梗" : facet,
+    detail: textValue(body.detail, "detail", fieldLimits.detail),
+    source: textValue(body.source, "source", fieldLimits.source, true),
+    terms: stringList(body.terms === undefined ? [] : body.terms, "terms", 12),
+    aliases: stringList(body.aliases === undefined ? [] : body.aliases, "aliases", 12),
+    alwaysInclude: kind === "meme" ? false : alwaysInclude
+  };
+  if (kind === "meme") {
+    const meme = body.meme;
+    fields(meme, "meme", ["origin", "scene", "videoName", "url", "title", "status"]);
+    if (!record.terms.length) throw new InputError("梗至少需要一个检索词 terms");
+    if (meme.status !== undefined && !["active", "archived"].includes(meme.status))
+      throw new InputError("梗的 status 须为 active 或 archived");
+    const url = textValue(meme.url, "url", 2048, true);
+    if (url) {
+      const parsed = URL.parse(url);
+      if (!parsed || !["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password || /\s/u.test(url))
+        throw new InputError("梗的出处须为有效的 http(s) 链接");
+    }
+    record.meme = {
+      origin: textValue(meme.origin, "origin", 300),
+      scene: textValue(meme.scene, "scene", 500),
+      videoName: textValue(meme.videoName, "videoName", DIRECTOR_PLAN_MEDIA_LIMITS.maxNameChars, true),
+      url, title: meme.title === url ? url : textValue(meme.title, "title", 180, true), status: meme.status
+    };
+  } else if (body.meme !== undefined) {
+    throw new InputError("仅梗资料可带 meme");
+  }
+  return record;
+}
+
+function readRevision(row) {
+  if (!row) return null;
+  const record = JSON.parse(row.data);
+  if (record.kind === "meme") record.meme.status ??= "active";
+  return { deleted: false, alwaysInclude: false, updatedAt: "", ...record, seq: row.seq };
+}
+
+function isActive(row) {
+  return !row.deleted && (row.kind !== "meme" || row.meme.status !== "archived");
+}
+
+// Old revisions predate stable meme identities. Their original slot identifies them
+// until the first edit, which carries that identity across subsequent renames.
+function memeIdentity(row) {
+  return row.memeKey ?? ("legacy:" + row.subject);
+}
+
+const unusedMeme = { useCount: 0, lastUsedAt: "", lastEpisodeTitle: "" };
+
+function itemView(row, usage) {
+  if (!row) return null;
+  const { seq, memeKey, ...item } = row;
+  item.imageUrl = row.imageHash ? "/api/director-agent/plan/library/image/" + encodeURIComponent(row.id)
+    + "?series=" + encodeURIComponent(row.series) : "";
+  if (row.kind === "meme") {
+    item.meme = { videoName: "", url: "", title: "", status: "active", ...row.meme, ...unusedMeme, ...usage };
+  }
+  return item;
 }
 
 export class DirectorPlanLibrary {
@@ -222,20 +341,16 @@ export class DirectorPlanLibrary {
         CREATE TABLE IF NOT EXISTS pictures(hash TEXT PRIMARY KEY, mime TEXT NOT NULL, bytes BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS revisions(seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, series TEXT NOT NULL,
           kind TEXT NOT NULL, subject TEXT NOT NULL, facet TEXT NOT NULL, data TEXT NOT NULL);
-        CREATE INDEX IF NOT EXISTS series_slots ON revisions(series, kind, subject, facet, seq);`);
+        CREATE INDEX IF NOT EXISTS series_slots ON revisions(series, kind, subject, facet, seq);
+        CREATE TABLE IF NOT EXISTS series_profiles(name TEXT PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS meme_usage_log(seq INTEGER PRIMARY KEY, series TEXT NOT NULL,
+          meme_id TEXT NOT NULL, subject TEXT NOT NULL, episode_title TEXT NOT NULL, used_at TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS meme_usage_series ON meme_usage_log(series);`);
     }
     return this.database;
   }
   seriesNames() {
-    return [
-      ...new Set([
-        DEFAULT_PLAN_SERIES,
-        ...this.db
-          .prepare("SELECT name FROM series ORDER BY name")
-          .all()
-          .map((x) => x.name)
-      ])
-    ];
+    return this.seriesInfo().series;
   }
   addSeries(value) {
     const name = planSeries(value);
@@ -249,7 +364,183 @@ export class DirectorPlanLibrary {
       (SELECT max(seq) FROM revisions WHERE series=? GROUP BY kind,subject,facet)`
       )
       .all(series)
-      .map((row) => ({ ...JSON.parse(row.data), seq: row.seq }));
+      .map(readRevision);
+  }
+  transaction(write) {
+    const db = this.db;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = write();
+      db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+  seriesInfo() {
+    const rows = this.db.prepare(`WITH names AS (SELECT name FROM series UNION SELECT ?), active AS (
+      SELECT series,kind FROM revisions WHERE seq IN (SELECT max(seq) FROM revisions GROUP BY series,kind,subject,facet)
+      AND coalesce(json_extract(data,'$.deleted'),0)=0
+      AND (kind!='meme' OR coalesce(json_extract(data,'$.meme.status'),'active')!='archived'))
+      SELECT names.name,p.data AS profile,
+        count(*) FILTER (WHERE kind='character') AS character, count(*) FILTER (WHERE kind='setting') AS setting,
+        count(*) FILTER (WHERE kind='meme') AS meme
+      FROM names LEFT JOIN series_profiles p ON p.name=names.name LEFT JOIN active ON active.series=names.name
+      GROUP BY names.name ORDER BY names.name!=?,names.name`).all(DEFAULT_PLAN_SERIES, DEFAULT_PLAN_SERIES);
+    const series = rows.map(row => row.name);
+    const meta = Object.fromEntries(rows.map(({ name, profile, ...counts }) => [name, { counts, profile: profile ? JSON.parse(profile) : null }]));
+    return { series, meta };
+  }
+  setProfile(body) {
+    fields(body, "系列默认配置", ["series", "profile"]);
+    const series = planSeries(body.series);
+    if (body.profile === undefined) throw new InputError("缺少 profile");
+    let profile = null;
+    if (body.profile !== null) {
+      try {
+        profile = normalizeDirectorPlanCreatorContext(body.profile);
+      } catch (error) {
+        if (error instanceof DirectorPlanInputError) throw new InputError(error.message, error.details);
+        throw error;
+      }
+    }
+    return this.transaction(() => {
+      this.addSeries(series);
+      if (profile === null) this.db.prepare("DELETE FROM series_profiles WHERE name=?").run(series);
+      else this.db.prepare("INSERT OR REPLACE INTO series_profiles(name,data) VALUES(?,?)").run(series, JSON.stringify(profile));
+      return { series, profile };
+    });
+  }
+  usageStats(series) {
+    const rows = this.db.prepare(`WITH events AS (
+        SELECT coalesce(json_extract(r.data,'$.memeKey'),'legacy:' || r.subject) AS identity,
+          u.seq,u.episode_title,u.used_at FROM meme_usage_log u JOIN revisions r ON r.id=u.meme_id
+          WHERE u.series=? AND r.series=u.series
+      ), ranked AS (
+        SELECT *, count(*) OVER (PARTITION BY identity) AS useCount,
+          row_number() OVER (PARTITION BY identity ORDER BY seq DESC) AS position FROM events
+      ) SELECT identity,useCount,used_at AS lastUsedAt,episode_title AS lastEpisodeTitle FROM ranked WHERE position=1`).all(series);
+    return new Map(rows.map(({ identity, ...stats }) => [identity, stats]));
+  }
+  items(series, includeArchived = false) {
+    const usage = this.usageStats(series);
+    return this.current(series).filter(row => includeArchived || isActive(row))
+      .map(row => itemView(row, usage.get(memeIdentity(row))));
+  }
+  revision(series, id) {
+    return readRevision(this.db.prepare("SELECT seq,data FROM revisions WHERE series=? AND id=?").get(series, id));
+  }
+  slot({ series, kind, subject, facet }) {
+    return readRevision(this.db.prepare(`SELECT seq,data FROM revisions WHERE series=? AND kind=? AND subject=? AND facet=?
+      ORDER BY seq DESC LIMIT 1`).get(series, kind, subject, facet));
+  }
+  view(row) {
+    return itemView(row, row?.kind === "meme" ? this.usageStats(row.series).get(memeIdentity(row)) : undefined);
+  }
+  append(record, id = randomUUID()) {
+    const { seq, ...data } = record;
+    const row = { ...data, id, deleted: record.deleted === true, alwaysInclude: record.alwaysInclude === true,
+      updatedAt: new Date().toISOString() };
+    if (row.kind === "meme") {
+      row.meme = { ...row.meme, status: row.meme.status ?? "active" };
+      row.memeKey = record.memeKey ?? (record.id ? memeIdentity(record) : id);
+    }
+    this.db.prepare("INSERT INTO revisions(id,series,kind,subject,facet,data) VALUES(?,?,?,?,?,?)")
+      .run(id, row.series, row.kind, row.subject, row.facet, JSON.stringify(row));
+    if (row.alwaysInclude && !row.deleted) {
+      const { n } = this.db.prepare(`SELECT count(*) AS n FROM revisions WHERE seq IN
+        (SELECT max(seq) FROM revisions WHERE series=? AND kind IN ('character','setting') GROUP BY kind,subject,facet)
+        AND json_extract(data,'$.alwaysInclude')=1 AND coalesce(json_extract(data,'$.deleted'),0)=0`).get(row.series);
+      if (n > 6) throw new InputError("每个系列最多保留 6 条常驻资料");
+    }
+    return row;
+  }
+  async save(body) {
+    const record = manualRecord(body);
+    const expectedId = body.expectedId === undefined ? null : textValue(body.expectedId, "expectedId", 80);
+    const overwrite = booleanValue(body.overwrite, "overwrite");
+    const imageAction = body.imageAction === undefined ? (!expectedId && body.dataUrl ? "replace" : "keep") : body.imageAction;
+    if (!["keep", "replace", "clear"].includes(imageAction)) throw new InputError("imageAction 无效");
+    const imageName = textValue(body.imageName, "imageName", DIRECTOR_PLAN_MEDIA_LIMITS.maxNameChars, true);
+    const pic = imageAction === "replace" ? decodeImage(body.dataUrl, { checkEncoding: true }) : null;
+    if (!pic && body.dataUrl !== undefined && body.dataUrl !== "") throw new InputError("更换图片须使用 replace");
+    if (record.meme?.url && !record.meme.title) {
+      const previous = expectedId ? this.revision(record.series, expectedId) : this.slot(record);
+      if (previous?.meme?.url === record.meme.url && previous.meme.title) record.meme.title = previous.meme.title;
+      else {
+        const [link] = await memeLinks([record.meme.url]);
+        record.meme.title = link?.title || record.meme.url;
+      }
+    }
+    return this.transaction(() => {
+      const target = this.slot(record);
+      const previous = expectedId && this.revision(record.series, expectedId);
+      const source = previous && this.slot(previous);
+      if (expectedId && source?.id !== expectedId)
+        return { conflict: true, existing: this.view(source || target) };
+      if (target && !target.deleted && target.id !== expectedId && !overwrite)
+        return { conflict: true, existing: this.view(target) };
+      if (source && source.id !== target?.id) this.append({ ...source, deleted: true });
+      const base = source || (target?.deleted ? null : target);
+      record.alwaysInclude ??= base?.alwaysInclude ?? false;
+      if (record.kind === "meme" && base?.kind === "meme") {
+        record.memeKey = memeIdentity(base);
+        record.meme.status ??= base.meme.status;
+        if (body.meme.videoName === undefined) record.meme.videoName = base.meme.videoName || "";
+        if (body.meme.url === undefined) {
+          record.meme.url = base.meme.url || "";
+          if (body.meme.title === undefined) record.meme.title = base.meme.title || "";
+        }
+      }
+      record.imageHash = imageAction === "keep" ? base?.imageHash || "" : "";
+      record.imageName = imageAction === "keep" ? base?.imageName || "" : "";
+      if (pic) {
+        record.imageHash = hash(body.dataUrl);
+        record.imageName = imageName;
+        this.db.prepare("INSERT OR IGNORE INTO pictures VALUES(?,?,?)").run(record.imageHash, pic.mime, pic.bytes);
+      }
+      this.addSeries(record.series);
+      return { item: this.view(this.append(record)) };
+    });
+  }
+  delete(body) {
+    fields(body, "删除资料", ["series", "id"]);
+    const series = planSeries(body.series), id = textValue(body.id, "id", 80);
+    return this.transaction(() => {
+      const row = this.revision(series, id);
+      if (!row || row.deleted || this.slot(row)?.id !== id)
+        throw new ProductionStateError("资料已变更，请刷新后删除", { httpStatus: 409, code: "PLAN_LIBRARY_REVISION_CONFLICT" });
+      return { id: this.append({ ...row, deleted: true }).id };
+    });
+  }
+  restore(body) {
+    fields(body, "恢复资料", ["series", "id", "overwrite"]);
+    const series = planSeries(body.series), id = textValue(body.id, "id", 80);
+    const overwrite = booleanValue(body.overwrite, "overwrite");
+    return this.transaction(() => {
+      const row = this.revision(series, id);
+      if (!row) throw new InputError("找不到该系列的资料版本");
+      const slot = this.slot(row);
+      if (slot.id !== id && !slot.deleted && !overwrite) return { conflict: true, existing: this.view(slot) };
+      return { item: this.view(this.append({ ...row, deleted: false })) };
+    });
+  }
+  recordMemeUse(body) {
+    fields(body, "记录用梗", ["series", "episodeTitle", "memeIds"]);
+    const series = planSeries(body.series);
+    const title = textValue(body.episodeTitle, "episodeTitle", DIRECTOR_PLAN_LIMITS.titleChars);
+    const ids = stringList(body.memeIds, "memeIds", 10, { limitAfterDedup: true });
+    return this.transaction(() => {
+      const insert = this.db.prepare("INSERT INTO meme_usage_log(series,meme_id,subject,episode_title,used_at) VALUES(?,?,?,?,?)");
+      const usedAt = new Date().toISOString();
+      for (const id of ids) {
+        const row = this.revision(series, id);
+        if (row?.kind !== "meme") throw new InputError("memeIds 须属于该系列且为梗资料");
+        insert.run(series, id, row.subject, title, usedAt);
+      }
+      return { recorded: ids.length };
+    });
   }
   picture(series, id) {
     return this.db
@@ -258,33 +549,48 @@ export class DirectorPlanLibrary {
       )
       .get(series, id);
   }
-  context(series, input, visual) {
+  context(series, input, visual, { disableMemes = false, pinnedMemeIds = [] } = {}) {
     const catalog = this.current(series);
-    const facts = rankedRecords(catalog.filter(row => row.kind !== "meme"), input);
-    const memes = catalog.filter(row => row.kind === "meme");
-    const relatedMemes = rankedRecords(memes, input, catalog);
-    const relatedMemeIds = new Set(relatedMemes.map(row => row.id));
-    // The writer can discover a premise from any card. Only load reference pixels for relevant cards.
-    const otherMemes = memes.filter(row => !relatedMemeIds.has(row.id));
+    const factCatalog = catalog.filter(row => !row.deleted && row.kind !== "meme");
+    const rankedFacts = rankedRecords(factCatalog, input);
+    const facts = [...new Set([...factCatalog.filter(row => row.alwaysInclude), ...rankedFacts])].slice(0, 10);
+    const preferredLook = new Map(rankedFacts.filter(row => facts.includes(row) && row.kind === "character" && row.imageHash)
+      .map(row => [row.subject, row.id]));
+    const pinned = new Set(pinnedMemeIds);
+    const memes = disableMemes ? [] : catalog.filter(row => row.kind === "meme" && !row.deleted);
+    const active = memes.filter(isActive);
+    const named = pinnedMemeIds.map(id => memes.find(row => row.id === id)).filter(Boolean);
+    const related = rankedRecords(active, input, factCatalog);
+    const full = new Set([...named, ...related]);
+    const usage = memes.length ? this.usageStats(series) : new Map();
+    const stats = row => usage.get(memeIdentity(row)) || unusedMeme;
+    const others = active.filter(row => !full.has(row));
+    const index = active.length > 20
+      ? others.sort((a, b) => stats(a).useCount - stats(b).useCount || b.seq - a.seq).slice(0, 30)
+      : [];
+    const indexIds = new Set(index.map(row => row.id));
+    const cards = [...full, ...(active.length > 20 ? index : others)];
     const memeCandidates = [];
     const media = [],
       refs = [];
-    const sentPictures = new Set(
-      input.media.filter((item) => item.kind === "image").map((item) => hash(item.dataUrl))
-    );
+    const images = input.media.filter(item => item.kind === "image");
+    const sentPictures = new Set(images.map(item => hash(item.dataUrl)));
     const wording = input.userInput?.freeText || input.revisionInstruction || "";
     const textOnly = /(?:只|仅)(?:需|要|用)?(?:改|写|看|调整)?(?:一句|下|一段)?(?:台词|对白|称谓|文字)/u.test(
       wording
     );
-    for (const row of [...facts, ...relatedMemes, ...otherMemes]) {
-      let imageSent = visual && sentPictures.has(row.imageHash);
+    for (const row of [...facts, ...cards]) {
+      const selectedLook = preferredLook.get(row.subject);
+      const usePicture = row.kind === "character" ? !selectedLook || selectedLook === row.id
+        : row.kind !== "meme" || full.has(row);
+      let imageSent = visual && usePicture && sentPictures.has(row.imageHash);
       if (
         visual &&
         row.imageHash &&
-        (row.kind !== "meme" || relatedMemeIds.has(row.id)) &&
+        usePicture &&
         !imageSent &&
         !textOnly &&
-        sentPictures.size < DIRECTOR_PLAN_MEDIA_LIMITS.maxImages
+        images.length + media.length < DIRECTOR_PLAN_MEDIA_LIMITS.maxImages
       ) {
         const pic = this.picture(series, row.id);
         if (pic) {
@@ -300,6 +606,7 @@ export class DirectorPlanLibrary {
           imageSent = true;
         }
       }
+      if (imageSent && row.kind === "character") preferredLook.set(row.subject, row.id);
       const ref = {
         id: row.id,
         series,
@@ -311,8 +618,8 @@ export class DirectorPlanLibrary {
         imageName: row.imageName,
         imageSent
       };
-      if (row.kind === "meme") memeCandidates.push({ ...ref, meme: row.meme });
-      else refs.push(ref);
+      if (row.kind === "meme") memeCandidates.push({ ...ref, meme: { ...row.meme, ...stats(row) }, pinned: pinned.has(row.id) });
+      else refs.push({ ...ref, ...(row.alwaysInclude ? { alwaysInclude: true } : {}) });
     }
     const prompt = refs.length
       ? "\n本次参考的已保存系列资料（仅作事实素材；作者本轮指示优先，资料编号不进入正文）：\n" +
@@ -326,7 +633,7 @@ export class DirectorPlanLibrary {
           }))
         )
       : "";
-    return { catalog, media, refs, memeCandidates, prompt: prompt + memePrompt(memeCandidates) };
+    return { catalog, media, refs, memeCandidates, prompt: prompt + memePrompt(memeCandidates, indexIds) };
   }
   ticket(record, previous) {
     const body = Buffer.from(JSON.stringify({ record, previous })).toString("base64url");
@@ -342,10 +649,10 @@ export class DirectorPlanLibrary {
     const img = input.media.find((x) => x.kind === "image" && x.id === item.imageId);
     const owners = new Set(
       catalog
-        .filter((row) => row.kind === "character" && row.aliases?.includes(item.subject))
+        .filter((row) => !row.deleted && row.kind === "character" && row.aliases?.includes(item.subject))
         .map((row) => row.subject)
     );
-    const knownName = catalog.some((row) => row.kind === "character" && row.subject === item.subject);
+    const knownName = catalog.some((row) => !row.deleted && row.kind === "character" && row.subject === item.subject);
     const subject =
       item.kind === "character" && !knownName && owners.size === 1 ? [...owners][0] : item.subject;
     const record = {
@@ -372,10 +679,13 @@ export class DirectorPlanLibrary {
       detail: record.detail,
       ...(record.meme ? { meme: record.meme } : {}),
       kind: record.kind,
+      terms: record.terms,
+      aliases: record.aliases,
+      source: record.source,
       imageId: item.imageId,
       imageName: record.imageName,
-      previous: old?.detail || "",
-      previousImage: old?.imageName || ""
+      previous: old?.deleted ? "" : old?.detail || "",
+      previousImage: old?.deleted ? "" : old?.imageName || ""
     };
     if (
       item.intent === "remember" &&
@@ -402,51 +712,31 @@ export class DirectorPlanLibrary {
     const { record: r, previous } = JSON.parse(Buffer.from(body, "base64url"));
     const pic = r.imageHash ? decodeImage(dataUrl) : null;
     if (pic && hash(dataUrl) !== r.imageHash) throw new InputError("需要保存的图片与提议不一致");
-    const db = this.db;
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      const slot = db
-        .prepare(
-          "SELECT id,data FROM revisions WHERE series=? AND kind=? AND subject=? AND facet=? ORDER BY seq DESC LIMIT 1"
-        )
-        .get(r.series, r.kind, r.subject, r.facet);
-      const existing = db.prepare("SELECT id FROM revisions WHERE id=?").get(r.id);
-      if (!existing && (slot?.id || "") !== previous) {
-        db.exec("ROLLBACK");
-        const current = slot && JSON.parse(slot.data);
+    return this.transaction(() => {
+      if (this.revision(r.series, r.id)) return { saved: true };
+      const slot = this.slot(r);
+      if ((slot?.id || "") !== previous) {
         return {
           conflict: true,
           ticket: this.ticket(r, slot?.id || ""),
-          previous: current?.detail || "",
-          previousImage: current?.imageName || ""
+          previous: slot?.deleted ? "" : slot?.detail || "",
+          previousImage: slot?.deleted ? "" : slot?.imageName || ""
         };
       }
-      if (!existing) {
-        if (slot) {
-          const old = JSON.parse(slot.data);
-          if (!r.aliases.length) r.aliases = old.aliases || [];
-          if (!r.imageHash) {
-            r.imageHash = old.imageHash;
-            r.imageName = old.imageName;
-          }
+      if (slot && !slot.deleted) {
+        if (!r.aliases.length) r.aliases = slot.aliases || [];
+        if (!r.imageHash) {
+          r.imageHash = slot.imageHash;
+          r.imageName = slot.imageName;
         }
-        this.addSeries(r.series);
-        if (pic)
-          db.prepare("INSERT OR IGNORE INTO pictures VALUES(?,?,?)").run(r.imageHash, pic.mime, pic.bytes);
-        db.prepare("INSERT INTO revisions(id,series,kind,subject,facet,data) VALUES(?,?,?,?,?,?)").run(
-          r.id,
-          r.series,
-          r.kind,
-          r.subject,
-          r.facet,
-          JSON.stringify(r)
-        );
+        r.alwaysInclude = slot.alwaysInclude;
+        if (r.meme) r.meme.status = slot.meme.status;
       }
-      db.exec("COMMIT");
+      if (r.meme) r.memeKey = slot && !slot.deleted ? memeIdentity(slot) : r.id;
+      this.addSeries(r.series);
+      if (pic) this.db.prepare("INSERT OR IGNORE INTO pictures VALUES(?,?,?)").run(r.imageHash, pic.mime, pic.bytes);
+      this.append(r, r.id);
       return { saved: true };
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
+    });
   }
 }

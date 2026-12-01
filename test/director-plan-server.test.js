@@ -7,6 +7,8 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { createDirectorPlanVideoSession, directorPlanRequestOptions, prepareDirectorPlanMediaFile } from "../public/director-plan-media.js";
 import { DirectorPlanGeminiSessions } from "../src/director-plan-gemini-session.js";
+import { libraryInstructions } from "../src/director-plan-library.js";
+import { memeInstructions } from "../src/director-plan-memes.js";
 import { withDirectorPlanUpload } from "../src/director-plan-upload.js";
 import { WorkflowService } from "../src/workflow.js";
 import { InputError, OutputContractError } from "../src/validation.js";
@@ -410,7 +412,7 @@ test("审核拦截不重试；Gemini 4 storyPlanner 阶段配置可正常透传 
   assert.equal(geminiReqs[0].systemPrompt, DIRECTOR_PLAN_SYSTEM_PROMPT);
 });
 
-test("源码登记与实时 HTTP：/api/director-agent/plan/turn 与 /draft 真实跑通并拦截非法输入", async () => {
+test("源码登记与实时 HTTP：/api/director-agent/plan/turn 与 /draft 真实跑通并拦截非法输入", async t => {
   assert.equal(MODEL_OUTPUT_LOG_SCOPES.STORY_PLANNER, STORY_PLANNER_STAGE);
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "mimo-director-plan-http-"));
   const requests = [];
@@ -444,6 +446,9 @@ test("源码登记与实时 HTTP：/api/director-agent/plan/turn 与 /draft 真�
       res.end(JSON.stringify({ error: { message: "Unexpected prompt" } }));
       return;
     }
+    const system = body.messages.find(row => row.role === "system")?.content || "";
+    if (system.includes(libraryInstructions)) payload.librarySuggestions = [];
+    if (userPrompt.includes("本系列已保存的梗（写作素材）")) payload.memeUses = [];
     res.writeHead(200, { "content-type": "text/event-stream" });
     res.end(`data: ${JSON.stringify({ choices: [{ delta: { content: JSON.stringify(payload) }, finish_reason: "stop" }], usage: { prompt_tokens: 12, completion_tokens: 18, total_tokens: 30 } })}\n\ndata: [DONE]\n\n`);
   });
@@ -510,6 +515,83 @@ test("源码登记与实时 HTTP：/api/director-agent/plan/turn 与 /draft 真�
     });
     assert.equal(bad.status, 400);
     assert.equal(requests.length, 2, "不合法输入在调用模型前被拦下");
+    const prefix = "/api/director-agent/plan/";
+    const series = "柜台 / 雨夜";
+    const call = async (route, body, status = 200) => {
+      const result = await post(prefix + route, body);
+      assert.equal(result.status, status, JSON.stringify(result.json));
+      assert.equal(result.json.ok, status === 200);
+      return result.json;
+    };
+    const get = async route => {
+      const res = await fetch(base + prefix + route);
+      assert.equal(res.status, 200);
+      return res.json();
+    };
+    const joke = { series, kind: "meme", subject: "等灯亮", facet: "用梗", detail: "拍手迎灯",
+      terms: ["值班"], meme: { origin: "作者提供", scene: "大家等着收工" } };
+    const itemsRoute = "library/items?series=" + encodeURIComponent(series);
+    await t.test("系列配置和管理 API 的 JSON、图片、冲突及使用统计", async () => {
+      assert.deepEqual(await call("series", { name: series }), { ok: true, name: series });
+      assert.deepEqual(await call("series/profile", { series, profile: creatorContext }), { ok: true, series, profile: creatorContext });
+      await call("series/profile", { series, profile: { unexpected: 1 } }, 400);
+      const config = await get("series");
+      assert.ok(config.series.includes(series));
+      assert.deepEqual(config.meta[series], { counts: { character: 0, setting: 0, meme: 0 }, profile: creatorContext });
+      assert.equal((await call("series/profile", { series, profile: null })).profile, null);
+      const record = { series, kind: "setting", subject: "楼道", facet: "照明", detail: "门口有灯", alwaysInclude: true };
+      const { item } = await call("library/save", { ...record, dataUrl: "data:image/png;base64,AQ==", imageName: "灯.png" });
+      assert.equal(item.imageUrl, prefix + "library/image/" + item.id + "?series=" + encodeURIComponent(series));
+      assert.deepEqual((await call("library/save", record)).existing, item);
+      const { item: edited } = await call("library/save", { ...record, expectedId: item.id, facet: "门灯" });
+      await call("library/delete", { series, id: item.id }, 409);
+      const { id } = await call("library/delete", { series, id: edited.id });
+      assert.deepEqual(await get(itemsRoute), { ok: true, series, items: [] });
+      assert.equal((await get(itemsRoute + "&includeArchived=1")).items.filter(r => r.deleted).length, 2);
+      const { item: restored } = await call("library/restore", { series, id });
+      assert.equal(restored.alwaysInclude, true);
+      assert.deepEqual((await call("library/restore", { series, id: edited.id })).existing, restored);
+      assert.deepEqual(Buffer.from(await (await fetch(base + item.imageUrl)).arrayBuffer()), Buffer.from([1]));
+      const { item: originalMeme } = await call("library/save", joke);
+      assert.deepEqual(await call("library/meme-used", { series, episodeTitle: "上集", memeIds: [originalMeme.id, originalMeme.id] }), { ok: true, recorded: 1 });
+      await call("library/meme-used", { series, episodeTitle: "错误", memeIds: [originalMeme.id, restored.id] }, 400);
+      const { item: archived } = await call("library/save", { ...joke, expectedId: originalMeme.id, meme: { ...joke.meme, status: "archived" } });
+      const all = (await get(itemsRoute + "&includeArchived=1")).items;
+      assert.equal(all.find(row => row.id === archived.id).meme.lastEpisodeTitle, "上集");
+      assert.equal(archived.meme.useCount, 1);
+      assert.deepEqual((await get(itemsRoute)).items, [restored]);
+      assert.deepEqual((await get("series")).meta[series], { counts: { character: 0, setting: 1, meme: 0 }, profile: null });
+      assert.equal((await fetch(base + prefix + "library/items")).status, 400);
+    });
+    await t.test("turn 与 draft 拦截非法 libraryControl，点名已归档梗与禁用梗沿同一契约", async () => {
+      const [archived] = (await get(itemsRoute + "&includeArchived=1")).items.filter(row => row.kind === "meme");
+      const turn = { creatorContext, userInput: { freeText: "雨夜修灯" }, series };
+      const draft = { creatorContext, planState: turnOk.json.result.planTurn.planState, series };
+      const count = requests.length;
+      for (const control of [null, [], { unknown: 1 }, { disableMemes: "true" }, { pinnedMemeIds: [1] },
+        { pinnedMemeIds: [""] }, { pinnedMemeIds: "bad" }, { pinnedMemeIds: ["1", "2", "3", "4"] }]) {
+        for (const [route, body] of [["turn", turn], ["draft", draft]]) {
+          const failure = await call(route, { ...body, libraryControl: control }, 400);
+          assert.equal(failure.code, "INPUT_INVALID");
+        }
+      }
+      assert.equal(requests.length, count);
+      for (const [route, body, key] of [["turn", turn, "planTurn"], ["draft", draft, "draft"]]) {
+        const ask = async disableMemes => (await call(route, { ...body, libraryControl: { pinnedMemeIds: [archived.id], disableMemes } })).result[key];
+        assert.equal((await ask(false)).memeCandidateCount, 1);
+        const messages = requests.at(-1).messages;
+        const prompt = messages.find(m => m.role === "user").content;
+        assert.ok(prompt.includes('"pinned":true') && prompt.includes(joke.detail));
+        assert.ok(prompt.includes("门口有灯"));
+        assert.ok(!prompt.includes(libraryInstructions) && !prompt.includes(memeInstructions));
+        if (route === "turn") {
+          assert.ok(messages.find(m => m.role === "system").content.includes(DIRECTOR_PLAN_SYSTEM_PROMPT + libraryInstructions + memeInstructions));
+          assert.ok(prompt.includes("作者附件编号"));
+        }
+        assert.equal((await ask(true)).memeCandidateCount, 0);
+        assert.ok(!requests.at(-1).messages.find(m => m.role === "user").content.includes(joke.detail));
+      }
+    });
   } finally {
     child.kill("SIGTERM");
     await new Promise((resolve) => child.once("exit", resolve));

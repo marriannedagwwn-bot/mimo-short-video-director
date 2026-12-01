@@ -2862,11 +2862,31 @@ const server = http.createServer(async (request, response) => {
       });
     }
     if (url.pathname === "/api/director-agent/plan/series") {
-      if (request.method === "GET") return json(response, 200, { ok: true, series: directorPlanLibrary.seriesNames() });
+      if (request.method === "GET") return json(response, 200, { ok: true, ...directorPlanLibrary.seriesInfo() });
       if (request.method === "POST") {
         const body = await readJson(request);
         return json(response, 200, { ok: true, name: directorPlanLibrary.addSeries(body.name) });
       }
+    }
+    if (url.pathname === "/api/director-agent/plan/series/profile" && request.method === "POST") {
+      return json(response, 200, { ok: true, ...directorPlanLibrary.setProfile(await readJson(request)) });
+    }
+    if (url.pathname === "/api/director-agent/plan/library/items" && request.method === "GET") {
+      const series = planSeries(url.searchParams.get("series"));
+      const items = directorPlanLibrary.items(series, url.searchParams.get("includeArchived") === "1");
+      return json(response, 200, { ok: true, series, items });
+    }
+    if (url.pathname === "/api/director-agent/plan/library/save" && request.method === "POST") {
+      return json(response, 200, { ok: true, ...await directorPlanLibrary.save(await readJson(request)) });
+    }
+    if (url.pathname === "/api/director-agent/plan/library/delete" && request.method === "POST") {
+      return json(response, 200, { ok: true, ...directorPlanLibrary.delete(await readJson(request)) });
+    }
+    if (url.pathname === "/api/director-agent/plan/library/restore" && request.method === "POST") {
+      return json(response, 200, { ok: true, ...directorPlanLibrary.restore(await readJson(request)) });
+    }
+    if (url.pathname === "/api/director-agent/plan/library/meme-used" && request.method === "POST") {
+      return json(response, 200, { ok: true, ...directorPlanLibrary.recordMemeUse(await readJson(request)) });
     }
     if (url.pathname === "/api/director-agent/plan/library/accept" && request.method === "POST") {
       const body = await readJson(request);

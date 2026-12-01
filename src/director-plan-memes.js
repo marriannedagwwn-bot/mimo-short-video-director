@@ -1,6 +1,6 @@
 // A meme is optional writing material. Keep its source distinct from character facts,
 // and report a use only when there is a matching passage in the generated work.
-import { OutputContractError } from "./validation.js";
+import { normalizeDialogueChars, OutputContractError } from "./validation.js";
 
 export const memeInstructions = `
 系列资料另支持 kind="meme"（梗）。作者讲梗、给出处链接或上传视频示范一个可复用的笑点时，沿用普通介绍先提议、明确要求记住直接保存。subject 写简短梗名，facet 固定为“用梗”，origin 交代梗从哪里来（不详则写“作者提供”），scene 写适用的完整情境及必要前提，detail 写可以怎么演、怎么说，terms 写能从剧情中反查它的简短动作、物件、人物或说法及自然同义词。让没点名客串角色的场景也找得到梗。
@@ -29,19 +29,17 @@ export function withMemeUses(schema, candidates) {
   return schema;
 }
 
-export function memePrompt(candidates) {
+export function memePrompt(candidates, indexIds = new Set()) {
   if (!candidates.length) return "";
-  const cards = candidates.map(({ id, subject, meme, detail, imageSent, imageName }) => ({
-    id,
-    name: subject,
-    origin: meme.origin,
-    scene: meme.scene,
-    delivery: detail,
-    ...(imageSent ? { image: imageName } : {})
-  }));
+  const cards = candidates.map(({ id, subject, meme, detail, imageSent, imageName, pinned }) => {
+    const card = { id, name: subject, scene: meme.scene, useCount: meme.useCount, lastUsed: meme.lastUsedAt };
+    if (indexIds.has(id)) return card;
+    return { ...card, pinned, origin: meme.origin, delivery: detail, ...(imageSent ? { image: imageName } : {}) };
+  });
   return (
     "\n本系列已保存的梗（写作素材）：\n" +
     JSON.stringify(cards) +
+    "\n带 pinned: true 的梗是作者本集点名想用的，优先自然融入。没有点名时，参考 useCount 和 lastUsed 优先挑新鲜梗，避免连续几集撞梗。" +
     "\n构思剧情、给走向选项、写成稿或改稿之前，先通览这些梗。即使作者只给了一个念头，也主动想一想哪个梗能帮人物迈出下一步、引出误会或收住结尾。有合适的就直接融进人物的行动或对白，按本集情境改写示例，无需作者点名或确认用梗。\n" +
     "先想清本集人物要办的一件事，再比较哪一条能让这件事更有意思。一段短戏通常一处就够；有几个都合适时，挑最贴人物的一个，沿着这件事往下写。样例用来理解笑点，另想本集自己的铺垫和结果。演员无需报梗名，也不用给每个出场人物另排一个梗。作者点名多个时按作者要求。\n" +
     "还没定下来的场面可以从梗获得灵感；已经定下的情节、基调、人物和锁定台词优先。局部改稿只动作者要求的部分。若作者排除了用梗、当前只是在谈资料，或梗会抢戏，就自然略过。\n" +
@@ -51,6 +49,13 @@ export function memePrompt(candidates) {
 
 function invalid(path, reason) {
   throw new OutputContractError("故事规划的梗引用无法核对", [{ path, reason }]);
+}
+
+function containsQuote(passages, quote) {
+  const texts = passages.filter(text => typeof text === "string");
+  if (texts.some(text => text.includes(quote))) return true;
+  const normalized = normalizeDialogueChars(quote);
+  return [...normalized].length >= 4 && texts.some(text => normalizeDialogueChars(text).includes(normalized));
 }
 
 export function usedMemeRefs(uses, candidates = [], passages) {
@@ -67,7 +72,7 @@ export function usedMemeRefs(uses, candidates = [], passages) {
       typeof use.quote !== "string" ||
       !use.quote.trim() ||
       use.quote.length > 1000 ||
-      !passages.some((text) => typeof text === "string" && text.includes(use.quote.trim()))
+      !containsQuote(passages, use.quote.trim())
     )
       invalid("/memeUses/quote", "逐字摘取本轮回复、选项、策划新增文字或成稿正文中实际写入的一句");
     seen.add(row.id);

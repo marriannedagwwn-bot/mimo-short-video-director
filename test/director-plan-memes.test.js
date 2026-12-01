@@ -86,3 +86,14 @@ test("没有采用、串系列的编号、凭空生成的出处与找不到的�
   assert.throws(() => usedMemeRefs([use], [row], ["刚打开游戏。"]), /引用无法核对/);
   assert.throws(() => usedMemeRefs([use, use], [row], [use.quote]), /引用无法核对/);
 });
+
+test("引文先逐字匹配，标点和空白差异须同一段内至少四个归一化字符", () => {
+  const row = { id: "joke", kind: "meme" };
+  const refs = (quote, passages) => usedMemeRefs([{ id: row.id, quote, reason: "叫住同伴" }], [row], passages);
+  assert.equal(refs("停", ["停。"])[0].quote, "停");
+  assert.equal(refs("等等，我来！", ["他喊：「等等！我 来。」"])[0].quote, "等等，我来！");
+  for (const quote of ["等，等", "！", "等我来呀", "𠀀，𠀁"]) {
+    assert.throws(() => refs(quote, ["等等我来。𠀀𠀁"]), /引用无法核对/);
+  }
+  assert.throws(() => refs("等等，我来", ["等等。", "我来。"]), /引用无法核对/);
+});
