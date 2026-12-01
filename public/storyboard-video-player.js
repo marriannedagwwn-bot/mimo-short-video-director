@@ -17,7 +17,7 @@ export function shotPlayerControls() {
     <input type="range" data-player-seek aria-label="播放进度" min="0" max="0" value="0" step="0.1" disabled>
     <span data-player-duration>–:––</span>
     <button type="button" data-player-sound aria-label="静音" title="静音">${glyph("sound")}${glyph("muted")}</button>
-    <button type="button" data-player-frame aria-label="保存当前帧" title="保存当前帧" disabled>${glyph("frame")}</button>
+    <button type="button" data-player-frame aria-label="抽帧为图片节点" title="抽帧为图片节点" disabled>${glyph("frame")}</button>
     <span class="sc-player-notice" role="status"></span>
   </div>`;
 }
@@ -67,10 +67,10 @@ export function bindShotPlayer(frame, muted, onMuteChange) {
     elapsed.textContent = clock(video.currentTime);
     total.textContent = known ? clock(duration) : "–:––";
     seek.setAttribute("aria-valuetext", elapsed.textContent + " / " + total.textContent);
-    capture.disabled = video.readyState < 2 || !video.videoWidth;
+    capture.disabled = video.seeking || video.readyState < 2 || !video.videoWidth;
   }
   for (const event of ["play", "pause", "ended"]) video.addEventListener(event, syncPlayback);
-  for (const event of ["durationchange", "loadeddata", "timeupdate", "seeked"]) video.addEventListener(event, syncTime);
+  for (const event of ["durationchange", "loadeddata", "timeupdate", "seeking", "seeked"]) video.addEventListener(event, syncTime);
   video.addEventListener("volumechange", syncSound);
   video.addEventListener("error", () => { notice.textContent = "样片无法播放"; });
   button.addEventListener("click", () => {
@@ -84,28 +84,6 @@ export function bindShotPlayer(frame, muted, onMuteChange) {
   seek.addEventListener("input", () => {
     video.currentTime = seek.valueAsNumber;
     syncTime();
-  });
-  capture.addEventListener("click", () => {
-    const canvas = document.createElement("canvas");
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    try {
-      canvas.getContext("2d").drawImage(video, 0, 0);
-      const shotId = frame.closest("[data-sc-column]").dataset.scColumn;
-      const filename = `${shotId}-${video.currentTime.toFixed(2)}s.png`;
-      canvas.toBlob(blob => {
-        if (!blob) { notice.textContent = "当前视频画面无法导出"; return; }
-        const link = document.createElement("a");
-        const url = URL.createObjectURL(blob);
-        link.download = filename;
-        link.href = url;
-        link.click();
-        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-        notice.textContent = "";
-      }, "image/png");
-    } catch {
-      notice.textContent = "当前视频画面无法导出";
-    }
   });
   syncPlayback();
   syncSound();

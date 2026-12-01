@@ -1,3 +1,5 @@
+import {openCameraDialog} from "./canvas-camera-dialog.js";
+import { mediaToolbarHtml, mountMediaToolbar } from "./storyboard-media-toolbar.js";
 import { canvasNavigationHtml, mountCanvasNavigation, dockNodeEditor } from "./storyboard-canvas-navigation.js";
 import { compactCanvasCenters, mediaNodeSize } from "./storyboard-canvas-geometry.js";
 import { mountCanvasGroups } from "./storyboard-canvas-groups.js";
@@ -131,6 +133,8 @@ export function storyboardCanvasHtml(plan, selected, getItem, e) {
       <div class="sc-world"><svg class="sc-lines" aria-hidden="true"></svg><svg class="sc-input-lines sc-lines" aria-hidden="true"></svg><div class="sc-materials"></div>${shots.map((s,i) => `<div class="sc-column" data-sc-column="${e(s.shotId)}">${card(s,s.shotId === selected,getItem(s.shotId),e)}
         <button type="button" class="sc-port sc-in" aria-label="给 ${e(s.shotId)} 添加输入" data-input="${e(s.shotId)}"></button>
         <div data-sc-card-details>${s.shotId === selected ? "" : errorCardDetails(s.shotId, getItem(s.shotId), e)}</div></div>${i < shots.length - 1 ? `<div class="sc-link"><button type="button" data-sc-cut="${i}">看衔接</button></div>` : ""}`).join("")}</div>
+      ${mediaToolbarHtml()}
+      <svg class="sc-cut-trail" aria-hidden="true"><polyline></polyline></svg>
       <div class="sc-add-menu" hidden><button type="button" data-new-material="text">≡　文字节点</button><button type="button" data-new-material="image">▧　图片节点</button></div>
       <div class="sc-pick-notice" role="status" hidden>点击画布上的文字或图片以引用 <kbd>Esc</kbd></div>
       <section class="sc-material-editor" hidden aria-label="节点编辑器"></section>
@@ -138,6 +142,7 @@ export function storyboardCanvasHtml(plan, selected, getItem, e) {
       <div class="sc-refs">${referenceTiles(plan, shots.find(s => s.shotId === selected) || shots[0], e, [])}</div>
       <div class="sc-composer">
         <div class="sc-corner">
+          <button type="button" class="sc-camera-button" data-sc-camera>AI 选机位</button>
           <button type="button" title="预览生成请求" aria-label="预览生成请求" data-sc-preview>${icon("M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Zm13 0a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z")}</button>
           <button type="button" title="展开编辑器" aria-label="展开编辑器" aria-expanded="false" data-sc-expand>${icon("M14 3h7v7m0-7-8 8M10 21H3v-7m0 7 8-8")}</button>
         </div>
@@ -160,17 +165,19 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
   const shots = plan.shotPlan;
   const selected = () => shots.find(s => s.shotId === view.shotId);
   const columns = new Map([...world.querySelectorAll("[data-sc-column]")].map(el => [el.dataset.scColumn, el]));
-  let material, navigation, groups, nodeDrop, timelineInstance = null;
+  let material, navigation, groups, nodeDrop, mediaToolbar, timelineInstance = null;
   let previewVideo = null;
   let previewMuted = false, resumeAfterDialog = false;
   let modalShot = "", lastFocus, drag, dialogKind = "";
   function transform() {
     const portDiameter = Math.min(24, Math.max(16, 16 + 8 * (view.scale - .25) / .75));
     world.style.setProperty("--sc-port-scale", portDiameter / (24 * view.scale));
+    world.style.setProperty("--sc-cut-width", (6 / view.scale) + "px");
     world.style.setProperty("--sc-label-scale", 1 / Math.max(.25, view.scale));
     world.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale})`;
     material?.dock();
     dockVideo();
+    mediaToolbar?.dock();
     navigation?.update();
     find("output").textContent = Math.round(view.scale * 100) + "%";
   }
@@ -261,8 +268,18 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
       return {x:column.offsetLeft, y:column.offsetTop, height:column.offsetHeight};
     },
     references:shot=>references(plan,shot,getOverrides(shot.shotId)), selectShot:select,
-    layoutChanged:()=>{dockVideo();navigation?.update();groups?.draw();},
+    layoutChanged:()=>{mediaToolbar?.dock();dockVideo();navigation?.update();groups?.draw();},
     resizeLane:(id,width)=>{columns.get(id).style.marginLeft = width+"px";}, ...materialTools});
+  mediaToolbar = mountMediaToolbar({root,view,material,position,columns,popup,escape:e,
+    removeSubtitles:materialTools.removeSubtitles,imageTools:materialTools.imageTools,
+    focus(node) {
+      const box=material.box(node);
+      view.scale=Math.max(.08,Math.min(view.scale,(viewport.clientWidth-48)/box.width,Math.max(90,viewport.clientHeight*.55)/box.height));
+      view.x=viewport.clientWidth/2-(box.x+box.width/2)*view.scale;
+      view.y=viewport.clientHeight*.42-(box.y+box.height/2)*view.scale;
+      transform();changed();
+    }
+  });
   nodeDrop = mountCanvasNodeDrop({
     viewport,
     getTarget() {
@@ -354,7 +371,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
       column.querySelector("[data-sc-card-details]").innerHTML = details;
       column._details = details;
     }
-    if (id === view.shotId) setPreview(selectedPreview());
+    if (id === view.shotId) { setPreview(selectedPreview()); mediaToolbar?.dock(); }
   }
   function updateReferences() {
     const extras = materialTools.nodeInputs(view.shotId).images.filter(i=>i.slotType);
@@ -624,6 +641,8 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
     if (d.scCut !== undefined) transition(Number(d.scCut));
     if (d.scPlay !== undefined) playSequence();
     if (d.scCutPlay !== undefined) playCut(b);
+    if (d.scCamera !== undefined) openCameraDialog({shot:plan.shotPlan.find(s=>s.shotId===view.shotId),view,material,position,
+      imageTools:materialTools.imageTools,root,popup,escape:e});
     if (d.scPreview !== undefined) {
       const request = requestPreview(view.shotId);
       popup(view.shotId + " · 生成请求", `<p>${e(request.settings)}</p><h4>本镜参考素材</h4><ul>${request.assets.map(name => `<li>${e(name)}</li>`).join("") || "<li>尚未选择</li>"}</ul><h4>视频提示词</h4><p class="sc-request-text">${e(request.prompt || "尚未填写")}</p>`, "request");
@@ -665,7 +684,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
     transform();changed();
   }
   function entries() {
-    const inputs=[...material.nodes.values()].map(n=>({id:n.id,home:n.home,kind:n.type==="text"?"文字":"图片",name:materialTitle(n),image:n.asset?.dataUrl || n.slotImage,box:material.box(n),selected:view.materialId===n.id}));
+    const inputs=[...material.nodes.values()].filter(n=>!n.removed).map(n=>({id:n.id,home:n.home,kind:n.type==="text"?"文字":"图片",name:materialTitle(n),image:n.asset?.dataUrl || n.slotImage,box:material.box(n),selected:view.materialId===n.id}));
     return [...shots.map(s=>({home:s.shotId,kind:"视频",name:shotTitle(s),box:position(s.shotId),selected:view.shotId===s.shotId&&!view.deselected&&!view.materialId})),...inputs];
   }
   groups=mountCanvasGroups({root,view,entries,changed,clearSingle:()=>material.close(),
@@ -679,7 +698,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
       moveTo(b.x+b.width/2,b.y+b.height/2);
     },
     setScale:n=>{zoom(n/view.scale);changed();},zoom:n=>{zoom(n);changed();},fit:()=>{center(true);changed();},
-    help:()=>popup("画布快捷键",'<dl class="sc-key-list"><dt>新建节点</dt><dd>双击空白处</dd><dt>平移</dt><dd>空格 + 拖动 / 鼠标中键</dd><dt>缩放</dt><dd>⌘ / Ctrl + 滚轮或加减号</dd><dt>适合屏幕</dt><dd>⌘ / Ctrl + 0</dd><dt>多选</dt><dd>Shift + 点选或框选</dd><dt>成组 / 解组</dt><dd>⌘ / Ctrl + G / ⇧ G</dd><dt>编辑组内节点</dt><dd>双击节点</dd><dt>复制素材</dt><dd>⌘ / Ctrl + C、V 或 D</dd><dt>删除自建素材</dt><dd>Delete / Backspace</dd><dt>取消选中</dt><dd>Esc 或单击空白处</dd></dl>',"help")
+    help:()=>popup("画布快捷键",'<dl class="sc-key-list"><dt>新建节点</dt><dd>双击空白处</dd><dt>平移</dt><dd>空格 + 拖动 / 鼠标中键</dd><dt>缩放</dt><dd>⌘ / Ctrl + 滚轮或加减号</dd><dt>适合屏幕</dt><dd>⌘ / Ctrl + 0</dd><dt>多选</dt><dd>Shift + 点选或框选</dd><dt>成组 / 解组</dt><dd>⌘ / Ctrl + G / ⇧ G</dd><dt>编辑组内节点</dt><dd>双击节点</dd><dt>复制素材</dt><dd>⌘ / Ctrl + C、V 或 D</dd><dt>删除选中素材节点</dt><dd>Delete / Backspace</dd><dt>划断素材连线</dt><dd>Option / Alt + 右键拖动</dd><dt>取消选中</dt><dd>Esc 或单击空白处</dd></dl>',"help")
   });
   let suppressClick = false;
   const touches=new Map();
@@ -689,7 +708,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
     return {x:(a.x+b.x)/2-r.left,y:(a.y+b.y)/2-r.top,distance:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y))};
   }
   viewport.addEventListener("pointerdown",ev=>{
-    if(ev.pointerType!=="touch" || ev.target.closest(".sc-inspector,.sc-material-editor,.sc-add-menu,.sc-group-actions,.sc-port,.sc-player"))return;
+    if(ev.pointerType!=="touch" || ev.target.closest(".sc-media-tools,.sc-inspector,.sc-material-editor,.sc-add-menu,.sc-group-actions,.sc-port,.sc-player"))return;
     touches.set(ev.pointerId,{x:ev.clientX,y:ev.clientY});
     if(touches.size!==2)return;
     const p=touchPair();
@@ -726,7 +745,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
     if (![0,1].includes(ev.button) || !ev.isPrimary) return;
     const shot = ev.target.closest("[data-sc-shot]");
     const source = ev.target.closest("[data-material]");
-    if (ev.target.closest(".sc-inspector,.sc-material-editor,.sc-add-menu,.sc-group-actions,.sc-takes,.sc-task,.sc-player") || (!source && !shot && ev.target.closest("button,select") && !pan)) return;
+    if (ev.target.closest(".sc-media-tools,.sc-inspector,.sc-material-editor,.sc-add-menu,.sc-group-actions,.sc-takes,.sc-task,.sc-player") || (!source && !shot && ev.target.closest("button,select") && !pan)) return;
     suppressClick = false;
     const id = !pan && shot?.dataset.scShot, n = !pan && source && material.nodes.get(source.dataset.material);
     const origin = n ? {x:n.dx,y:n.dy} : id ? offsets.get(id) : view;

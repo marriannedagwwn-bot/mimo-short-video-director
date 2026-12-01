@@ -34,6 +34,7 @@ export function packInputs(nodes, sizeOf) {
 export function compactCanvasCenters(shots, nodes, offsets) {
   const centers = new Map(), stacks = new Map();
   for (const n of nodes.values()) {
+    if (n.removed) continue;
     if (!stacks.has(n.home)) stacks.set(n.home, []);
     stacks.get(n.home).push(n);
   }

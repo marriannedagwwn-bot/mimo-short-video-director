@@ -82,7 +82,7 @@ function miniMaxH3ArtStyleRule(input) {
     : "";
 }
 
-function miniMaxH3ShotPrompt(input) {
+function miniMaxH3ShotPrompt(input, visualGuide) {
  return `你是单镜视频提示词撰写者（MiniMax H3 / 本地 H3 规范）。分镜已经设计完成，请将当前片段严格改写为融合 MiniMax H3 官方 GitHub 规范（base-en / ref-en）与稳定表演分镜法的英文多模态提示词。
 
 硬边界与禁止事项：
@@ -121,15 +121,15 @@ non_diegetic_music: N/A
    - 允许配乐时，用 1–3 句英文只写乐器、速度、节奏与音量动态变化（不要写抽象情绪评价词）；人物在场可听到的歌声、收音机、乐器属于剧情内声音，写在 integrated_multimodal_description 中。
 
 ${miniMaxH3ArtStyleRule(input)}只输出严格 JSON：{"videoPrompt":"完整提示词正文"}，不输出任何其他键或额外说明，不修改任何分镜字段。
-冻结输入：${JSON.stringify(input)}`;
+冻结输入：${JSON.stringify(input)}${visualGuide ? "\n" + visualGuide : ""}`;
 }
 
 // Google 视频模型（GeminiOmni / Veo）专用单镜提示词开关。Seedance / MetaAI 走原有默认写法；MiniMax / LocalH3 走 H3 英文多模态规范。
 
-function googleVideoShotPrompt(input) {
+function googleVideoShotPrompt(input, visualGuide) {
  return `你是单镜视频提示词撰写者。分镜已经设计完成，你只把当前片段翻译成可直接提交 Google 视频模型（Gemini Omni / Veo）的中文自然语言提示词。
 不得改剧情、角色、对白、片段时长、beat 时间与摄影顺序；不补新动作、新站位、新运镜或新效果，不做新的导演改编。上/下片段仅用于理解已完成与尚未发生的事，不得重演前段或提前发生后段。不得把计划中的状态写成已观察到的成片状态。
-角色与参考图的对应不由你写：生成视频时，系统按 beats 里的角色名挑出已设定的角色参考图，在你的提示词前面按附件顺序加上参考素材清单；附几张、顺序是第几张，到那一刻才确定，你也看不到这些图。因此：
+角色与参考图的对应不由你写：生成视频时，系统按 beats 里的角色名挑出已设定的角色参考图，在你的提示词前面按附件顺序加上参考素材清单；附几张、顺序是第几张，到那一刻才确定${visualGuide ? "" : "，你也看不到这些图"}。因此：
 - 角色一律用登记名（beats 的 characters 与 dialogue 的 speaker），全文一字不改；本片段 beats 里出现的每个角色名都要原样写进提示词——名字对不上，清单里的图就落不到这个角色身上。
 - 不得写 @图片/@视频/@音频、参考图N、图片N、第N张图、Image N、<Subject N> 之类的素材编号，不提参考图，不声称看过图片。
 - 第一次写到某个角色时（以及切反打镜头或同框出现两名以上角色时），带上 1–2 处最醒目的已登记外观（取自 characterReferences，不新增、不改写），不展开整段外观。
@@ -151,7 +151,7 @@ function googleVideoShotPrompt(input) {
 四、收尾照 continuityOut 写结束状态：谁在哪里、处于什么状态；continuityOut 没写的位置不补。
 每个 beat 写到能执行为止；不复述整片故事、不堆质量形容词，不用“生成视频”等操作说明替代画面。用户关闭背景音乐时以“全片无背景音乐，只保留现场环境声与动作声。”逐字收尾（对白和角色人声照常保留）。
 ${artStyleShotRule(input)}只输出 {"videoPrompt":"完整中文自然语言提示词"}，不输出其他键、不修改任何分镜字段。
-冻结输入：${JSON.stringify(input)}`;
+冻结输入：${JSON.stringify(input)}${visualGuide ? "\n" + visualGuide : ""}`;
 }
 
 // 单镜提示词（2026-10-12 起按 ai-video-prompt 的写法组织）：开场的时段、地点与画风 → 逐个 beat
@@ -163,12 +163,39 @@ ${artStyleShotRule(input)}只输出 {"videoPrompt":"完整中文自然语言提�
 // 只翻译不补的一个例外（2026-10-26）：认真、坚持这类近景末尾加一句「不眯眼、不鼓腮帮子、不皱眉、不哭」。
 // 《借伞》A04 写「眨眼、缩脖子、抿嘴、鼓腮」时视频模型画成忍着哭；加了这句的那一版近景才对。
 // 开头那句「你是单镜视频提示词撰写者」与 artStyleShotRule 的措辞不要改：测试替身靠它们认出这一步。
-export function shotPrompt(input) {
- if (isGoogleVideoPromptTarget(input?.target)) return googleVideoShotPrompt(input);
- if (isMiniMaxH3PromptTarget(input?.target)) return miniMaxH3ShotPrompt(input);
+export function shotPrompt(input, {referenceRoles = [], timedViews = []} = {}) {
+ if (referenceRoles.includes("view")) {
+   // A selected view replaces the storyboard camera. Keep cuts, shot sizes and cast blocking
+   // separately so stale floor-height cameras and scene geometry never become shooting directions.
+   const beats = input.shot.beats.map(({camera, framing, ...beat}) => {
+     if (timedViews.length && !timedViews.some(v=>v.startSeconds===beat.startSeconds && v.endSeconds===beat.endSeconds)) return {...beat,camera,framing};
+     const cutAndMotion = camera.match(/镜头不切换|不切镜头|一镜到底|硬切|跳切|切镜头|切至|切到|固定|跟拍|推近|推进|拉远|拉开|横移|平移|摇镜|环绕/gu) || [];
+     const shotSizes = framing.match(/大特写|特写|中近景|中远景|近景|中景|全景|远景/gu) || [];
+     const actorPositions = framing.split(/[，,；;。]/u).filter(clause =>
+       beat.characters.some(name => clause.includes(name)) && /画面|前景|后景|入画|出画|背对|面向/u.test(clause));
+     return {
+       ...beat, storyboardEditingNotes: { cutAndMotion, shotSizes, actorPositions },
+       camera: "以选定取景图的摄影机高度、俯仰和朝向拍摄。",
+       framing: "主要动作使用选定图的完整构图；细节镜头可沿此视线取近。"
+     };
+   });
+   const transitionIn = input.shot.transitionIn.type === "start" && (!timedViews.length || timedViews.some(v=>v.startSeconds===0)) ? { type: "start" } : input.shot.transitionIn;
+   input = { ...input, shot: { ...input.shot, transitionIn, beats } };
+ }
+ const visualGuide = referenceRoles.length ? [
+   "本次连接的图片按各自用途优先于下列分镜文字中的视觉设计。分镜仍决定出镜人、动作、切点、时长、声音和逐字台词。用正常透视直接描写画面。",
+   referenceRoles.includes("character") && "角色的登记名与角色图标签对应。首次出镜就写出图上可见的头相对于身体的大小、身形、四肢长短与标志性服装轮廓，动作和近景延续同一造型。全身图可写近似头身比，局部图只写能看清的部分。身份、辈分或职业用于表演，不据此改变身体比例；舍弃冲突的文字外观。多视图是同一角色。",
+   referenceRoles.includes("panorama") && "全景展开图提供场地全貌与物件方位，拍摄画面使用正常透视。",
+   !timedViews.length && referenceRoles.includes("view") && "用户选定的视角决定摄影机高度、朝向、透视及画面边界，优先于旧 framing、camera 和场景图。让展现场地和主要动作的镜头实际采用这个机位，写明前中后景与左右关系。建筑构造以图上可见的边界、遮挡和离地关系为准：看清窗台时，写窗框下沿、窗台和下方墙面；只在图中确实通到地面时写成通高开口。开场、对应动作段和收尾都使用同一空间事实，删除旧稿中冲突的描述。其他景别沿该视线取近或依分镜切换，不强塞画外物体；多张视角分别匹配相应的动作段。",
+   timedViews.length && "取景图带有起止秒数，每个对应时段必须独立落实其完整可见构图。尤其在结尾全景，明确写出可见的建筑边界与离地关系，保留墙面、前后物体和角色的行动空间。其余时段照原分镜，不把其中一张图当作全镜统一机位。",
+   !timedViews.length && referenceRoles.includes("view") && "分镜的 storyboardEditingNotes 只用来衔接切点、运镜和人物动作。主动作段先写实拍视线：根据家具顶面和地面的可见程度写出相机相对主体的高度与俯仰，再安排人物进入这个完整画框。从总述到逐秒段落都舍弃与该视线冲突的旧摄影机高度。靠近地面的主体也能从上方拍。",
+   "未提供相应用途的图或图中看不清的细节，沿用兼容的分镜说明。"
+ ].filter(Boolean).join("\n") + "\n" : "";
+ if (isGoogleVideoPromptTarget(input?.target)) return googleVideoShotPrompt(input, visualGuide);
+ if (isMiniMaxH3PromptTarget(input?.target)) return miniMaxH3ShotPrompt(input, visualGuide);
  return `你是单镜视频提示词撰写者。分镜已经设计完成，你只把当前片段翻译成可直接提交视频模型的中文自然语言提示词。
 不得改剧情、角色、对白、片段时长、beat 时间与摄影顺序；不补新动作、新站位、新运镜或新效果，不做新的导演改编。上/下片段仅用于理解已完成与尚未发生的事，不得重演前段或提前发生后段。不得把计划中的状态写成已观察到的成片状态。
-角色与参考图的对应不由你写：生成视频时，系统按 beats 里的角色名挑出已设定的角色参考图，在你的提示词前面加一段素材清单，写明每张图是哪个名字的角色；附几张、编号是几，到那一刻才确定，你也看不到这些图。因此：
+角色与参考图的对应不由你写：生成视频时，系统按 beats 里的角色名挑出已设定的角色参考图，在你的提示词前面加一段素材清单，写明每张图是哪个名字的角色；附几张、编号是几，到那一刻才确定${visualGuide ? "" : "，你也看不到这些图"}。因此：
 - 角色一律用登记名（beats 的 characters 与 dialogue 的 speaker），全文一字不改；本片段 beats 里出现的每个角色名都要原样写进提示词——名字对不上，清单里的图就落不到这个角色身上。
 - 不写 @图片/@视频/@音频、参考图N 之类的素材编号，不提参考图，不声称看过图片。
 - 第一次写到某个角色时，可以带上身份和一两处最醒目的已登记外观（取自 characterReferences，不新增、不改写），不展开整段外观：附了参考图时长相以图为准，大段外观文字会和图打架；没附图时，这一两处就是视频模型仅有的文字依据。
@@ -184,7 +211,7 @@ export function shotPrompt(input) {
 四、收尾照 continuityOut 写结束状态：谁在哪里、处于什么状态；continuityOut 没写的位置不补。
 每个 beat 写到能执行为止；不复述整片故事、不堆质量形容词，不用“生成视频”等操作说明替代画面；场景风格只落实已给制作参数。用户关闭背景音乐时以“全片无背景音乐，只保留现场环境声与动作声。”逐字收尾（对白和角色人声照常保留）。
 ${artStyleShotRule(input)}只输出 {"videoPrompt":"完整中文自然语言提示词"}，不输出其他键、不修改任何分镜字段。
-冻结输入：${JSON.stringify(input)}`;
+冻结输入：${JSON.stringify(input)}${visualGuide ? "\n" + visualGuide : ""}`;
 }
 
 // 分镜写法（2026-10-20 换成全集版）：取自《天使降临到我身边》全 12 集的逐镜拆解（约 3660 镜），

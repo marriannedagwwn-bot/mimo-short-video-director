@@ -372,3 +372,58 @@ test("createShotVideoPrompt 针对 GeminiOmni 与 Veo 送出专属提示词，�
     assert.equal(liveResult.videoPrompt, goodPrompt);
   }
 });
+
+test("看图起草将画布连线对应的参考图发给写稿模型，带图重试并保留分镜约束", async () => {
+  const { connectedPromptImages, promptImagesDigest, samePromptImages } = await import("../public/shot-prompt-images.js");
+  const { workflow, plan } = await storyboardFixture();
+  const { shotId } = shotWithDialogueAndCharacters(plan);
+  const input = {plan, shotId, planDigest:"fixture", target:TARGET};
+  const projected = singleShotPromptInput(plan,shotId,TARGET);
+  const originalBeat = projected.shot.beats[0];
+  const originalCamera = "切至地毯高度低机位，固定。";
+  originalBeat.camera = originalCamera;
+  originalBeat.framing = "贴地中景，" + originalBeat.characters[0] + "从画面右侧入画，背景为落地窗。";
+  const cameraPrompt = shotPrompt(projected,{referenceRoles:["view"]});
+  assert.ok(cameraPrompt.includes(JSON.stringify({cutAndMotion:["切至","固定"],shotSizes:["中景"],actorPositions:[originalBeat.characters[0] + "从画面右侧入画"]})));
+  assert.ok(!cameraPrompt.includes(originalCamera));
+  assert.ok(shotPrompt(projected,{referenceRoles:["character"]}).includes(originalCamera));
+  assert.ok(cameraPrompt.includes('"camera":"以选定取景图的摄影机高度'));
+  assert.ok(!shotPrompt(projected,{referenceRoles:["character"]}).includes("storyboardEditingNotes"));
+  assert.equal(originalBeat.camera,originalCamera);
+  const {videoPrompt} = await workflow.createShotVideoPrompt(input);
+  const attach = (id, fields) => ({type:"image", id, home:shotId, targets:new Set([shotId]), ...fields});
+  const uri = n => "data:image/jpeg;base64,/9j/" + n;
+  const refs = [
+    attach("native",{slot:{type:"角色",name:"阿岚"},slotImage:uri("AQ==")}),
+    attach("pano",{asset:{name:"客厅",projection:"equirectangular",dataUrl:uri("Ag==")}}),
+    attach("view",{home:"A07",asset:{name:"A07-全景视角.png",dataUrl:uri("Aw==")}}),
+    attach("unlinked",{targets:new Set(["A99"]),asset:{dataUrl:uri("BA==")}}),
+    attach("removed",{removed:true,asset:{dataUrl:uri("BQ==")}}),
+    attach("pending",{type:"image"}), attach("text",{type:"text",text:"草稿"})
+  ];
+  const images = connectedPromptImages(new Map(refs.map(n=>[n.id,n])),shotId);
+  assert.deepEqual(images.map(i=>i.role),["character","panorama","view"]);
+  assert.ok(!samePromptImages(images,images.slice(1)));
+  const referenceImages = images.map(({role,name,url}) => ({role,name,dataUrl:url}));
+  const referenceImagesDigest = await promptImagesDigest(referenceImages);
+  assert.notEqual(referenceImagesDigest, await promptImagesDigest(referenceImages.map(i=>({...i,role:"image"}))));
+  assert.notEqual(referenceImagesDigest, await promptImagesDigest(referenceImages.map(i=>({...i,dataUrl:uri("CA==")}))));
+  assert.equal(await promptImagesDigest([]),"");
+  await assert.rejects(workflow.createShotVideoPrompt({...input,referenceImages,referenceImagesDigest}), /支持图片输入/);
+  const requests = scriptedClient(workflow,[{videoPrompt:"错稿"},{videoPrompt}]);
+  const result = await workflow.createShotVideoPrompt({...input,referenceImages,referenceImagesDigest});
+  assert.equal(requests.length,2);
+  for (const request of requests) {
+    assert.deepEqual(request.frames.map(f=>f.dataUrl),referenceImages.map(f=>f.dataUrl));
+    assert.match(request.frames[1].label,/720°.*客厅/);
+    assert.match(request.frames[2].label,/用户选定/);
+    assert.match(request.prompt,/正常透视/);
+    assert.match(request.prompt,/首次出镜就写出图上可见的头相对于身体的大小/);
+    assert.match(request.prompt,/视角决定摄影机高度、朝向/);
+    assert.match(request.prompt,/窗台和下方墙面/);
+    assert.ok(request.prompt.lastIndexOf("用户选定的视角决定") > request.prompt.indexOf("冻结输入："));
+    assert.doesNotMatch(request.prompt,/你也看不到这些图/);
+  }
+  assert.equal(result.referenceImagesDigest,referenceImagesDigest);
+  assert.ok(!JSON.stringify(result).includes("data:image"));
+});

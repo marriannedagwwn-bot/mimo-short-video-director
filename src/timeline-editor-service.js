@@ -5,6 +5,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { ProductionStateError } from "./production-lineage.js";
 import { replaceFile } from "./atomic-file.js";
+import { renderSubtitleCopy } from "./canvas-subtitles.js";
 import { GeminiClient } from "./gemini-client.js";
 import {
   TIMELINE_AI_ACTION_IDS,
@@ -1053,11 +1054,31 @@ export function createTimelineEditorService({
     return { ok: true, export: exportRecord };
   }
 
+  async function removeSubtitles(input) {
+    const ctx = await resolveContext(input);
+    const source = await resolveTrustedTimelineMediaPath({
+      url:input.url, videoOutputRoot:ctx.videoOutputRoot, videoPublicBasePath:ctx.videoPublicBasePath,
+      allowedExts:[".mp4",".mov",".webm"]
+    });
+    return renderSubtitleCopy(source, input.mode, input.region, file => store.withRunLock(ctx.projectId,ctx.runId,async () => {
+      await resolveContext(input);
+      const name = "subtitle-free-" + randomUUID() + ".mp4";
+      const dir = path.join(ctx.videoOutputRoot,"timeline-assets");
+      await fs.mkdir(dir,{recursive:true});
+      const dest = path.join(dir,name);
+      // The temporary encode and the Run can live on different volumes.
+      try { await fs.copyFile(file,dest); }
+      catch (error) { await fs.rm(dest,{force:true}); throw error; }
+      return {url:ctx.videoPublicBasePath + "/timeline-assets/" + name};
+    }));
+  }
+
   async function request(action, input = {}) {
     if (action === "load") return load(input);
     if (action === "save") return save(input);
     if (action === "probe") return probe(input);
     if (action === "upload-bgm") return uploadBgm(input);
+    if (action === "remove-subtitles") return removeSubtitles(input);
     if (action === "upload-video") return uploadVideo(input);
     if (action === "review") return review(input);
     if (action === "export") return exportVideo(input);

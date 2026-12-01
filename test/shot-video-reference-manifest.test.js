@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   buildReferenceManifestText,
+  resolveAuthoritativeShotVideoReferenceAssets,
   SHOT_VIDEO_CONTINUITY_PREVIOUS_SHOT_FRAMES
 } from "../src/shot-video-continuity.js";
 import { generateShotVideo, ShotVideoConfigError } from "../src/shot-video-generator.js";
@@ -13,6 +14,25 @@ const VIDEO_DIGEST = "b".repeat(64);
 const NO_MUSIC_SENTENCE = "全片无背景音乐，只保留现场环境声与动作声。";
 
 const image = (overrides) => ({ mediaType: "image", ...overrides });
+
+test("画布替换图、全景与取景图按实际入参顺序逐张绑定，用途不依赖上传文件名", () => {
+  const plan = {characterReferencePrompts:[{characterName:"刃"}], visualDesign:{locations:[{name:"客厅"}]}};
+  const upload = (imageRole, subjectName) => image({source:"upload", dataUrl:"data:image/png;base64,YQ==",
+    name:"误导的文件名.png", imageRole, subjectName, sourceCharacterName:"伪造", sourceLocationName:"伪造"});
+  const assets = [upload("view"),upload("character","刃"),upload("panorama"),upload("location","客厅"),upload("view"),upload("image")];
+  const resolved = resolveAuthoritativeShotVideoReferenceAssets(assets,plan);
+  const manifest = buildReferenceManifestText(resolved,{provider:"LibTV"});
+  for (const clause of [/参考图1 是用户选定的取景图/, /参考图2 是「刃」的角色参考图[^。]*头身比/,
+    /参考图3 是场景全景展开图/, /参考图4 是「客厅」的场景参考图/, /参考图5 是用户选定的取景图/, /参考图6 是用户上传的参考素材/]) {
+    assert.match(manifest,clause);
+  }
+  assert.doesNotMatch(manifest,/误导|伪造/);
+  assert.match(buildReferenceManifestText(resolved,{provider:"LocalH3"}), /<Picture 2> is the character reference for 刃.*head-to-body/);
+  assert.match(buildReferenceManifestText(resolved,{provider:"Veo"}), /第5张图是用户选定的取景图/);
+  for (const invalid of [upload("character","不存在"),upload("location","不存在"),upload("custom"),{...upload("view"),mediaType:"video"}]) {
+    assert.throws(()=>resolveAuthoritativeShotVideoReferenceAssets([invalid],plan),{code:"SHOT_VIDEO_IMAGE_BINDING_INVALID"});
+  }
+});
 
 test("参考素材清单按媒体类型编号，并把连续同源素材合并成区间", () => {
   assert.equal(buildReferenceManifestText([]), "");

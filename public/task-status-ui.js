@@ -9,7 +9,7 @@ const LABELS = Object.freeze({
   directorPipeline: "AI 导演", variants: "主题变体", fullStory: "完整剧情",
   animationPlan: "动画生产包",
   characterReferenceRefine: "人物参考精修", characterReferenceImages: "角色参考图",
-  locationReferenceImages: "场景参考图",
+  locationReferenceImages: "场景参考图", canvasPanorama: "720° 全景图",
   shotVideo: "镜头视频",
   // AI 导演第一步（2026-10-24）：本机去配乐与转写，不调模型。
   sourceTranscript: "去配乐与转写"

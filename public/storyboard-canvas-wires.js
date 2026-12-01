@@ -7,7 +7,7 @@ export function createWireRenderer(svg) {
 
   return function draw(segments) {
     const remaining = new Set(wires.keys());
-    for (const {key, d, className = "", flowing = false} of segments) {
+    for (const {key, d, className = "", flowing = false, cuttable = false} of segments) {
       remaining.delete(key);
       let wire = wires.get(key);
       if (!wire) {
@@ -17,11 +17,21 @@ export function createWireRenderer(svg) {
         group.style.setProperty("--sc-flow-delay", -(nextPathId % 7) * .23 + "s");
         group.append(path);
         svg.append(group);
-        wire = {group, path, light:null};
+        let hit;
+        if (cuttable) {
+          hit = element("path");
+          hit.classList.add("sc-wire-hit");
+          hit.dataset.link = key;
+          group.append(hit);
+        }
+        wire = {group, path, hit, light:null};
         wires.set(key, wire);
       }
       const {group, path} = wire;
-      if (path.getAttribute("d") !== d) path.setAttribute("d", d);
+      if (path.getAttribute("d") !== d) {
+        path.setAttribute("d", d);
+        wire.hit?.setAttribute("d", d);
+      }
       if (group.getAttribute("class") !== className) group.setAttribute("class", className);
       if (flowing && !wire.light) {
         wire.light = element("g");

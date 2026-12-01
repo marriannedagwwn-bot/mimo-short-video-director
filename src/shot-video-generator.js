@@ -668,6 +668,7 @@ async function prepareAllReferenceArtifacts(referenceAssets, workDir) {
       sizeBytes: decoded.buffer.length,
       sha256: sha256Bytes(decoded.buffer),
       source: String(asset.source || "upload").trim() || "upload",
+      ...(asset.imageRole ? { imageRole: asset.imageRole, ...(asset.cameraBeat ? {cameraBeat:asset.cameraBeat} : {}) } : {}),
       sourceCharacterName: String(asset.sourceCharacterName || "").trim(),
       sourceLocationName: String(asset.sourceLocationName || "").trim()
     };

@@ -1,4 +1,5 @@
-import { canvasCreditCheck } from "./libtv-credits.js";
+import { cameraSource, panoramaAsset } from "./canvas-panorama.js";
+import { canvasCreditCheck, creditDecision, queryLibTvCredits } from "./libtv-credits.js";
 import { classifyShotVideoToast, createCanvasToastController } from "./canvas-toast.js";
 import { canvasParameterSummary, closeCanvasModelMenu, mediaModelIcon, refreshCanvasParameterMenu, showCanvasModelMenu, showCanvasParameterMenu } from "./canvas-model-menu.js";
 import {
@@ -7,6 +8,7 @@ import {
 } from "./storyboard-plan.js";
 import { canvasRequest, canvasWriter, captureCanvas, restoreCanvas } from "./storyboard-canvas-draft.js";
 import { canvasDefaultNodes } from "./storyboard-canvas.js";
+import { connectedPromptImages, preparePromptImages, promptImageRoles, promptImagesDigest, samePromptImages } from "./shot-prompt-images.js";
 import { composedShotPrompt, shotNodeInputs } from "./storyboard-material-nodes.js";
 import { storyboardCanvasHtml, mountStoryboardCanvas } from "./storyboard-canvas.js";
 import { renderStoryboard } from "./storyboard-render.js";
@@ -4688,10 +4690,15 @@ function renderStoryboardCanvasPage(data, variantId) {
       settings: [shotVideoSetting().model || shotVideoProviderLabel(), canvasVideoRatio(data),
         shotVideoResolutionState().selected, formatShotDurationSeconds(shotFrameContext(id)?.shot),
         elements.shotVideoCount.value + " 条"].filter(Boolean).join(" · "),
-      assets: allReferenceAssetDescriptors(id).map(asset => asset.name),
+      assets: allReferenceAssetDescriptors(id).map(asset => asset.imageRole
+        ? [promptImageRoles[asset.imageRole], asset.subjectName, asset.name].filter(Boolean).join(" · ") : asset.name),
       prompt: currentShotInputPrompt()
     }),
     materialTools: {
+      removeSubtitles: options => canvasRequest("timeline/remove-subtitles",{
+        projectId:state.production.projectId,runId:materialView.runId,variantId,
+        revision:state.production.artifacts[animationPlanArtifactId(variantId)]?.revision,...options
+      }),
       locked: target => (target && typeof target === "object"
         ? isMaterialNodeLocked(target, variantId)
         : target ? isShotVideoRunning(target, variantId) : false),
@@ -4970,10 +4977,53 @@ function canvasImageTools(plan, variantId) {
       source:"upload",mediaType:"image",name:image.filename || "参考图",dataUrl:await urlToDataUrl(image.url)
     })));
     assertPlanProductionContextCurrent(productionContext);
+    if (task.kind === "canvasPanorama") return [await panoramaAsset(candidates[0])];
     return candidates;
   }
   return {
     choices,
+    viewAspectRatio: () => canvasVideoRatio(plan),
+    loadCameraSource(node, url) {
+      const target = `canvasPanorama:${variantId}:${node.id}`;
+      const task = latestTaskForTarget(state.taskSnapshots, {kinds:["canvasPanorama"],artifactId:target});
+      const revision = state.production.artifacts[animationPlanArtifactId(variantId)]?.revision;
+      const matchesPlan = task?.status === "completed" && task.frozenDependencies?.some(dep =>
+        dep.artifactId === animationPlanArtifactId(variantId) && dep.revision === revision);
+      const original = matchesPlan && task.progress?.results?.find(row => row.status !== "error" && row.url);
+      return cameraSource(url,node.asset,original?.url);
+    },
+    async chooseCameras(source,shotId,requests,sheets) {
+      const scope=currentPlanProductionContext(variantId);
+      const url=source.asset.dataUrl;
+      const hash=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(url));
+      const sourceKey=Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,"0")).join("");
+      await canvasView.writer?.flush();
+      const result=await canvasRequest("choose-cameras",withModelOverrides({projectId:scope.projectId,runId:scope.runId,
+        variantId,revision:scope.planRevision,nodeId:source.id,shotId,sourceKey,requests,sheets}));
+      assertPlanProductionContextCurrent(scope);
+      return result;
+    },
+    panoramaModel:imageGenerationSetting,
+    async panoramaQuote(setting) {
+      if (setting.provider !== "LibTV") return null;
+      const quote=await queryLibTvCredits(state.providers?.LibTV?.billingAccount,
+        {type:"image",model:setting.model,ratio:"16:9",count:1,resolution:"",reference:true});
+      const decision=creditDecision(quote,true);
+      if (!decision.allowed) throw Error(decision.error || "生成全景图的积分不足。");
+      return decision.cost;
+    },
+    async generatePanorama(url,node,setting) {
+      const scope = currentPlanProductionContext(variantId);
+      const referenceImageDataUrl = url.startsWith("data:") ? url : await urlToDataUrl(url);
+      assertPlanProductionContextCurrent(scope);
+      const {task} = await createDurableTask("canvasPanorama",{variantId,nodeId:node.id,
+        productionContext:scope,referenceImageDataUrl,modelOverrides:{imageGeneration:setting}});
+      node.imageTaskId=task.taskId;
+      markCanvasChanged();
+      const done=await waitForDurableTask(task);
+      assertPlanProductionContextCurrent(scope);
+      return imageResult(done);
+    },
     result:imageResult, parameters,
     refreshCredits: () => { if (canvasBilling) void canvasBilling.refresh(); },
     billingSpec(node) {
@@ -4985,12 +5035,14 @@ function canvasImageTools(plan, variantId) {
         reference:ref?.type === "角色" && Boolean(node.asset?.dataUrl || node.slotImage)};
     },
     task(node) {
-      const task = state.taskSnapshots[node.imageTaskId];
+      const panoramaTarget = `canvasPanorama:${variantId}:${node.id}`;
+      const task = state.taskSnapshots[node.imageTaskId] || (node.custom && !node.asset && !node.error
+        ? latestTaskForTarget(state.taskSnapshots,{kinds:["canvasPanorama"],artifactId:panoramaTarget}) : null);
       if (!task) return null;
       const ref = node.slot || choices[node.choice || 0];
       const subject = choices.find(r => r.type === ref?.type && r.name === ref.name);
-      if (!subject) return null;
-      const target = `${subject.type === "角色" ? "characterImages" : "locationImages"}:${variantId}:${subject.index}`;
+      if (!subject && task.kind !== "canvasPanorama") return null;
+      const target = task.kind === "canvasPanorama" ? panoramaTarget : `${subject.type === "角色" ? "characterImages" : "locationImages"}:${variantId}:${subject.index}`;
       const planRevision = state.production.artifacts[animationPlanArtifactId(variantId)]?.revision;
       if (!task.targetArtifactIds?.includes(target) || !task.frozenDependencies?.some(d => d.artifactId === animationPlanArtifactId(variantId) && d.revision === planRevision)) return null;
       return {task,active:isActiveTask(task)};
@@ -5988,11 +6040,21 @@ function currentStoryboardPromptKey(context) {
     target: shotPromptTarget(shotVideoSetting()), writer: shotVideoPromptWriterSetting() });
 }
 
-function cachedStoryboardPrompt(context) {
+function currentPromptImages(context) {
+  const nodes = storyboardCanvas && canvasView?.variantId === context.variant.id ? canvasView.nodes : null;
+  return connectedPromptImages(nodes, context.shot.shotId);
+}
+
+function cachedStoryboardPrompt(context, digest) {
+  if (storyboardCanvas && digest === undefined) {
+    const images = currentPromptImages(context);
+    const verified = canvasView?.promptImageSnapshots?.get(context.shot.shotId);
+    digest = !images.length ? "" : samePromptImages(verified?.images,images) ? verified.digest : null;
+  }
   const productionContext = currentPlanProductionContext(context.variant.id);
   const cached = state.shotVideoPrompts?.[storyboardPromptArtifactId(context.variant.id, context.shot.shotId)];
   const target = shotPromptTarget(shotVideoSetting()), writer = shotVideoPromptWriterSetting();
-  return storyboardPromptMatches(cached, { planDigest: productionContext.planDigest,
+  return (!storyboardCanvas || (cached?.referenceImagesDigest || "") === digest) && storyboardPromptMatches(cached, { planDigest: productionContext.planDigest,
     provider: target.provider, model: target.model, textProvider: writer.provider, textModel: writer.model,
     textThinkingLevel: writer.thinkingLevel || "" }) ? cached : null;
 }
@@ -6002,20 +6064,37 @@ async function requestStoryboardShotPrompt(context, regenerate = false) {
   if (storyboardPromptRequests.has(key)) return storyboardPromptRequests.get(key);
   const productionContext = currentPlanProductionContext(context.variant.id);
   const artifactId = storyboardPromptArtifactId(context.variant.id, context.shot.shotId);
-  const cached = !regenerate && cachedStoryboardPrompt(context);
-  if (cached) return cached;
+  const shotId = context.shot.shotId;
+  if (storyboardCanvas?.imagePending(shotId)) throw Error("本镜连接的图片正在准备，请等图片就绪后再起草。");
+  const images = currentPromptImages(context);
+  const assertInputsCurrent = () => {
+    assertPlanProductionContextCurrent(productionContext);
+    if (key !== currentStoryboardPromptKey(context) || !samePromptImages(images,currentPromptImages(context))) {
+      throw Error("本镜的参考图或模型设置已变化，请按当前连线重新起草。");
+    }
+  };
   const target = shotPromptTarget(shotVideoSetting());
   const pending = (async () => {
+    const referenceImages = await preparePromptImages(images);
+    const digest = await promptImagesDigest(referenceImages);
+    assertInputsCurrent();
+    if (canvasView && storyboardCanvas) {
+      canvasView.promptImageSnapshots ||= new Map();
+      canvasView.promptImageSnapshots.set(shotId, {images,digest});
+    }
+    const cached = !regenerate && cachedStoryboardPrompt(context,digest);
+    if (cached) return cached;
     const created = await createDurableTask("shotVideoPrompt", withModelOverrides({
       variantId: context.variant.id, shotId: context.shot.shotId, productionContext,
+      ...(referenceImages.length ? {referenceImages} : {}),
       videoProvider: target.provider, videoModel: target.model
     }));
     const task = await waitForDurableTask(created.task);
     recordStageUsage(task.usage);
     const run = await reloadActiveProductionRun(productionContext, { preserveSelectedVariant: true });
-    assertPlanProductionContextCurrent(productionContext);
+    assertInputsCurrent();
     const entry = run.latestArtifacts?.[artifactId];
-    if (entry?.lineage?.status !== "current") throw new Error("本镜提示词已失效，请重新生成。");
+    if (entry?.lineage?.status !== "current" || (entry.content?.referenceImagesDigest || "") !== digest) throw new Error("本镜提示词已失效，请重新生成。");
     return entry.content;
   })();
   storyboardPromptRequests.set(key, pending);
@@ -6566,6 +6645,7 @@ function allReferenceAssetDescriptors(shotId, formState = state.shotVideoGenerat
           sizeBytes: 0,
           durationSeconds: 0,
           source: "character_reference",
+          ...(storyboardCanvas ? { imageRole: "character", subjectName: reference.characterName } : {}),
           // 服务端仍会用 Plan 解析结果覆写这个值，这里只是让本地描述符与之一致。
           sourceCharacterName: reference.characterName || ""
         });
@@ -6598,16 +6678,27 @@ function allReferenceAssetDescriptors(shotId, formState = state.shotVideoGenerat
         sizeBytes: 0,
         durationSeconds: 0,
         source: "location_reference",
+        ...(storyboardCanvas ? { imageRole: "location", subjectName: reference.locationName } : {}),
         // 服务端按分镜覆写这个值，这里只是让本地描述符与之一致。
         sourceLocationName: reference.locationName
       });
     }
   }
-  assets.push(...uploads.filter(a => (a.slotType !== "角色" || formState?.includeCharacterReferences)
-    && (a.slotType !== "场景" || formState?.includeLocationReferences)));
+  for (const asset of uploads) {
+    if ((asset.slotType === "角色" && !formState?.includeCharacterReferences)
+      || (asset.slotType === "场景" && !formState?.includeLocationReferences)) continue;
+    const slotRole = { "角色": "character", "场景": "location" }[asset.slotType];
+    assets.push(asset.mediaType === "image" && !asset.imageRole && slotRole
+      ? { ...asset, imageRole: slotRole, subjectName: asset.slotName } : asset);
+  }
+  return uniqueReferenceAssets(assets);
+}
+
+function uniqueReferenceAssets(assets) {
   const seen = new Set();
   return assets.filter((asset) => {
-    const identity = asset.dataUrl || asset.url || `${asset.source}:${asset.name}:${asset.id}`;
+    const content = asset.dataUrl || asset.url || `${asset.source}:${asset.name}:${asset.id}`;
+    const identity = asset.imageRole ? JSON.stringify([asset.imageRole, asset.subjectName || "", asset.cameraBeat, content]) : content;
     if (seen.has(identity)) return false;
     seen.add(identity);
     return true;
@@ -6674,7 +6765,7 @@ async function addShotVideoReferenceFiles(files, slot = null) {
     state.shotVideoGeneration.referenceAssets = candidateAssets;
     if (slot && storyboardCanvas) {
       const node = [...canvasView.nodes.values()].find(n=>n.home===state.shotVideoGeneration.shotId && n.slot?.type===slot.type && n.slot.name===slot.name);
-      if (node) { node.asset=null; node.targets.add(node.home); }
+      if (node) { delete node.removed; node.asset=null; node.targets.add(node.home); }
     }
     if (slot?.type === "角色") state.shotVideoGeneration.includeCharacterReferences = elements.shotVideoIncludeCharacterReferences.checked = true;
     if (slot?.type === "场景") state.shotVideoGeneration.includeLocationReferences = elements.shotVideoIncludeLocationReferences.checked = true;
@@ -6904,15 +6995,10 @@ async function collectAllReferenceAssets(shotId, precomputedDescriptors = null) 
     dataUrl: asset.dataUrl || await urlToDataUrl(asset.url),
     sizeBytes: Number(asset.sizeBytes) || 0,
     durationSeconds: Number(asset.durationSeconds) || 0,
-    source: asset.source || "upload"
+    source: asset.source || "upload",
+    ...(asset.imageRole ? { imageRole: asset.imageRole, subjectName: asset.subjectName, cameraBeat: asset.cameraBeat } : {})
   })));
-  const seen = new Set();
-  const unique = assets.filter((asset) => {
-    if (seen.has(asset.dataUrl)) return false;
-    seen.add(asset.dataUrl);
-    return true;
-  });
-  return unique;
+  return uniqueReferenceAssets(assets);
 }
 
 function renderShotVideoModalResults() {
@@ -7761,7 +7847,7 @@ function updateTaskSnapshot(task, { render = true } = {}) {
   if (task?.projectId !== state.production.projectId || task?.runId !== state.production.runId) return;
   if (!rememberTaskSnapshot(state.taskSnapshots, task)) return;
   applyTaskMediaStatus(task, { render });
-  if (render && ["shotVideoPrompt","characterReferenceImages","locationReferenceImages"].includes(task.kind)) storyboardCanvas?.refreshJobs();
+  if (render && ["shotVideoPrompt","characterReferenceImages","locationReferenceImages","canvasPanorama"].includes(task.kind)) storyboardCanvas?.refreshJobs();
   if (render) {
     syncDirectorTaskStatus();
     syncStoryTaskStatus();

@@ -1,3 +1,4 @@
+import {beatForCamera,rangeLabel} from "../public/shot-camera.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
@@ -158,6 +159,21 @@ export function resolveAuthoritativeShotVideoReferenceAssets(referenceAssets, pl
       );
     }
     const dataUrl = String(asset?.dataUrl || "").trim();
+    if (source === "upload" && asset.imageRole !== undefined) {
+      const role = asset.imageRole;
+      if (asset.cameraBeat !== undefined && (role !== "view" || !beatForCamera(plan.shotPlan?.find(s=>s.shotId===shot.shotId),asset.cameraBeat))) {
+        throw new ProductionStateError("机位图的时间段与当前视频分镜不符。",{code:"SHOT_VIDEO_IMAGE_BINDING_INVALID",httpStatus:400});
+      }
+      const character = role === "character" && characterReferences.find(r => r.characterName === asset.subjectName);
+      const location = role === "location" && plan.visualDesign?.locations?.find(r => r.name === asset.subjectName);
+      if (asset.mediaType !== "image" || !dataUrl.startsWith("data:image/")
+        || !["character","location","panorama","view","image"].includes(role)
+        || (role === "character" && !character) || (role === "location" && !location)) {
+        throw new ProductionStateError(`referenceAssets[${index}] 的图片用途无效，角色与地点须对应当前分镜中的登记名。`,
+          { code: "SHOT_VIDEO_IMAGE_BINDING_INVALID", httpStatus: 400 });
+      }
+      return { ...asset, source, sourceCharacterName: character?.characterName || "", sourceLocationName: location?.name || "" };
+    }
     if (source === DIALOGUE_DRIVE_AUDIO_SOURCE) {
       const declaredType = String(asset?.mediaType || "audio").trim().toLowerCase();
       if (declaredType !== "audio" || !/^data:audio\//iu.test(dataUrl)) {
@@ -420,7 +436,7 @@ function unsafePreviousVideoError() {
 //
 // 只允许使用受控来源枚举、Plan 权威的 sourceCharacterName 和 lineage 解析出的
 // sourceShotId。**绝不能**写入 upload 素材的 name/logicalName——那是原始用户
-// 文件名，是这条链路上唯一的注入面。上传素材一律只写「用户上传的参考素材」。
+// 文件名。画布上传只通过已校验的用途与 Plan 登记名表明身份。
 const REFERENCE_MEDIA_WORDS = Object.freeze({
   image: "参考图",
   video: "参考视频",
@@ -434,6 +450,14 @@ const CONTROL_CHARACTER_PATTERN = /[\p{Cc}\p{Cf}]/gu;
 function manifestSafeTerm(value, maxLength) {
   // Plan 权威值仍然过一遍消毒：控制字符和超长内容不该进提示词。
   return String(value || "").replace(CONTROL_CHARACTER_PATTERN, "").trim().slice(0, maxLength);
+}
+
+function manifestSource(artifact) {
+  if (artifact.source === "upload" && artifact.mediaType === "image") {
+    if (artifact.imageRole === "character") return "character_reference";
+    if (artifact.imageRole === "location") return "location_reference";
+  }
+  return artifact.source;
 }
 
 function manifestGroupKey(artifact = {}) {
@@ -450,10 +474,13 @@ function manifestClause(artifact, label, {
   hasCharacterReference = false,
   hasLocationReference = false,
   endLabel = "",
+  hasView = false,
   googleOrdered = false
 } = {}) {
-  const source = String(artifact.source || "");
+  const source = manifestSource(artifact);
   const gap = googleOrdered ? "" : " ";
+  if (source === "upload" && artifact.imageRole === "view") return `${label}${gap}是用户选定的取景图${artifact.cameraBeat ? "，仅用于第"+rangeLabel(artifact.cameraBeat)+"这一段" : ""}：匹配图中的机位高度、朝向和透视构图，保留建筑边界、离地高度及前后遮挡`;
+  if (source === "upload" && artifact.imageRole === "panorama") return `${label}${gap}是场景全景展开图，用于对照房间布局与物件方位，成片使用正常透视`;
   if ([PREVIOUS_SHOT_FRAME_SOURCE, SHOT_VIDEO_CONTINUITY_PREVIOUS_SHOT_FRAMES].includes(source)) {
     const shotId = manifestSafeTerm(artifact.sourceShotId, 16) || "上一镜";
     // 五张帧里只有最后一张是「上一镜结束时的状态」，另外四张是过程。抽帧按
@@ -489,6 +516,7 @@ function manifestClause(artifact, label, {
   if (source === "location_reference") {
     const name = manifestSafeTerm(artifact.sourceLocationName, 40);
     const subject = name ? `「${name}」` : "本镜地点";
+    if (hasView) return `${label}${gap}是${subject}的场景参考图，用于辨认环境与陈设；机位和可见建筑细节以选定取景图为准`;
     if (googleOrdered) {
       return `${label}是${subject}的环境参考图：只采用其中的固定房屋、门、墙、围栏、树木与光线氛围；镜头角度和景别按本镜描述，不要照抄它的构图和道路透视方向，也不要保留图里原本出现的人物、无关空车或临时摆件`;
     }
@@ -496,14 +524,10 @@ function manifestClause(artifact, label, {
   }
   if (source === "character_reference") {
     const name = manifestSafeTerm(artifact.sourceCharacterName, 40);
-    if (googleOrdered) {
-      return name
-        ? `${label}是「${name}」的角色参考图，是该角色长相与服装的唯一依据（只采用角色外观与服装，不要保留三视图或白底排版）`
-        : `${label}是角色参考图，是该角色长相与服装的唯一依据（只采用角色外观与服装，不要保留三视图或白底排版）`;
-    }
-    return name
-      ? `${label} 是「${name}」的角色参考图，是该角色长相与服装的唯一依据`
-      : `${label} 是角色参考图，是角色长相与服装的唯一依据`;
+    const subject = name ? `「${name}」的` : "";
+    if (artifact.imageRole === "character") return `${label}${gap}是${subject}角色参考图，是该角色长相与服装的唯一依据；全程保持图示头身比、四肢长短与服装轮廓，不要保留三视图或白底排版`;
+    const scope = googleOrdered ? "（只采用角色外观与服装，不要保留三视图或白底排版）" : "";
+    return `${label}${gap}是${subject}角色参考图，是${name || googleOrdered ? "该角色" : "角色"}长相与服装的唯一依据${scope}`;
   }
   // 参考音频只说「用于保持音色」是不够的，实测会被当成可以直接播放的素材。
   //
@@ -544,10 +568,12 @@ function h3ReferenceTag(mediaType, first, last) {
 
 function h3ManifestClause(artifact, label, {
   hasCharacterReference = false,
-  hasLocationReference = false,
+  hasLocationReference = false, hasView = false,
   endLabel = ""
 } = {}) {
-  const source = String(artifact.source || "");
+  const source = manifestSource(artifact);
+  if (source === "upload" && artifact.imageRole === "view") return `${label} is the selected camera view${artifact.cameraBeat ? ` for seconds ${artifact.cameraBeat.startSeconds}–${artifact.cameraBeat.endSeconds} only` : ""}; match its camera height, direction, perspective, framing and visible architectural boundaries above the floor`;
+  if (source === "upload" && artifact.imageRole === "panorama") return `${label} is an unwrapped panorama for room layout and object positions; render with normal perspective`;
   if ([PREVIOUS_SHOT_FRAME_SOURCE, SHOT_VIDEO_CONTINUITY_PREVIOUS_SHOT_FRAMES].includes(source)) {
     const shotId = manifestSafeTerm(artifact.sourceShotId, 16) || "previous shot";
     const continuation = endLabel
@@ -559,11 +585,12 @@ function h3ManifestClause(artifact, label, {
   }
   if (source === "location_reference") {
     const name = manifestSafeTerm(artifact.sourceLocationName, 40);
+    if (hasView) return `${label} is the environment reference for ${name || "the scene"}; the selected view determines framing and visible architectural details`;
     return `${label} is the environment reference for ${name || "the scene"} (fixed architecture, doors, walls, trees, and lighting mood only; use this shot's camera angle and exclude stray figures)`;
   }
   if (source === "character_reference") {
     const name = manifestSafeTerm(artifact.sourceCharacterName, 40);
-    return `${label} is the character reference for ${name || "the character"} (sole authority for identity and costume)`;
+    return `${label} is the character reference for ${name || "the character"} (sole authority for identity, head-to-body ratio, limb lengths, silhouette and costume)`;
   }
   if (source === DIALOGUE_DRIVE_AUDIO_SOURCE) {
     return `${label} is the primary original dialogue audio track to copy verbatim (fully_copy)`;
@@ -598,11 +625,12 @@ export function buildReferenceManifestText(inputArtifacts = [], options = {}) {
   // 只有本次确实带了角色参考图，才让抽帧把外观权威让给它——否则等于指向一个
   // 不存在的素材，反而让模型无所适从。
   const hasCharacterReference = numbered.some(
-    (entry) => String(entry.artifact?.source || "") === "character_reference"
+    (entry) => manifestSource(entry.artifact) === "character_reference"
   );
   const hasLocationReference = numbered.some(
-    (entry) => String(entry.artifact?.source || "") === "location_reference"
+    (entry) => manifestSource(entry.artifact) === "location_reference"
   );
+  const hasView = numbered.some(({artifact}) => artifact.source === "upload" && artifact.imageRole === "view");
 
   const clauses = [];
   const h3DriveAudioTags = [];
@@ -617,7 +645,7 @@ export function buildReferenceManifestText(inputArtifacts = [], options = {}) {
       }
       clauses.push(h3ManifestClause(run.artifact, label, {
         hasCharacterReference,
-        hasLocationReference,
+        hasLocationReference, hasView,
         endLabel
       }));
     } else {
@@ -631,7 +659,7 @@ export function buildReferenceManifestText(inputArtifacts = [], options = {}) {
         : (googleOrdered ? googleOrderedReferenceLabel(run.mediaType, run.last, run.last) : `${word}${run.last}`);
       clauses.push(manifestClause(run.artifact, label, {
         hasCharacterReference,
-        hasLocationReference,
+        hasLocationReference, hasView,
         endLabel,
         googleOrdered
       }));
@@ -640,7 +668,7 @@ export function buildReferenceManifestText(inputArtifacts = [], options = {}) {
   };
   for (const entry of numbered) {
     const key = manifestGroupKey(entry.artifact);
-    if (run && run.key === key && entry.index === run.last + 1) {
+    if (run && !run.artifact.imageRole && !entry.artifact.imageRole && run.key === key && entry.index === run.last + 1) {
       run.last = entry.index;
       continue;
     }

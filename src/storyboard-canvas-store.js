@@ -62,7 +62,7 @@ function validateDraft(draft, shots) {
       || draft.prompts.some(row => !Array.isArray(row) || typeof row[0] !== "string" || typeof row[1]?.text !== "string")) fail("镜头位置或提示词无效。");
 }
 
-export function createCanvasStore(store, workspaces) {
+export function createCanvasStore(store, workspaces, chooseCameras) {
   async function list() {
     const canvases = [];
     for (const project of await directories(store.rootDir)) {
@@ -93,8 +93,30 @@ export function createCanvasStore(store, workspaces) {
       if (manifest.latest[artifactId] !== revision || artifact?.status !== "current") fail("分镜版本已变化，请重新打开画布。",409);
       return {manifest,artifact};
     };
-    const {manifest} = await getPlan();
+    const {manifest, artifact} = await getPlan();
     const workspaceId = manifest.metadata?.browserWorkspaceId;
+    if (action === "choose-cameras") {
+      const checkSource = async () => {
+        const record = await readDraft(file);
+        const source = record?.draft.nodes.find(node => node.id === input.nodeId &&
+          node.type === "image" && !node.removed && node.targets.includes(input.shotId));
+        const data = source?.asset?.dataUrl;
+        // Inline images are stored by digest; generated media can also be stored by URL.
+        const key = typeof data === "string" ? createHash("sha256").update(data).digest("hex") : data?.canvasMedia;
+        if (record?.revision !== revision || source?.asset?.projection !== "equirectangular" ||
+            !hashPattern.test(input.sourceKey || "") || input.sourceKey !== key) {
+          fail("本镜连接的全景图已变化，请重新选取。", 409);
+        }
+      };
+      await checkSource();
+      const plan = await store.readArtifactContent(manifest, artifact);
+      const shot = plan.shotPlan.find(row => row.shotId === input.shotId);
+      if (!shot) fail("当前分镜中找不到这个镜头。");
+      const choices = await chooseCameras(shot, input);
+      await getPlan();
+      await checkSource();
+      return {choices};
+    }
     if (action === "load") {
       const record = await readDraft(file);
       const media = {};

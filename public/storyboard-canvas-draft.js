@@ -6,6 +6,7 @@ export function captureCanvas(view, prompts) {
     offsets:[...(view.offsets || [])], groups:(view.groups || []).map(ids=>[...ids]), prompts:[...prompts],
     nodes:[...(view.nodes?.values() || [])].map(n => ({
       id:n.id, home:n.home, type:n.type, label:n.label, text:n.text, custom:n.custom,
+      ...(n.removed ? {removed:true} : {}),
       choice:n.choice, asset:n.asset, imageTaskId:n.imageTaskId, imagePrompt:n.imagePrompt, imageParameters:n.imageParameters, imageCandidates:n.imageCandidates,
       dx:n.dx, dy:n.dy, targets:[...n.targets]
     }))};
@@ -22,13 +23,17 @@ export function restoreCanvas(view, draft, plan, prompts, seed) {
     const original = defaults.get(n.home).find(item => item.id === n.id);
     if (!original && !n.custom) continue;
     const node = original || {id:n.id,home:n.home,type:n.type,label:n.label,custom:true};
+    if (original && n.removed === true) {
+      nodes.set(n.id, {...original, removed:true, targets:new Set()});
+      continue;
+    }
     nodes.set(n.id,{...node,text:n.text,choice:n.choice,asset:n.asset,imageTaskId:n.imageTaskId,imagePrompt:n.imagePrompt, imageParameters:n.imageParameters, imageCandidates:n.imageCandidates,
       dx:n.dx,dy:n.dy,targets:new Set(n.targets.filter(id => shots.has(id)))});
 
   }
   view.nodes = nodes;
   view.compactLayout = draft.layoutVersion === undefined;
-  const known = id=>nodes.has(id) || shots.has(id);
+  const known = id=>(nodes.has(id) && !nodes.get(id).removed) || shots.has(id);
   view.groups=(draft.groups || []).map(group=>group.filter(known)).filter(group=>group.length>1);
   view.offsets = new Map(draft.offsets.filter(([id]) => shots.has(id)));
   if (shots.has(draft.shotId)) {
@@ -36,7 +41,7 @@ export function restoreCanvas(view, draft, plan, prompts, seed) {
     Object.assign(view,{x:draft.x,y:draft.y,scale:draft.scale,tab:draft.tab,
       viewportWidth:draft.viewportWidth,viewportHeight:draft.viewportHeight});
     view.deselected = draft.deselected === true;
-    view.materialId = !view.deselected && nodes.has(draft.materialId) ? draft.materialId : null;
+    view.materialId = !view.deselected && nodes.has(draft.materialId) && !nodes.get(draft.materialId).removed ? draft.materialId : null;
   }
   for (const [key,value] of draft.prompts) if (shots.has(value.shotId)) prompts.set(key,value);
 }

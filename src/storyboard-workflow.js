@@ -1,3 +1,5 @@
+import {rangeLabel} from "../public/shot-camera.js";
+import { promptImageRoles } from "../public/shot-prompt-images.js";
 import { hasFullStoryCharacterRegistry } from "../public/full-story-format.js";
 import { STORYBOARD_PLAN_VERSION, SHOT_VIDEO_PROMPT_VERSION, storyboardShotCharacterNames } from "../public/storyboard-plan.js";
 import { storyDurationWindow } from "../public/story-duration.js";
@@ -90,7 +92,7 @@ function storyboardPipelineFailure(error, rejections = []) {
   });
 }
 
-async function call(workflow, settings, stage, prompt, validate, { systemPrompt = storyboardSystem, telemetry = null, responseSchema = null, claudeResponseSchema = null, onStep = null, retryPromptFor = storyboardRetryPrompt } = {}) {
+async function call(workflow, settings, stage, prompt, validate, { systemPrompt = storyboardSystem, frames = [], telemetry = null, responseSchema = null, claudeResponseSchema = null, onStep = null, retryPromptFor = storyboardRetryPrompt } = {}) {
   await onStep?.(stage);
   const rejections = [];
   const record = stageAttemptRecorder(workflow, stage);
@@ -100,7 +102,7 @@ async function call(workflow, settings, stage, prompt, validate, { systemPrompt 
   try {
     return await workflow.modelCallCoordinator.runJson({
       client: settings.client, provider: settings.provider, stage,
-      request: { prompt, systemPrompt, model: settings.model, maxCompletionTokens: settings.maxCompletionTokens, requestTimeoutMs: settings.requestTimeoutMs,
+      request: { prompt, systemPrompt, ...(frames.length ? { frames } : {}), model: settings.model, maxCompletionTokens: settings.maxCompletionTokens, requestTimeoutMs: settings.requestTimeoutMs,
         ...(settings.thinkingLevel ? { thinkingLevel: settings.thinkingLevel } : {}),
         ...(responseSchema ? { responseSchema } : {}), ...(claudeResponseSchema ? { claudeResponseSchema } : {}) },
       maxProviderCalls: STORYBOARD_PROVIDER_CALL_BUDGET,
@@ -442,6 +444,12 @@ export async function createSingleShotPrompt(workflow, input) {
   const hasShotPromptOverride = Boolean(input?.modelOverrides?.shotVideoPrompt || input?.modelSelection?.shotVideoPrompt);
   const useShotPromptStage = workflow.hasExplicitShotVideoPromptDefault !== false || hasShotPromptOverride;
   const settings = workflow.resolveStage(useShotPromptStage ? "shotVideoPrompt" : "animationPlan", input);
+  const images = input.referenceImages || [];
+  if (images.length && (!workflow.hasLiveClient || settings.provider === "DeepSeek")) {
+    throw new InputError("本镜连接了参考图。请在模型设置中为「单镜视频提示词」选择支持图片输入的写稿模型。");
+  }
+  const timedViews = images.filter(i=>i.role==="view" && i.cameraBeat).map(i=>i.cameraBeat);
+  const frames = images.map(({role, name, dataUrl, cameraBeat}) => ({label: `${promptImageRoles[role]}${cameraBeat ? " · 专用于 "+rangeLabel(cameraBeat) : ""} · ${name}`, dataUrl}));
   let result;
   if (!workflow.hasLiveClient) {
     result = { videoPrompt: demoShotVideoPrompt(projected) };
@@ -449,13 +457,16 @@ export async function createSingleShotPrompt(workflow, input) {
     if (demoIssue) throw new Error(`演示模式的单镜提示词没有通过校验：${demoIssue.reason}`);
   } else {
     workflow.assertStageClient(settings, "单镜视频提示词");
-    result = await call(workflow, settings, "shotVideoPrompt", shotPrompt(projected), value => {
+    result = await call(workflow, settings, "shotVideoPrompt", shotPrompt(projected, {referenceRoles: images.map(image => image.role), timedViews}), value => {
       // 一次报出全部问题（2026-10-12 起）：两次调用的预算里，第二次要能把漏写的台词、角色名一并补齐，
       // 只报第一条时第二次可能补了这条又漏那条。判据写在 shotVideoPromptViolations，一句话修改共用。
       const issues = shotVideoPromptViolations(value, projected);
       if (issues.length) throw new OutputContractError(issues.map(entry => entry.reason).join("；"), issues);
       return value;
-    }, { retryPromptFor: shotPromptRetryPrompt });
+    }, { frames, retryPromptFor: shotPromptRetryPrompt,
+      ...(images.some(image => image.role === "view") ? {
+        systemPrompt: timedViews.length ? storyboardSystem+"\n按每张取景图标明的时间段独立写出该段的机位、可见陈设与建筑边界。切换到下一段时换用它自己的机位；无对应图时遵照分镜。" : storyboardSystem + "\n用户选定的取景图决定开场与主要动作的机位。各段沿图中同一视线拍摄，可按切点取近。分镜中的表演、动作与台词仍须保留。"
+      } : {}) });
   }
   return {
     schemaVersion: SHOT_VIDEO_PROMPT_VERSION,
@@ -467,6 +478,7 @@ export async function createSingleShotPrompt(workflow, input) {
       model: settings.model,
       ...(settings.thinkingLevel ? { thinkingLevel: settings.thinkingLevel } : {})
     },
+    ...(images.length ? { referenceImagesDigest: input.referenceImagesDigest } : {}),
     videoPrompt: result.videoPrompt
   };
 }

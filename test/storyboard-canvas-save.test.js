@@ -100,3 +100,37 @@ test("确认刷新时在途写入后面仍有输入，会把最新草稿作为�
   assert.equal(calls[1].keepalive,true);
   finish(); await first; await writer.flush();
 });
+
+test("AI 取景只读取本镜当前的全景源，模型返回时连线或源已变就丢弃结果", async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "canvas-cameras-"));
+  t.after(() => fs.rm(dir,{recursive:true,force:true}));
+  const store = new ProductionStateStore({rootDir:dir});
+  const {projectId,runId} = await store.createRun();
+  const plan = minimalStoryboardPlan();
+  const {lineage} = await store.commitArtifact({projectId,runId,artifactType:"animationPlan",artifactId:"animationPlan:V1",
+    expectedCurrentRevision:null,requestId:"plan",dependencies:[],content:plan});
+  const shotId = plan.shotPlan[0].shotId;
+  const scope = {projectId,runId,variantId:"V1",revision:lineage.revision};
+  let calls = 0, duringSelection;
+  const api = createCanvasStore(store,null,async shot => {
+    assert.deepEqual(shot,plan.shotPlan[0]);
+    calls++;
+    await duringSelection?.();
+    return ["chosen"];
+  });
+  const {key} = await api.request("asset",{...scope,dataUrl:"data:image/png;base64,YQ=="});
+  const source = {id:"panorama",type:"image",home:shotId,text:"",label:"全景",targets:[shotId],
+    asset:{projection:"equirectangular",dataUrl:{canvasMedia:key}}};
+  const draft = {schema:1,shotId,x:0,y:0,scale:1,prompts:[],nodes:[source],offsets:[]};
+  let version = 0;
+  const save = async () => { ({version} = await api.request("save",{...scope,draft,version,requestId:randomUUID()})); };
+  const body = {...scope,nodeId:source.id,sourceKey:key,shotId};
+  await save();
+  assert.deepEqual(await api.request("choose-cameras",body),{choices:["chosen"]});
+  await assert.rejects(api.request("choose-cameras",{...body,sourceKey:"x"}),{httpStatus:409});
+  await assert.rejects(api.request("choose-cameras",{...body,shotId:"unlinked"}),{httpStatus:409});
+  assert.equal(calls,1);
+  duringSelection = async () => {source.targets=[];await save();};
+  await assert.rejects(api.request("choose-cameras",body),{httpStatus:409});
+  assert.equal(calls,2);
+});

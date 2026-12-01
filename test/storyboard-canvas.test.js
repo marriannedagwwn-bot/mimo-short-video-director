@@ -68,6 +68,12 @@ test("单镜用图替换本次请求对应的角色和场景，保留共用图�
   ];
   const imageUrls = () => app.allReferenceAssetDescriptors(shot.shotId).filter(a => a.mediaType === "image").map(a => a.dataUrl);
   assert.deepEqual([...imageUrls()], [image("Yw=="), image("ZA==")]);
+  generation.referenceAssets.push(
+    { mediaType: "image", source: "upload", imageRole: "view", dataUrl: image("ZA==") },
+    { mediaType: "image", source: "upload", imageRole: "view", dataUrl: image("ZA==") }
+  );
+  assert.deepEqual(Array.from(app.allReferenceAssetDescriptors(shot.shotId), asset => asset.imageRole), ["character", "location", "view"]);
+  generation.referenceAssets.splice(2);
   generation.includeCharacterReferences = false;
   assert.deepEqual([...imageUrls()], [image("ZA==")]);
   generation.includeCharacterReferences = true;
@@ -121,6 +127,8 @@ test("画布的文字和图片按连线进入镜头，单镜用图替换自己�
   photo.asset={mediaType:"image",source:"upload",name:"新图",dataUrl:"new.jpg"};
   assert.equal(shotNodeInputs(nodes,"A01").images[0].slotName,ref.name);
   assert.equal(shotNodeInputs(nodes,"A02").images[0].slotName,undefined);
+  assert.equal(shotNodeInputs(nodes,"A02").images[0].imageRole,"character");
+  assert.equal(shotNodeInputs(nodes,"A02").images[0].subjectName,ref.name);
   photo.targets.delete("A01"); script.targets.delete("A01");
   assert.equal(shotNodeInputs(nodes,"A01").omitted[0].name,ref.name);
   assert.equal(composedShotPrompt("本镜动作",nodes,"A01"),"固定机位");
@@ -176,6 +184,29 @@ test("整理预览期间自动保存的仍是用户布局和原始视口", async
   assert.deepEqual(saved.offsets,[["A01",{x:2,y:4}]]);
   assert.deepEqual(saved.groups,[["A01","n"]]);
   assert.equal(saved.nodes[0].dx,32);
+});
+
+test("删除默认素材后重开画布，原槽位和提示词继续从镜头输入中排除", async () => {
+  const { captureCanvas, restoreCanvas } = await import("../public/storyboard-canvas-draft.js");
+  const { materialNodesForShot, shotNodeInputs, composedShotPrompt, fillEmptySlotNodes } = await import("../public/storyboard-material-nodes.js");
+  const shot = {shotId:"A03"}, plan = {shotPlan:[shot]};
+  const slot = {type:"场景", name:"客厅"};
+  const seed = shot => materialNodesForShot(new Map(), shot, [slot]);
+  const nodes = new Map();
+  const [text, image] = materialNodesForShot(nodes, shot, [slot]);
+  for (const node of [text,image]) {
+    node.removed = true;
+    node.targets.clear();
+  }
+  const restored = {};
+  restoreCanvas(restored, captureCanvas({shotId:"A03", nodes}, new Map()), plan, new Map(), seed);
+  const seeded = materialNodesForShot(restored.nodes, shot, [slot]);
+  assert.ok(seeded.every(node => node.removed));
+  assert.deepEqual(shotNodeInputs(restored.nodes,"A03"), {images:[],text:[],omitted:[slot]});
+  assert.equal(composedShotPrompt("分镜动作", restored.nodes, "A03"), "");
+  assert.deepEqual(fillEmptySlotNodes(restored.nodes, {seedSlots:[
+    {slotType:"场景",slotName:"客厅",asset:{dataUrl:"reference.jpg"}}
+  ]}), []);
 });
 
 test("画布按素材短边与实际比例排版，混合方向的输入节点互不遮挡", async () => {
@@ -414,6 +445,13 @@ test("无限画布材料节点按关联镜头粒度锁定，不影响其他镜�
       fn({ target: { closest: sel => sel === "button" ? { dataset: { materialLink: "" }, closest: () => null } : null } });
     }
     assert.equal(a04Img.targets.has("A03"), true);
+    const pressDelete = () => {
+      for (const listener of listeners.get("keydown")) {
+        listener({key:"Delete", target:{closest:()=>null}, preventDefault(){}});
+      }
+    };
+    pressDelete();
+    assert.equal(material.nodes.get(a04Img.id), a04Img);
 
     // A04 生成结束后刷新画布，已打开的面板自动解锁
     material.selectNode(a04Img);
@@ -421,6 +459,12 @@ test("无限画布材料节点按关联镜头粒度锁定，不影响其他镜�
     material.render();
     assert.equal(panel.dataset.locked, "false");
     assert.doesNotMatch(panel.innerHTML, /data-material-image-prompt[^>]*disabled/);
+    pressDelete();
+    assert.equal(material.nodes.get(a04Img.id).removed, true);
+    assert.equal(material.nodes.get(a04Img.id).targets.size, 0);
+    material.selectNode(customFree);
+    pressDelete();
+    assert.equal(material.nodes.has(customFree.id), false);
     material.dispose();
   } finally {
     globalThis.document = prevDoc;

@@ -1,14 +1,18 @@
+import { promptImageRole } from "./shot-prompt-images.js";
+import { isTailDenoiseNode } from "./tail-denoise.js";
 import { canvasParameterSummary, refreshCanvasParameterMenu, showCanvasParameterMenu } from "./canvas-model-menu.js";
 import { mediaNodeSize, packInputs } from "./storyboard-canvas-geometry.js";
 import { dockNodeEditor } from "./storyboard-canvas-navigation.js";
 import { createWireRenderer } from "./storyboard-canvas-wires.js";
+import { mountWireCut } from "./storyboard-wire-cut.js";
 
 // Project canvas inputs. The signed storyboard remains the source for reference slots.
 export function shotNodeInputs(nodes, shotId) {
   const text = [], images = [], omitted = [];
   for (const node of nodes?.values() || []) {
+    if (isTailDenoiseNode(node)) continue;
     const nativeSlot = node.home === shotId && node.slot;
-    if (!node.targets.has(shotId)) {
+    if (node.removed || !node.targets.has(shotId)) {
       if (nativeSlot) omitted.push(node.slot);
       continue;
     }
@@ -20,7 +24,12 @@ export function shotNodeInputs(nodes, shotId) {
     const asset = node.asset || (!nativeSlot && node.slotImage ? {
       name: node.label, dataUrl: node.slotImage, source: "upload", mediaType: "image"
     } : null);
-    if (asset) images.push({ ...asset, id: node.id, ...(nativeSlot ? {slotType: node.slot.type, slotName: node.slot.name} : {}) });
+    if (asset) {
+      const imageRole = promptImageRole(node);
+      images.push({ ...asset, id: node.id, imageRole, cameraBeat: imageRole==="view" && asset.cameraBeat?.shotId===shotId ? asset.cameraBeat : undefined,
+        ...(["character","location"].includes(imageRole) ? {subjectName: node.slot.name} : {}),
+        ...(nativeSlot ? {slotType: node.slot.type, slotName: node.slot.name} : {}) });
+    }
   }
   return {text, images, omitted};
 }
@@ -71,6 +80,7 @@ function cloneSlotAsset(asset, fallbackName) {
     source: asset.source || "upload",
     name: asset.name || fallbackName || "",
     dataUrl: asset.dataUrl,
+    ...(asset.projection ? {projection:asset.projection} : {}),
     ...(asset.sizeBytes != null ? { sizeBytes: asset.sizeBytes } : {}),
     ...(asset.durationSeconds != null ? { durationSeconds: asset.durationSeconds } : {})
   };
@@ -108,7 +118,7 @@ export function fillEmptySlotNodes(nodes, { sourceNode = null, seedSlots = [] } 
       }
     }
     for (const node of nodes?.values() || []) {
-      if (node.type !== "image") continue;
+      if (node.removed || node.type !== "image") continue;
       const key = slotBindingKey(node.slot?.type, node.slot?.name);
       if (!key || available.has(key)) continue;
       const asset = nodeSlotAsset(node);
@@ -119,7 +129,7 @@ export function fillEmptySlotNodes(nodes, { sourceNode = null, seedSlots = [] } 
 
   const filled = [];
   for (const node of nodes?.values() || []) {
-    if (node === sourceNode || node.type !== "image") continue;
+    if (node.removed || node === sourceNode || node.type !== "image") continue;
     const key = slotBindingKey(node.slot?.type, node.slot?.name);
     const entry = key ? available.get(key) : null;
     if (!entry || (entry.excludeShotId && node.home === entry.excludeShotId)) continue;
@@ -150,7 +160,7 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
   let visible = [], connecting, newPosition, menuShot, linkNew, pickingFor, ignorePortClick, disposed = false;
   let copied = null, editingImageLinks = false;
   const placed = new Map(), groups = new Map();
-  const nodeName = n => n.type === "text" ? "文字节点" : "图片节点";
+  const nodeName = n => n.type === "text" ? "文字节点" : ({panorama:"720° 全景图",view:"全景视角"})[promptImageRole(n)] || "图片节点";
   const imageOf = n => n.asset?.dataUrl || n.slotImage;
   for (const shot of plan.shotPlan) materialNodesForShot(nodes,shot,references(shot));
   const slots = new Map(), measuredImages = new WeakMap();
@@ -164,6 +174,7 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
     }
     const cached = measuredImages.get(n);
     if (cached && cached.url === url) return cached.size;
+    if (n.asset?.width > 0 && n.asset?.height > 0) return mediaNodeSize(n.asset.width,n.asset.height);
     if (url) return mediaNodeSize(16, 9);
     return mediaNodeSize(1, 1);
   }
@@ -197,7 +208,7 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
       for (const id of n.targets) {
         const p = position(id);
         const flowing = !view.deselected && (view.materialId ? view.materialId === n.id : view.shotId === id);
-        lines.push({key:JSON.stringify([n.id,id]), flowing, className:"sc-material-line",
+        lines.push({key:JSON.stringify([n.id,id]), flowing, cuttable:!isTailDenoiseNode(n), className:"sc-material-line",
           d:path(b.x+b.width,b.y+b.height/2,p.x,p.y+p.height/2)});
       }
     }
@@ -225,28 +236,30 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
   }
   function paintCard(n,el) {
     const url = imageOf(n), loading = activity(n);
-    const replaceButton = n.type === "image" && url
+    const replaceButton = n.type === "image" && !isTailDenoiseNode(n) && url
       ? `<button type="button" class="sc-replace-image" data-material-replace="${e(n.id)}" aria-label="替换素材"${nodeLocked(n) || loading ? " disabled" : ""}>
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m7 4-4 4h18M17 20l4-4H3"/></svg>
         </button>` : "";
+    const viewButton = url && promptImageRole(n) === "panorama" && !loading
+      ? `<button type="button" class="sc-panorama-pick" data-pick-panorama="${e(n.id)}">选取视角</button>` : "";
     const markup = '<button type="button" class="sc-material-card" data-material="'+e(n.id)+'" aria-busy="'+Boolean(loading)+'" aria-pressed="'+(view.materialId === n.id)+'"><span class="sc-material-label"><i aria-hidden="true">'+(n.type === 'text'?'≡':'▧')+'</i>'+nodeName(n)+'<small>'+e(n.slot?.type || n.home)+'</small></span>'+
       (n.type === 'image' && url ? '<img draggable="false" alt="'+e(n.label)+'" src="'+e(url)+'">' :
         n.type === 'text' && n.text ? '<span class="sc-text-excerpt">'+e(n.text)+'</span>' :
         '<span class="sc-material-placeholder" aria-hidden="true">'+materialIcon(n.type)+'</span>')+
-      '<strong>'+e(materialTitle(n))+'</strong>'+(loading ? nodeSkeleton(loading) : '')+'</button>'+replaceButton+'<button type="button" class="sc-port sc-out" data-output="'+e(n.id)+'" aria-label="连接'+e(n.label)+'到镜头" title="拖到镜头，或点选连接"></button>';
+      '<strong>'+e(materialTitle(n))+'</strong>'+(loading ? nodeSkeleton(loading) : '')+'</button>'+replaceButton+viewButton+'<button type="button" class="sc-port sc-out" data-output="'+e(n.id)+'" aria-label="连接'+e(n.label)+'到镜头" title="拖到镜头，或点选连接"></button>';
     if (el._markup !== markup) { el.innerHTML = markup; el._markup = markup; }
     el.classList.toggle("sc-selected",view.materialId === n.id);
   }
   function render() {
     const defaults = materialNodesForShot(nodes,shot(),references(shot()));
     const base = basePrompt.read(view.shotId);
-    if (base !== undefined) defaults[0].text = base;
+    if (!defaults[0].removed && base !== undefined) defaults[0].text = base;
     groups.clear();
-    for (const node of nodes.values()) {
-      if (!groups.has(node.home)) groups.set(node.home,[]);
+    for (const shot of plan.shotPlan) groups.set(shot.shotId, []);
+    visible = [...nodes.values()].filter(node => !node.removed);
+    for (const node of visible) {
       groups.get(node.home).push(node);
     }
-    visible = [...nodes.values()];
     const keep = new Set(visible.map(n=>n.id));
     for (const [id,el] of placed) if (!keep.has(id)) {el.remove(); placed.delete(id);}
     for (const n of visible) {
@@ -281,7 +294,8 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
     editingImageLinks = n.type === "image" && showLinks;
     view.materialId = n.id; view.deselected = false; hideMenu(); selectionChanged(changed);
     render(); editor();
-    if (focus) panel.querySelector("textarea")?.focus({preventScroll:true});
+    const target = focus && panel.querySelector("textarea");
+    (target || viewport).focus({preventScroll:true});
   }
   function imageEditor(n, disabled) {
     const choices = imageTools.choices;
@@ -346,7 +360,9 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
     const closeButton = '<button type="button" data-material-close aria-label="取消选中节点">×</button>';
     const image = n.type === "image";
     panel.classList.toggle("sc-image-editor", image && !editingImageLinks);
-    if (image && !editingImageLinks) {
+    if (isTailDenoiseNode(n)) {
+      panel.innerHTML = closeButton + '<strong>'+e(n.label)+'</strong>' + (n.slotImage ? '<p><a href="'+e(n.slotImage)+'" target="_blank" rel="noopener">查看降噪原图</a></p>' : '');
+    } else if (image && !editingImageLinks) {
       panel.innerHTML = closeButton + imageEditor(n,disabled);
     } else {
       panel.innerHTML = `<header><div><small>${nodeName(n)}</small><strong>${e(materialTitle(n))}</strong></div>${closeButton}</header>${image ? "" : textEditor(n,disabled)}${connectionControls(n)}`;
@@ -367,7 +383,7 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
     return `<footer><span class="sc-linked" title="${e(targets)}">${targets ? "已连 "+e(targets) : "尚未连接"}</span>
       <select data-material-target aria-label="目标镜头"${busyAttr}>${flags}</select>
       <button type="button" data-material-link${linkDisabled}>${n.targets.has(targetChoice) ? "断开" : "连接"}</button>
-      ${n.custom ? `<button type="button" data-material-delete aria-label="删除节点"${deleteDisabled}>删除</button>` : ""}
+      <button type="button" data-material-delete aria-label="删除节点"${deleteDisabled}>删除</button>
     </footer>`;
   }
   function textEditor(n,disabled) {
@@ -405,7 +421,7 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
     const columns = plan.shotPlan.map(s=>[s.shotId,position(s.shotId)]);
     mutate(); render();
     for (const [n,before] of previous) {
-      if (!nodes.has(n.id)) continue;
+      if (!nodes.has(n.id) || nodes.get(n.id).removed) continue;
       const after = box(n);
       n.dx=(n.dx || 0)+before.x-after.x; n.dy=(n.dy || 0)+before.y-after.y;
     }
@@ -424,6 +440,41 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
     }
     selectNode(n); inputsChanged("image");
     return n;
+  }
+  function addImages(home, assets, anchor, columns = 1, panoramaSource = null, replaceViews = false) {
+    if (panoramaSource && !canChangeLink(panoramaSource,home)) throw Error("镜头或全景图正在处理，请稍后再使用此视角。");
+    if (disposed || !assets.length) return;
+    const oldViews = replaceViews ? [...nodes.values()].filter(n => !n.removed && n.targets.has(home) && promptImageRole(n)==="view" &&
+      (!n.asset?.cameraBeat || n.asset.cameraBeat.shotId !== home || assets.some(a=>a.cameraBeat.startSeconds===n.asset.cameraBeat.startSeconds))) : [];
+    if (oldViews.some(n=>!canChangeLink(n,home))) throw Error("旧取景图正在处理，请稍后再采用。");
+    const added = assets.map(asset => ({id:crypto.randomUUID(),type:"image",home,custom:true,text:"",
+      label:asset?.name || "720° 全景图",asset,targets:new Set(panoramaSource ? [home] : [])}));
+    const occupied = [...visible.map(box), ...plan.shotPlan.map(s=>position(s.shotId))];
+    editNodeSet(()=>{
+      for (const n of oldViews) n.targets.delete(home);
+      if (panoramaSource) panoramaSource.targets.add(home);
+      for (const node of added) nodes.set(node.id,node);
+    });
+    const first = box(added[0]);
+    let x = anchor.x + anchor.width + 48;
+    let y = anchor.y;
+    const totalW = Math.min(columns,added.length)*(first.width+32)-32;
+    const totalH = Math.ceil(added.length/columns)*(first.height+64)-64;
+    const overlaps = (left,top,b) => left < b.x+b.width+24 && left+totalW > b.x-24 && top < b.y+b.height+48 && top+totalH > b.y-48;
+    if (occupied.some(b=>overlaps(x,y,b))) {
+      x=anchor.x; y=anchor.y+anchor.height+64;
+      for (const b of occupied.sort((a,b)=>a.y-b.y)) {
+        if (overlaps(x,y,b)) y=b.y+b.height+64;
+      }
+    }
+    added.forEach((n,i)=>{
+      const b=box(n);
+      n.dx=x+(i%columns)*(first.width+32)-b.x;
+      n.dy=y+Math.floor(i/columns)*(first.height+64)-b.y;
+    });
+    selectNode(added[0]);
+    inputsChanged("image");
+    return added[0];
   }
   function add(type) {
     if ((linkNew && shotLocked(menuShot)) || menuShot !== view.shotId) return;
@@ -449,19 +500,44 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
     viewport.focus({preventScroll:true});
   }
   function duplicateAt(n) {
-    if(activity(n))return null;
+    if(isTailDenoiseNode(n) || activity(n))return null;
     const {center,...content}=copyOf(n);
     return insert({...content,id:crypto.randomUUID(),home:n.home,custom:true,targets:new Set()},center);
   }
   function remove(n) {
-    if(!n?.custom || nodeLocked(n) || activity(n))return;
-    close(); editNodeSet(()=>nodes.delete(n.id)); inputsChanged("image");
+    if (!n || isTailDenoiseNode(n) || nodeLocked(n) || activity(n)) return;
+    close();
+    editNodeSet(() => {
+      if (n.custom) nodes.delete(n.id);
+      else {
+        // A signed slot is seeded on every mount. Keep just its identity and the omitted input.
+        const { id, home, type, label, slot, primary } = n;
+        nodes.set(id, { id, home, type, label, slot, primary, text:"", targets:new Set(), removed:true });
+      }
+    });
+    inputsChanged("image");
+    viewport.focus({preventScroll:true});
   }
+  function canChangeLink(n,id) {
+    return n && !n.removed && !isTailDenoiseNode(n) && !shotLocked(id) && !activity(n);
+  }
+  function refreshLinks() { render(); editor(); inputsChanged("image"); }
   function changeLink(n,id,connected) {
-    if (shotLocked(id) || activity(n)) return;
+    if (!canChangeLink(n,id)) return;
     if (connected) n.targets.add(id); else n.targets.delete(id);
-    render(); editor(); inputsChanged("image");
+    refreshLinks();
   }
+  const disposeCut = mountWireCut(viewport, {
+    canCut: (nodeId,id) => canChangeLink(nodes.get(nodeId),id),
+    disconnect(links) {
+      let changed = false;
+      for (const [nodeId,id] of links) {
+        const node = nodes.get(nodeId);
+        if (canChangeLink(node,id) && node.targets.delete(id)) changed = true;
+      }
+      if (changed) refreshLinks();
+    }
+  });
   function chooseImage(n) {
     if (!n || nodeLocked(n) || activity(n)) return;
     const picker = document.createElement("input");
@@ -514,8 +590,9 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
   function refreshJobs() {
     render();
     for (const n of nodes.values()) {
-      if (!n.imageTaskId || n.busy) continue;
+      if (n.busy || (!n.imageTaskId && !(n.custom && n.type === "image" && !n.asset && !n.error))) continue;
       const job = imageTools.task(n);
+      if (job?.active && !n.imageTaskId) { n.imageTaskId=job.task.taskId; settingsChanged(); }
       if (job && !job.active) void replaceImage(n, () => imageTools.result(job.task), "正在读取结果");
     }
   }
@@ -628,10 +705,11 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
     const n=active();
     if(!ev.target.closest("input,select,textarea,[contenteditable=true]") && !ev.repeat){
       const key=ev.key.toLowerCase();
-      if(n?.custom && (key==="backspace" || key==="delete") && !nodeLocked(n) && !activity(n)){ev.preventDefault();remove(n);return;}
+      if (n && (key==="backspace" || key==="delete") && !ev.metaKey && !ev.ctrlKey && !ev.altKey &&
+          !ev.target.closest(".te-workspace")) { ev.preventDefault(); remove(n); return; }
       if((ev.metaKey || ev.ctrlKey) && !ev.shiftKey && !ev.altKey){
-        if(key==="c" && n && !activity(n)){ev.preventDefault();copied=copyOf(n);return;}
-        if(key==="d" && n && !activity(n)){ev.preventDefault();paste(copyOf(n));return;}
+        if(key==="c" && n && !isTailDenoiseNode(n) && !activity(n)){ev.preventDefault();copied=copyOf(n);return;}
+        if(key==="d" && n && !isTailDenoiseNode(n) && !activity(n)){ev.preventDefault();paste(copyOf(n));return;}
         if(key==="v" && copied){ev.preventDefault();paste(copied);return;}
       }
     }
@@ -687,7 +765,16 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
   }
   viewport.addEventListener("dblclick",menuAt);
   viewport.addEventListener("contextmenu",menuAt);
-  return {render,layout,dock,close,editor,refreshParameters,selectNode,duplicateAt,refreshJobs, box, stopPicking, active, nodes, panel, nodeLocked,
+  return {render,layout,dock,close,editor,addImages,
+    markPanorama(n) {
+      if (n.asset?.projection === "equirectangular") return;
+      if (nodeLocked(n) || activity(n)) throw Error("该节点正在使用，请稍后设置全景图。");
+      const asset = nodeSlotAsset(n);
+      if (!asset) throw Error("请先选择全景图片。");
+      n.asset = {...asset,projection:"equirectangular"};
+      render(); inputsChanged("image");
+    },
+    replaceImage,refreshParameters,selectNode,duplicateAt,refreshJobs, box, stopPicking, active, nodes, panel, nodeLocked,
     activeLocked: () => { const n = active(); return Boolean(n && nodeLocked(n)); },
     useAsset(id){
       const source=nodes.get(id);
@@ -699,7 +786,7 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
     },
     boxes:id=>visible.filter(n=>!id || n.home===id || n.targets.has(id)).map(box),
     imagePending:id=>[...nodes.values()].some(n=>n.type === "image" && n.targets.has(id) && activity(n)),
-    restore(){ if(active()) selectNode(active()); }, dispose(){disposed=true;cancelAnimationFrame(mediaFrame);},
+    restore(){ if(active()) selectNode(active()); }, dispose(){disposed=true;disposeCut();cancelAnimationFrame(mediaFrame);},
     selectedTarget() {
       const n = !view.deselected && active();
       if (!n) return null;

@@ -1,3 +1,6 @@
+import {beatForCamera} from "./public/shot-camera.js";
+import {selectCanvasCameras} from "./src/canvas-camera-selection.js";
+import { promptImageRoles, promptImagesDigest } from "./public/shot-prompt-images.js";
 import http from "node:http";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -337,7 +340,8 @@ const browserWorkspaceStore = new BrowserWorkspaceStore({
   rootDir: browserWorkspaceRoot,
   cleanupRun: (run) => browserWorkspaceCleanup.cleanup(run)
 });
-const canvasStore = createCanvasStore(productionStateStore, browserWorkspaceStore);
+const canvasStore = createCanvasStore(productionStateStore, browserWorkspaceStore,
+  (shot, input) => selectCanvasCameras(workflow, shot, input));
 const timelineEditorService = createTimelineEditorService({
   store: productionStateStore,
   workspaces: browserWorkspaceStore,
@@ -754,6 +758,7 @@ function taskDefinitionForRequest(body = {}) {
   if (kind === "characterReferenceRefine") return characterReferenceRefineTaskDefinition({ projectId, runId, input });
   if (kind === "characterReferenceImages") return characterReferenceImagesTaskDefinition({ projectId, runId, input });
   if (kind === "locationReferenceImages") return locationReferenceImagesTaskDefinition({ projectId, runId, input });
+  if (kind === "canvasPanorama") return canvasPanoramaTaskDefinition({projectId,runId,input});
   if (kind === "shotVideo") return shotVideoTaskDefinition({ projectId, runId, input });
   // 旧的 shotVideoBatch / shotFrameImage / animationPromptRewrite 已于 2026-10-11 随旧 2.0/3.0 分镜删除：
   // 建新任务一律落到下面的 TASK_KIND_UNSUPPORTED；Task Store 不校验 kind，旧任务记录照常读出。
@@ -1977,23 +1982,41 @@ async function streamImageGenerationIntoTask({ client, imageProvider, input, con
   return { ready, failed, usage };
 }
 
+function shotPromptReferenceImages(value = []) {
+  if (!Array.isArray(value)) throw new InputError("本镜参考图列表格式无效。");
+  return value.map(image => {
+    if (!image || typeof image.role !== "string" || !Object.hasOwn(promptImageRoles, image.role) || typeof image.name !== "string"
+        || !image.name.trim() || image.name.length > 160 || typeof image.dataUrl !== "string"
+        || image.dataUrl.length > 6 * 1024 * 1024
+        || !/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(image.dataUrl)) {
+      throw new InputError("写提示词的参考图需要有效的图片用途、名称和 JPEG 图像。");
+    }
+    return {role:image.role, name:image.name, dataUrl:image.dataUrl,
+      ...(image.cameraBeat !== undefined ? {cameraBeat:image.cameraBeat} : {})};
+  });
+}
+
 function shotVideoPromptTaskDefinition({ projectId, runId, input }) {
   const variantId = safeIdentifier(input.variantId, "variantId");
   const shotId = safeIdentifier(input.shotId, "shotId");
   const planArtifactId = `animationPlan:${variantId}`;
   const target = shotVideoRequestSetting(input);
   if (!isShotVideoGenerationModeSupported(target.provider, "all_reference")) throw new InputError("新版单镜提示词需要受支持的全能参考视频模型");
+  const referenceImages = shotPromptReferenceImages(input.referenceImages);
   return artifactRouteTaskDefinition({
     projectId, runId, kind: "shotVideoPrompt", pool: "workflow",
     artifactId: storyboardPromptArtifactId(variantId, shotId), artifactType: "shotVideoPrompt",
     dependencyIds: [planArtifactId], modelStages: ["shotVideoPrompt"], rawInput: input,
-    prepareInput: (run) => {
+    prepareInput: async (run) => {
       const entry = requireCurrentArtifact(run, planArtifactId);
       assertCompatibleProductionContext(input.productionContext, { projectId, runId, entry });
       assertSupportedAnimationPlan(entry.content);
       if (!isStoryboardPlan(entry.content)) throw new InputError("只有新版自主分镜需要单独生成镜头提示词");
+      const shot = entry.content.shotPlan.find(s=>s.shotId===shotId);
+      if (referenceImages.some(i=>i.cameraBeat !== undefined && (i.role!=="view" || !beatForCamera(shot,i.cameraBeat)))) throw new InputError("机位图的时间段与当前分镜不符。");
       // 本地 H3 与云端 H3 共用一份单镜提示词：目标统一记成云端 H3（shotPromptTarget，页面同一份判定）。
       return { plan: structuredClone(entry.content), shotId, planDigest: entry.lineage.contentDigest,
+        ...(referenceImages.length ? { referenceImages, referenceImagesDigest: await promptImagesDigest(referenceImages) } : {}),
         target: shotPromptTarget(target), modelOverrides: input.modelOverrides };
     },
     invoke: (trustedInput) => animationPromptCapture.run({ route: "shotVideoPrompt", variantId, provider: "" }, () => workflow.createShotVideoPrompt(trustedInput))
@@ -2005,6 +2028,42 @@ function requiredVideoOutputRatio(ratio, setting) {
   if (setting.provider === "LibTV" && isMediaOutputAspectRatio(ratio)) return ratio;
   return requireAnimationPlanAspectRatio(ratio, "outputAspectRatio");
 }
+
+function canvasPanoramaTaskDefinition({projectId,runId,input}) {
+  const variantId = safeIdentifier(input.variantId,"variantId");
+  const nodeId = safeIdentifier(input.nodeId,"nodeId");
+  const planId = "animationPlan:" + variantId;
+  const artifactId = `canvasPanorama:${variantId}:${nodeId}`;
+  const setting = resolveImageGenerationSetting(input);
+  const reference = input.referenceImageDataUrl;
+  if (typeof reference !== "string" || !/^data:image\/(?:png|jpeg|webp);base64,[a-zA-Z0-9+/]+={0,2}$/.test(reference)) {
+    throw new InputError("全景生成需要一张 PNG、JPEG 或 WebP 参考图。");
+  }
+  const prompt = "根据参考图，从同一固定相机位置补全镜头外的环境，生成可用于球形查看器的完整等距柱状投影（equirectangular）纹理。横轴覆盖 360°，纵轴从天顶到地底覆盖 180°，地平线居中。保留正前方中央的原场景、主体位置、画风、光线和材质，合理延伸左右和身后空间。两端无缝相接，极点具有正确投影变形。让纹理铺满整张图，不加边框、文字、拼贴、球体外观或重复主体。";
+  return {
+    projectId,runId,kind:"canvasPanorama",pool:"media",targetArtifactIds:[artifactId],dependencyIds:[planId],
+    modelSnapshot:{imageGeneration:setting},
+    prepare:async ({run}) => {
+      const entry = requireCurrentArtifact(run,planId);
+      assertSupportedAnimationPlan(entry.content);
+      assertCompatibleProductionContext(input.productionContext,{projectId,runId,entry});
+      return {input:{productionContext:productionContextForLineage(projectId,runId,entry.lineage),imageModel:setting.model,count:1},
+        idempotencyInput:{reference:contentDigest(reference),model:setting.model,provider:setting.provider}};
+    },
+    execute:async (trusted,context) => {
+      const media = await resolveProductionMediaContext(trusted,{required:true});
+      const {ready,usage} = await streamImageGenerationIntoTask({
+        client:requireConfiguredImageClient(setting.provider),imageProvider:setting.provider,input:trusted,context,productionMedia:media,
+        request:{model:setting.model,count:1,referenceImageDataUrl:reference,prompt,size:setting.provider === "Jimeng" ? "3072x1536" : "16:9"},
+        fileLabel:"panorama",codes:{empty:"PANORAMA_EMPTY",streamFailed:"PANORAMA_FAILED"}
+      });
+      await context.assertFrozenContextCurrent();
+      const committed = await context.commitArtifact({artifactId,artifactType:"canvasPanorama",content:{results:ready}});
+      return {usage,progress:{results:ready,readyCount:ready.length,expectedCount:1},resultArtifactRefs:[lineageRef(committed.lineage)]};
+    }
+  };
+}
+
 
 function shotVideoTaskDefinition({ projectId, runId, input }) {
   const variantId = safeIdentifier(input.variantId || input.selectedVariantId, "variantId");
@@ -3322,7 +3381,7 @@ async function readJson(request, options = {}) {
   let mediaProvider;
   if (route === "/api/generate-shot-video" || (task && body?.kind === "shotVideo")) {
     mediaProvider = input.modelOverrides?.shotVideo?.provider || input.videoProvider || shotVideoDefaultSetting().provider;
-  } else if (route === "/api/generate-character-reference-images" || (task && ["characterReferenceImages", "locationReferenceImages"].includes(body?.kind))) {
+  } else if (route === "/api/generate-character-reference-images" || (task && ["characterReferenceImages", "locationReferenceImages", "canvasPanorama"].includes(body?.kind))) {
     mediaProvider = input.modelOverrides?.imageGeneration?.provider || defaultImageProvider;
   }
   if (String(mediaProvider || "").trim().toLowerCase() === "libtv" && !localLibTvRequest(request)) {
@@ -3860,6 +3919,9 @@ function assertSupportedAnimationPlan(plan) {
 function assertBrowserCommittableArtifact(body = {}) {
   const artifactId = normalizeArtifactId(body.artifactId);
   const artifactType = String(body.artifactType || "").trim();
+  if (artifactId.startsWith("canvasPanorama:") || artifactType === "canvasPanorama") {
+    throw new ProductionStateError("全景图结果由画布生图任务写入。", {code:"CANVAS_PANORAMA_SERVER_ONLY", httpStatus:403});
+  }
   if (artifactId.startsWith("shotFrame:") || artifactType === "shotFrame") {
     throw new ProductionStateError("首尾帧出图已于 2026-10-11 删除，不再接受 shotFrame 产物。", {
       code: "SHOT_FRAME_ARTIFACT_UNSUPPORTED",
