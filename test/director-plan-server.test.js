@@ -416,6 +416,7 @@ test("源码登记与实时 HTTP：/api/director-agent/plan/turn 与 /draft 真�
   assert.equal(MODEL_OUTPUT_LOG_SCOPES.STORY_PLANNER, STORY_PLANNER_STAGE);
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "mimo-director-plan-http-"));
   const requests = [];
+  let librarySuggestions = [];
   const provider = http.createServer(async (req, res) => {
     if (req.method === "GET") {
       res.writeHead(200, { "content-type": "application/json" });
@@ -426,7 +427,8 @@ test("源码登记与实时 HTTP：/api/director-agent/plan/turn 与 /draft 真�
     for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw);
     requests.push(body);
-    const userPrompt = body.messages.find((row) => row.role === "user")?.content || "";
+    const content = body.messages.find(row => row.role === "user")?.content || "";
+    const userPrompt = Array.isArray(content) ? content.filter(part => part.type === "text").map(part => part.text).join("\n") : content;
     let payload;
     if (userPrompt.includes(DIRECTOR_PLAN_TURN_MARKER)) {
       payload = validTurnAnswer({ questions: [], readiness: { status: "ready_for_draft", summary: "已就绪", missingTopics: [] } });
@@ -447,7 +449,7 @@ test("源码登记与实时 HTTP：/api/director-agent/plan/turn 与 /draft 真�
       return;
     }
     const system = body.messages.find(row => row.role === "system")?.content || "";
-    if (system.includes(libraryInstructions)) payload.librarySuggestions = [];
+    if (system.includes(libraryInstructions)) payload.librarySuggestions = librarySuggestions;
     if (userPrompt.includes("本系列已保存的梗（写作素材）")) payload.memeUses = [];
     res.writeHead(200, { "content-type": "text/event-stream" });
     res.end(`data: ${JSON.stringify({ choices: [{ delta: { content: JSON.stringify(payload) }, finish_reason: "stop" }], usage: { prompt_tokens: 12, completion_tokens: 18, total_tokens: 30 } })}\n\ndata: [DONE]\n\n`);
@@ -514,6 +516,12 @@ test("源码登记与实时 HTTP：/api/director-agent/plan/turn 与 /draft 真�
       userInput: { freeText: "   " }
     });
     assert.equal(bad.status, 400);
+    const badThumbnail = await post("/api/director-agent/plan/turn", {
+      creatorContext, userInput: { freeText: "参考视频" },
+      media: [{ id: "vid", kind: "video", label: "视频 1", frames: [], videoDataUrl: "data:video/mp4;base64,AA==", thumbnailDataUrl: "bad" }]
+    });
+    assert.equal(badThumbnail.status, 400);
+    assert.match(badThumbnail.json.error, /缩略图|thumbnailDataUrl/u);
     assert.equal(requests.length, 2, "不合法输入在调用模型前被拦下");
     const prefix = "/api/director-agent/plan/";
     const series = "柜台 / 雨夜";
@@ -553,6 +561,10 @@ test("源码登记与实时 HTTP：/api/director-agent/plan/turn 与 /draft 真�
       assert.deepEqual((await call("library/restore", { series, id: edited.id })).existing, restored);
       assert.deepEqual(Buffer.from(await (await fetch(base + item.imageUrl)).arrayBuffer()), Buffer.from([1]));
       const { item: originalMeme } = await call("library/save", joke);
+      const picker = { ok: true, series, items: [restored] };
+      assert.deepEqual(await get(itemsRoute + "&withImage=1"), picker);
+      assert.deepEqual(await get(itemsRoute + "&includeArchived=1&withImage=1"), picker);
+      assert.equal((await get(itemsRoute + "&withImage=0")).items.length, 2);
       assert.deepEqual(await call("library/meme-used", { series, episodeTitle: "上集", memeIds: [originalMeme.id, originalMeme.id] }), { ok: true, recorded: 1 });
       await call("library/meme-used", { series, episodeTitle: "错误", memeIds: [originalMeme.id, restored.id] }, 400);
       const { item: archived } = await call("library/save", { ...joke, expectedId: originalMeme.id, meme: { ...joke.meme, status: "archived" } });
@@ -591,6 +603,30 @@ test("源码登记与实时 HTTP：/api/director-agent/plan/turn 与 /draft 真�
         assert.equal((await ask(true)).memeCandidateCount, 0);
         assert.ok(!requests.at(-1).messages.find(m => m.role === "user").content.includes(joke.detail));
       }
+    });
+    await t.test("通过 HTTP 确认视频梗后可从选图接口读取缩略图，模型只收到采样帧", async () => {
+      const source = "视频里拍手迎灯可以作梗。";
+      const video = { id: "vid", kind: "video", label: "视频 1", thumbnailDataUrl: "data:image/png;base64,Ag==",
+        frames: [{ timestamp: 1, dataUrl: "data:image/jpeg;base64,AQ==" }] };
+      librarySuggestions = [{ kind: "meme", subject: "拍手迎灯", facet: "用梗", detail: "灯一亮大家就拍手",
+        origin: "作者演示", scene: "等灯亮", terms: ["拍手"], aliases: [], intent: "suggest", source, imageId: "", sourceRef: video.id }];
+      const series = "视频出处";
+      const { result } = await call("turn", { series, creatorContext, media: [video], userInput: { freeText: source },
+        modelOverrides: { storyPlanner: { provider: "Qwen", model: "qwen3-vl-plus" } } });
+      const [offer] = result.planTurn.libraryOffers;
+      assert.equal(offer.thumbnailMediaId, video.id);
+      const sent = requests.at(-1).messages.find(m => m.role === "user").content;
+      assert.deepEqual(sent.filter(part => part.type === "image_url").map(part => part.image_url.url), [video.frames[0].dataUrl]);
+      assert.ok(!JSON.stringify(requests.at(-1)).includes(video.thumbnailDataUrl));
+      const picker = "library/items?withImage=1&series=" + encodeURIComponent(series);
+      await call("library/accept", { ticket: offer.ticket, dataUrl: video.frames[0].dataUrl }, 400);
+      assert.deepEqual((await get(picker)).items, []);
+      await call("library/accept", { ticket: offer.ticket, dataUrl: video.thumbnailDataUrl });
+      const [stored] = (await get(picker)).items;
+      assert.equal(stored.imageName, video.label + " 缩略图");
+      const image = await fetch(base + stored.imageUrl);
+      assert.equal(image.status, 200);
+      assert.deepEqual(Buffer.from(await image.arrayBuffer()), Buffer.from([2]));
     });
   } finally {
     child.kill("SIGTERM");

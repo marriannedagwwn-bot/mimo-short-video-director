@@ -50,6 +50,7 @@ export const DIRECTOR_PLAN_MEDIA_LIMITS = Object.freeze({
   maxVideoFrames: 6,
   maxImageDataUrlChars: 3_500_000,
   maxVideoFrameDataUrlChars: 1_200_000,
+  maxVideoThumbnailDataUrlChars: 500_000,
   maxVideoInlineDataUrlChars: 12_000_000,
   maxTotalPayloadChars: 18_000_000,
   maxNameChars: 120,
@@ -539,8 +540,8 @@ export function normalizeDirectorPlanMedia(value, originalVideos) {
       };
     }
 
-    exactKeys(item, name, ["id", "kind", "label", "name", "durationSeconds", "frames", "videoDataUrl"], {
-      optional: ["name", "durationSeconds", "videoDataUrl"]
+    exactKeys(item, name, ["id", "kind", "label", "name", "durationSeconds", "frames", "videoDataUrl", "thumbnailDataUrl"], {
+      optional: ["name", "durationSeconds", "videoDataUrl", "thumbnailDataUrl"]
     });
     videoCount += 1;
     if (videoCount > DIRECTOR_PLAN_MEDIA_LIMITS.maxVideos) {
@@ -587,6 +588,15 @@ export function normalizeDirectorPlanMedia(value, originalVideos) {
       return { timestamp: Number(ts.toFixed(2)), dataUrl };
     });
 
+    const { thumbnailDataUrl = "" } = item;
+    if (thumbnailDataUrl !== "") {
+      if (typeof thumbnailDataUrl !== "string" || thumbnailDataUrl.length > DIRECTOR_PLAN_MEDIA_LIMITS.maxVideoThumbnailDataUrlChars
+          || !IMAGE_DATA_URL_PATTERN.test(thumbnailDataUrl)) {
+        throw new DirectorPlanInputError(`${label}.thumbnailDataUrl 须为 jpeg/png/webp/gif 的 base64 图片，最多 ${DIRECTOR_PLAN_MEDIA_LIMITS.maxVideoThumbnailDataUrlChars} 字符`);
+      }
+      totalChars += thumbnailDataUrl.length;
+    }
+
     let videoDataUrl = "";
     if (item.videoDataUrl !== undefined && item.videoDataUrl !== null && item.videoDataUrl !== "") {
       videoDataUrl = String(item.videoDataUrl).trim();
@@ -606,6 +616,7 @@ export function normalizeDirectorPlanMedia(value, originalVideos) {
       name: boundedText(item.name, `${name}.name`, DIRECTOR_PLAN_MEDIA_LIMITS.maxNameChars),
       ...(durationSeconds !== null ? { durationSeconds } : {}),
       frames,
+      ...(thumbnailDataUrl ? { thumbnailDataUrl } : {}),
       ...(originalVideo ? { originalVideo } : {}),
       ...(videoDataUrl ? { videoDataUrl } : {})
     };

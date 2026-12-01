@@ -73,8 +73,9 @@ export function validateSuggestions(items, turn, links = []) {
       if (typeof x[field] !== "string" || !x[field].trim() || x[field].length > max)
         invalid(field + " 缺失或过长");
     }
-    const newVideo = x.kind === "meme" && !authorTexts(turn).length && turn.media.some(media =>
-      media.kind === "video" && media.id === x.sourceRef && media.label === x.source && turn.userInput.attachmentIds.includes(media.id));
+    const sourceVideo = x.kind === "meme" && turn.media.find(media => media.kind === "video" && media.id === x.sourceRef);
+    const newVideo = sourceVideo && !authorTexts(turn).length && sourceVideo.label === x.source
+      && turn.userInput.attachmentIds.includes(sourceVideo.id);
     if (!newVideo && !authorTexts(turn).some((t) => t.includes(x.source))) invalid("source 必须逐字取自本轮作者输入；仅有新视频的梗可用该视频标签");
     for (const words of [x.terms, x.aliases]) {
       if (
@@ -94,6 +95,7 @@ export function validateSuggestions(items, turn, links = []) {
       subject: x.subject.trim(),
       facet: x.kind === "meme" ? "用梗" : x.facet.trim(),
       ...(x.kind === "meme" ? { meme: memeFields(x, turn, links) } : {}),
+      ...(sourceVideo ? { sourceVideoId: sourceVideo.id } : {}),
       detail: x.detail.trim(),
       source: x.source,
       terms: [...new Set(x.terms.map((t) => t.trim()))],
@@ -423,9 +425,10 @@ export class DirectorPlanLibrary {
       ) SELECT identity,useCount,used_at AS lastUsedAt,episode_title AS lastEpisodeTitle FROM ranked WHERE position=1`).all(series);
     return new Map(rows.map(({ identity, ...stats }) => [identity, stats]));
   }
-  items(series, includeArchived = false) {
+  items(series, includeArchived = false, { withImage = false } = {}) {
     const usage = this.usageStats(series);
-    return this.current(series).filter(row => includeArchived || isActive(row))
+    return this.current(series)
+      .filter(row => (includeArchived || isActive(row)) && (!withImage || (!row.deleted && row.imageHash)))
       .map(row => itemView(row, usage.get(memeIdentity(row))));
   }
   revision(series, id) {
@@ -647,6 +650,9 @@ export class DirectorPlanLibrary {
   }
   offer(series, item, input, catalog) {
     const img = input.media.find((x) => x.kind === "image" && x.id === item.imageId);
+    const thumbVideo = !item.imageId && item.kind === "meme"
+      && input.media.find(media => media.kind === "video" && media.id === item.sourceVideoId && media.thumbnailDataUrl);
+    const picDataUrl = img?.dataUrl || thumbVideo?.thumbnailDataUrl;
     const owners = new Set(
       catalog
         .filter((row) => !row.deleted && row.kind === "character" && row.aliases?.includes(item.subject))
@@ -666,8 +672,8 @@ export class DirectorPlanLibrary {
       terms: item.terms,
       ...(item.meme ? { meme: item.meme } : {}),
       aliases: item.aliases || [],
-      imageHash: img ? hash(img.dataUrl) : "",
-      imageName: img?.name || img?.label || ""
+      imageHash: picDataUrl ? hash(picDataUrl) : "",
+      imageName: thumbVideo ? (thumbVideo.name || thumbVideo.label) + " 缩略图" : img?.name || img?.label || ""
     };
     const old = catalog.find(
       (x) => x.kind === record.kind && x.subject === record.subject && x.facet === record.facet
@@ -683,6 +689,7 @@ export class DirectorPlanLibrary {
       aliases: record.aliases,
       source: record.source,
       imageId: item.imageId,
+      ...(thumbVideo ? { thumbnailMediaId: thumbVideo.id } : {}),
       imageName: record.imageName,
       previous: old?.deleted ? "" : old?.detail || "",
       previousImage: old?.deleted ? "" : old?.imageName || ""
@@ -691,7 +698,7 @@ export class DirectorPlanLibrary {
       item.intent === "remember" &&
       authorTexts(input).some((text) => explicitLibraryRequest(item.source, text))
     ) {
-      const result = this.accept(offer.ticket, img?.dataUrl);
+      const result = this.accept(offer.ticket, picDataUrl);
       if (!result.conflict) return { ...offer, saved: true, ticket: undefined };
       return { ...offer, ...result };
     }

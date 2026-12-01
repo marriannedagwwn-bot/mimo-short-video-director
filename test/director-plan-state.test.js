@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   DIRECTOR_PLAN_LIMITS,
+  DIRECTOR_PLAN_MEDIA_LIMITS,
   DIRECTOR_PLAN_STATE_SCHEMA_VERSION,
   DirectorPlanInputError,
   DirectorPlanPatchError,
@@ -10,6 +11,7 @@ import {
   formatDirectorPlanMarkdown,
   normalizeDirectorPlanCreatorContext,
   normalizeDirectorPlanDraftInput,
+  normalizeDirectorPlanMedia,
   normalizeDirectorPlanTurnInput,
   turnAllowsModifyingExistingConfirmed
 } from "../public/director-plan-state.js";
@@ -46,6 +48,33 @@ test("301 秒的视频可用于故事讨论与成稿，附件时长须为有限�
   for (const durationSeconds of [0, -1, Infinity, NaN]) {
     assert.throws(() => normalizeDirectorPlanTurnInput({ ...turn, media: [{ ...video, durationSeconds }] }), /时长必须为有限正数/u);
   }
+});
+
+test("视频缩略图校验类型、格式和单图上限，省略或传空串都兼容旧附件", () => {
+  const video = { id: "v1", kind: "video", label: "原片", frames: [], videoDataUrl: "data:video/mp4;base64,AQ==" };
+  const media = thumbnailDataUrl => normalizeDirectorPlanMedia([{ ...video, thumbnailDataUrl }]);
+  const prefix = "data:image/png;base64,";
+  const atLimit = prefix.padEnd(500_000, "A");
+  assert.equal(DIRECTOR_PLAN_MEDIA_LIMITS.maxVideoThumbnailDataUrlChars, 500_000);
+  assert.equal(media(atLimit)[0].thumbnailDataUrl, atLimit);
+  assert.deepEqual(media(""), normalizeDirectorPlanMedia([video]));
+  for (const bad of [null, false, 7, {}, " ", "data:video/mp4;base64,AQ==", "data:image/png;base64,*", atLimit + "A"]) {
+    assert.throws(() => media(bad), error => error instanceof DirectorPlanInputError && /缩略图|thumbnailDataUrl/u.test(error.message));
+  }
+  assert.throws(() => normalizeDirectorPlanMedia([{ ...video, frames: [], videoDataUrl: "", thumbnailDataUrl: atLimit }]), /抽样画面/u);
+});
+
+test("两个视频的缩略图都计入附件总量，恰好达到上限时通过", () => {
+  const { maxTotalPayloadChars } = DIRECTOR_PLAN_MEDIA_LIMITS;
+  const half = maxTotalPayloadChars / 2;
+  const thumb = "data:image/png;base64,AQ==";
+  const videos = ["1", "2"].map(id => ({
+    id, kind: "video", label: "视频 " + id, frames: [], thumbnailDataUrl: thumb,
+    videoDataUrl: "data:video/mp4;base64,".padEnd(half - thumb.length, "A")
+  }));
+  assert.equal(normalizeDirectorPlanMedia(videos).length, 2);
+  videos[1].videoDataUrl += "A";
+  assert.throws(() => normalizeDirectorPlanMedia(videos), error => error instanceof DirectorPlanInputError && /总体积/u.test(error.message));
 });
 
 test("输入校验：turn 必须含自由文字或询问卡作答，draft 必须至少有故事核/决定/成稿", () => {

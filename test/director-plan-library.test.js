@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { InputError } from "../src/validation.js";
-import { DirectorPlanLibrary, explicitLibraryRequest } from "../src/director-plan-library.js";
+import { DirectorPlanLibrary, explicitLibraryRequest, validateSuggestions } from "../src/director-plan-library.js";
 import { WorkflowService } from "../src/workflow.js";
-import { mockDirectorPlanTurn, normalizeDirectorPlanTurnRequest } from "../src/director-plan.js";
+import { buildDirectorPlanProviderFrames, mockDirectorPlanTurn, normalizeDirectorPlanTurnRequest } from "../src/director-plan.js";
 
 const image = {
   id: "img-1",
@@ -16,6 +16,7 @@ const image = {
   name: "星.png",
   dataUrl: "data:image/png;base64,AQ=="
 };
+const thumb = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
 const creatorContext = { fixedCharacter: "小满，学生", vertical: "日常故事" };
 const source = "这是星的二创形象，她也叫星宝。";
 const card = {
@@ -244,17 +245,26 @@ test("梗可从纯场景召回；只有模型采用且能核对落笔原句的�
   next = draft;
   await workflow.createDirectorPlanDraft({ ...draftInput, libraryControl: { disableMemes: true } });
   assert.ok(!Object.hasOwn(requests.at(-1).responseSchema.schema.properties, "memeUses"));
-  const video = { id: "vid-1", label: "视频 1", kind: "video", frames: [] };
+  const video = { id: "vid-1", label: "视频 1", kind: "video", frames: [], thumbnailDataUrl: thumb };
   const files = new Map([[video.id, { fileUri: "https://example.com/file-one", mimeType: "video/mp4" }]]);
   const input = turn("本集不用梗", [video], "甲");
   const { series, ...request } = input;
   next = { ...mockDirectorPlanTurn(normalizeDirectorPlanTurnRequest(request, files)), librarySuggestions: [] };
-  let prefix;
-  const session = { context: async (_model, system) => { prefix = system; return "cachedContents/series"; } };
+  let prefix, cachedVideos;
+  const session = {
+    context: async (_model, system, videos) => {
+      prefix = system;
+      cachedVideos = videos;
+      return "cachedContents/series";
+    }
+  };
   await workflow.createDirectorPlanTurn({ ...input, libraryControl: { disableMemes: true } }, files, session);
   assert.ok(prefix.includes("librarySuggestions"));
   assert.equal(requests.at(-1).cachedContent, "cachedContents/series");
   assert.equal(requests.at(-1).systemPrompt, prefix);
+  assert.equal(cachedVideos.length, 1);
+  assert.deepEqual(requests.at(-1).frames, cachedVideos);
+  assert.ok(!JSON.stringify(requests.at(-1)).includes(thumb));
   assert.ok(!requests.at(-1).responseSchema.schema.required.includes("memeUses"));
 });
 
@@ -283,6 +293,84 @@ const fact = { series: "苇湾", kind: "character", subject: "林叔", facet: "�
 const joke = { series: fact.series, kind: "meme", subject: "看表", facet: "姿势", detail: "趁人转身看表",
   terms: ["点单"], meme: { origin: "作者提供", scene: "赶着赴约" } };
 const contextInput = freeText => normalizeDirectorPlanTurnRequest({ creatorContext, userInput: { freeText } });
+
+const clip = { id: "clip", kind: "video", label: "视频 2", name: "看表.mp4", frames: [],
+  videoDataUrl: "data:video/mp4;base64,Aw==" };
+
+test("视频梗提议与自动保存绑定出处缩略图；显式选图优先，缺图仍可保存", async t => {
+  const open = await setup(t);
+  const lib = open();
+  const author = "记住：等人时偷偷看表。";
+  const other = { ...clip, id: "other", label: "视频 1", thumbnailDataUrl: image.dataUrl };
+  function offer(series, intent, video, imageId = "") {
+    const input = normalizeDirectorPlanTurnRequest({ creatorContext, userInput: { freeText: author }, media: [other, video, image] });
+    const [item] = validateSuggestions([{ ...card, kind: "meme", subject: "看表", origin: "作者演示", scene: "等人赴约",
+      source: author, sourceRef: clip.id, terms: ["看表"], imageId, intent }], input);
+    return lib.offer(series, item, input, lib.current(series));
+  }
+  const video = { ...clip, thumbnailDataUrl: thumb };
+  const saved = offer("自动", "remember", video);
+  assert.equal(saved.saved, true);
+  assert.equal(saved.thumbnailMediaId, clip.id);
+  const reopened = open();
+  const [row] = reopened.items("自动");
+  assert.equal(row.imageName, "看表.mp4 缩略图");
+  assert.equal(row.imageUrl, "/api/director-agent/plan/library/image/" + row.id + "?series=" + encodeURIComponent("自动"));
+  const picture = reopened.picture("自动", row.id);
+  assert.equal(picture.mime, "image/gif");
+  assert.deepEqual(Buffer.from(picture.bytes), Buffer.from(thumb.split(",")[1], "base64"));
+  const raw = JSON.parse(lib.db.prepare("SELECT data FROM revisions WHERE id=?").get(row.id).data);
+  assert.deepEqual(raw.meme, { origin: "作者演示", scene: "等人赴约", videoName: clip.name, status: "active" });
+  assert.ok(!Object.hasOwn(raw, "sourceVideoId") && !Object.hasOwn(raw, "thumbnailMediaId"));
+
+  const proposed = offer("待确认", "suggest", { ...video, name: "" });
+  assert.equal(proposed.imageId, "");
+  assert.equal(proposed.thumbnailMediaId, clip.id);
+  assert.equal(proposed.imageName, clip.label + " 缩略图");
+  assert.throws(() => lib.accept(proposed.ticket, image.dataUrl), /不一致/u);
+  assert.deepEqual(lib.items("待确认"), []);
+  assert.equal(lib.accept(proposed.ticket, thumb).saved, true);
+  assert.equal(lib.items("待确认")[0].imageHash, row.imageHash);
+
+  const picked = offer("指定图", "remember", video, image.id);
+  assert.ok(!Object.hasOwn(picked, "thumbnailMediaId"));
+  assert.equal(picked.imageName, image.name);
+  assert.deepEqual([...lib.picture("指定图", lib.items("指定图")[0].id).bytes], [1]);
+  const without = offer("无图", "remember", clip);
+  assert.equal(without.saved, true);
+  assert.ok(!Object.hasOwn(without, "thumbnailMediaId"));
+  assert.equal(lib.items("无图")[0].imageUrl, "");
+});
+
+test("切换视频缩略图不会改变提供给模型的原视频、Gemini 文件引用或采样帧", () => {
+  const frames = [{ timestamp: 1, dataUrl: image.dataUrl }];
+  const file = new Map([[clip.id, { fileUri: "https://example.com/video", mimeType: "video/mp4" }]]);
+  for (const [provider, video, originals] of [
+    ["Gemini", clip], ["Gemini", { ...clip, videoDataUrl: "" }, file], ["MiMo", { ...clip, videoDataUrl: "", frames }]
+  ]) {
+    const parts = (asset) => {
+      const input = normalizeDirectorPlanTurnRequest({ creatorContext, userInput: { freeText: "参考动作" }, media: [asset] }, originals);
+      return buildDirectorPlanProviderFrames(input.media, { provider });
+    };
+    const expected = parts(video);
+    assert.equal(expected.length, 1);
+    assert.deepEqual(parts({ ...video, thumbnailDataUrl: thumb }), expected);
+  }
+});
+
+test("withImage 只列当前有图资料，includeArchived 可加入有图的归档梗", async t => {
+  const lib = (await setup(t))();
+  const { series } = fact;
+  const { item: drawn } = await lib.save({ ...fact, dataUrl: image.dataUrl, aliases: ["阿叔"], alwaysInclude: true });
+  await lib.save({ ...fact, subject: "无图角色" });
+  const { item: removed } = await lib.save({ ...fact, subject: "旧角色", dataUrl: image.dataUrl });
+  lib.delete({ series, id: removed.id });
+  const { item: archived } = await lib.save({ ...joke, dataUrl: thumb, meme: { ...joke.meme, status: "archived" } });
+  await lib.save({ ...fact, series: "另一个系列", dataUrl: image.dataUrl });
+  assert.deepEqual(lib.items(series, false, { withImage: true }), [drawn]);
+  assert.deepEqual(lib.items(series, true, { withImage: true }), [drawn, archived]);
+  assert.equal(lib.items(series, true).length, 4);
+});
 
 test("旧 SQLite 原样打开，默认值、图片、历史使用记录与系列配置重开后可读", async t => {
   const open = await setup(t);

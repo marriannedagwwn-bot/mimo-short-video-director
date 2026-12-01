@@ -2873,7 +2873,9 @@ const server = http.createServer(async (request, response) => {
     }
     if (url.pathname === "/api/director-agent/plan/library/items" && request.method === "GET") {
       const series = planSeries(url.searchParams.get("series"));
-      const items = directorPlanLibrary.items(series, url.searchParams.get("includeArchived") === "1");
+      const items = directorPlanLibrary.items(series, url.searchParams.get("includeArchived") === "1", {
+        withImage: url.searchParams.get("withImage") === "1"
+      });
       return json(response, 200, { ok: true, series, items });
     }
     if (url.pathname === "/api/director-agent/plan/library/save" && request.method === "POST") {
