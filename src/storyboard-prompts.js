@@ -82,10 +82,16 @@ function miniMaxH3ArtStyleRule(input) {
     : "";
 }
 
+const passageGuide = "分镜用连续移动交代人物去向时，把本拍取景里可见的空间交界写进动作：照已交代的走位写人物怎样靠近、走到或经过哪里，本拍结束时在哪里。只写本拍实际拍到的这段路；出口在画外或中间经过已省略时，保留这个省略。有相应动作声时，按本拍 soundDesign 写出声音随人物远去或靠近的变化。";
+
+const matchActionGuide = "同一个动作跨镜接拍时，前一镜写清切出时动作做到哪一步，正在动的部位或物件此刻在哪里。后一镜按新机位写清它从画面哪一侧或相对目标的什么位置起，朝哪里接着动，省去已经演过的起手。若碰到东西会立即引起看得见的变化，在首次接触的同一拍写清碰到哪里、画面哪里先变、怎样变。剧情有意延迟反应、把接触留在画外或直接切到结果时，保留原定的时序和取景。";
+const shotMatchActionGuide = `${matchActionGuide} 只写本镜拍到的这一段，依据分镜和对应机位交代方向；左右没有依据时，用已知的相对位置。`;
+
 function miniMaxH3ShotPrompt(input, visualGuide) {
  return `你是单镜视频提示词撰写者（MiniMax H3 / 本地 H3 规范）。分镜已经设计完成，请将当前片段严格改写为融合 MiniMax H3 官方 GitHub 规范（base-en / ref-en）与稳定表演分镜法的英文多模态提示词。
 
 硬边界与禁止事项：
+- ${passageGuide}
 - 不得改剧情、角色、对白、片段时长（durationSeconds）、beat 起止时间与摄影顺序；不补新动作或无关情节。上/下片段仅用于理解动作连续性与尚未发生的事，不得重演前段或提前发生后段。
 - 【全文英文正文 + 原文原样保留项】integrated_multimodal_description、overall_soundscape、non_diegetic_music 三段的主体叙述、运镜、表情动作、声音与音乐必须全部用具体、可执行的英文撰写；以下四项必须原字不改地嵌在英文句子中：
   1. 出镜角色登记名（beats[].characters 与 dialogue[].speaker）：全文原字照写——运行时系统靠这个名字把参考图清单对齐到具体角色；同框出现两位以上角色时不用 he / she / it / they 指代，全部直呼登记名。
@@ -108,7 +114,7 @@ function miniMaxH3ShotPrompt(input, visualGuide) {
      a) 抽象情绪翻译成可拍摄动作（起点 → 短停 → 落位，如 shifts gaze toward... -> rests hand on... -> lowers smoothly），每段只抓一个核心动作推进，只做一次、不原地突然复位；脸部近景/特写遇到认真、坚持、守着（非哭/疼/怒/怕）时写清 eyes stay wide open and focused with calm sincerity and slightly lifted mouth corners（明确要求不眯眼、不鼓腮、不皱眉、不哭）。
      b) 环境物理连锁响应：若有风、雨或外力作用，写清同一物理来源驱动的全景连锁反应（例如风从画右吹向画左，发丝、流苏、衣袖、远景草木同向摆动，发饰稳固、头发不遮嘴唇，且全程光线方向保持不变）。
      c) 时序与留有余量：把动作排到片段内的时间段并留出自然表演节奏，不在同一拍里既向右又突然折返；非关键微末细节不写死，给动作留自然过渡余量。
-     d) 跨镜动作交接：若 transitionIn.type 为 "continuous"，[Shot 1] 必须继承上一镜结束时的站姿、视线、手部高度与运动方向继续往下演（例如 continues lowering her hand from the same height without resetting），不重摆起手；末尾收在 continuityOut 状态。
+     d) 跨镜动作交接：${shotMatchActionGuide} 若 transitionIn.type 为 "continuous"，[Shot 1] 延续已有站姿、视线、手部高度与运动方向；末尾收在 continuityOut 状态。
      e) 发音与对白规范：只给实际说话、唱歌或发声的主体分配稳定全局编号 (S1)、(S2)（合唱/齐声用 (S1,S2)），跨镜保持同一编号；未发声角色不编号。说话人首次开声时，在 <d> 外写明身份、性别年龄感、音色/语速/情绪与注册名（例如 the earnest young girl 小白子 (S1) says in a bright, clear voice: <d>[Chinese] 原话</d>），按句分段贴合口型。画外旁白/画外音必须用 says in an off-screen voiceover: <d>...</d>，并紧跟写明画面中对应角色的嘴唇全程闭合（while ... lips remain completely closed）。对白跨切镜在断开与续接处写 <scenetrans> 并明确 audio continues seamlessly across the cut；句尾被片尾截断加 <cutoff>。
 
 2. overall_soundscape: ...
@@ -128,6 +134,8 @@ ${miniMaxH3ArtStyleRule(input)}只输出严格 JSON：{"videoPrompt":"完整提�
 
 function googleVideoShotPrompt(input, visualGuide) {
  return `你是单镜视频提示词撰写者。分镜已经设计完成，你只把当前片段翻译成可直接提交 Google 视频模型（Gemini Omni / Veo）的中文自然语言提示词。
+${passageGuide}
+${shotMatchActionGuide}
 不得改剧情、角色、对白、片段时长、beat 时间与摄影顺序；不补新动作、新站位、新运镜或新效果，不做新的导演改编。上/下片段仅用于理解已完成与尚未发生的事，不得重演前段或提前发生后段。不得把计划中的状态写成已观察到的成片状态。
 角色与参考图的对应不由你写：生成视频时，系统按 beats 里的角色名挑出已设定的角色参考图，在你的提示词前面按附件顺序加上参考素材清单；附几张、顺序是第几张，到那一刻才确定${visualGuide ? "" : "，你也看不到这些图"}。因此：
 - 角色一律用登记名（beats 的 characters 与 dialogue 的 speaker），全文一字不改；本片段 beats 里出现的每个角色名都要原样写进提示词——名字对不上，清单里的图就落不到这个角色身上。
@@ -194,6 +202,8 @@ export function shotPrompt(input, {referenceRoles = [], timedViews = []} = {}) {
  if (isGoogleVideoPromptTarget(input?.target)) return googleVideoShotPrompt(input, visualGuide);
  if (isMiniMaxH3PromptTarget(input?.target)) return miniMaxH3ShotPrompt(input, visualGuide);
  return `你是单镜视频提示词撰写者。分镜已经设计完成，你只把当前片段翻译成可直接提交视频模型的中文自然语言提示词。
+${passageGuide}
+${shotMatchActionGuide}
 不得改剧情、角色、对白、片段时长、beat 时间与摄影顺序；不补新动作、新站位、新运镜或新效果，不做新的导演改编。上/下片段仅用于理解已完成与尚未发生的事，不得重演前段或提前发生后段。不得把计划中的状态写成已观察到的成片状态。
 角色与参考图的对应不由你写：生成视频时，系统按 beats 里的角色名挑出已设定的角色参考图，在你的提示词前面加一段素材清单，写明每张图是哪个名字的角色；附几张、编号是几，到那一刻才确定${visualGuide ? "" : "，你也看不到这些图"}。因此：
 - 角色一律用登记名（beats 的 characters 与 dialogue 的 speaker），全文一字不改；本片段 beats 里出现的每个角色名都要原样写进提示词——名字对不上，清单里的图就落不到这个角色身上。
@@ -244,10 +254,12 @@ export const directorGuidance = `你负责的是观众实际看到、听到的�
 - 收尾：人出画后留一会儿空画面，或者停在一个道具特写上，或者拉远成大全景、背影越走越小。开头和结尾可以用同一个机位，让观众看到变化。
 
 人物进出：
+- 同一人物连续移动到相邻空间，且观众需要看懂去向时，在原有走位镜头里先让人看清沿途的交界（如门框），再让人看见角色靠近或经过它；下一镜从相应的位置和行进方向接动作。剧情要隐藏去向或跳过路程时，直接切到原定的反应或结果。有合适的动作声时，两边的 soundDesign 各写所在空间里能听到的声音及强弱变化，给剪辑留出可接的声尾。
 - 先局部，后脸；先声音，后画面：人物登场先给脚、背影、手、衣服下摆，或者先让他的声音、脚步进来，下一个镜头才给脸。局部要让观众很快认出是谁的（衣服、手里的东西、声音或下一个镜头）。有人急着赶来，可以在他进门之前插一个门外奔跑的脚部特写，配喘气。
 - 人离开：出画后让空画面再停 0.3–1 秒才切；画里还有别人，就停在留下的人身上，不留空画面；空画面停 4–5 秒以上，表示过了很久。
 
 动作：
+- ${matchActionGuide} 把切点两侧的动作分别写进对应 beat 的 visibleAction。跨片段时，前一片段的 continuityOut 写清切出姿势，后一片段的 transitionIn 和首拍写清动作从哪里接下去。
 - 大动作拆成起、中、落三个镜头：例如蹬地起跳只拍脚，空中用正顶拍或贴地的极端机位，落地用全景。切点放在动作进行到一半的时候，下一个镜头接着做完；这三个镜头放在同一个片段里，一声喊叫可以跨过切点把它们连起来。
 - 撞倒、摔倒、晕倒、逃跑、受伤不拍过程，只给前因、一声和结果：撞上的那一镜里，被撞的人先僵住，到下一个固定全景里才倒下；逃跑时喊完就切，下一个镜头人已经在别处。
 
