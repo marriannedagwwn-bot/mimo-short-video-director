@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { WorkflowService } from "../src/workflow.js";
 import { NO_BACKGROUND_MUSIC_SENTENCE } from "../src/validation.js";
-import { isGoogleVideoPromptTarget, shotPrompt, shotPromptRetryPrompt, storyboardRetryPrompt } from "../src/storyboard-prompts.js";
+import { isGoogleVideoPromptTarget, shotPrompt, shotPromptRetryPrompt, storyboardPrompt, storyboardPromptWithLockedDialogue, storyboardRetryPrompt } from "../src/storyboard-prompts.js";
 import { shotVideoPromptViolations, singleShotPromptInput } from "../src/storyboard-workflow.js";
 import { storyboardShotCharacterNames } from "../public/storyboard-plan.js";
 import { missingShotCharacterReferenceNames, shotRelatedCharacterReferences } from "../public/shot-reference-images.js";
@@ -39,6 +39,35 @@ function line(speaker, text, source = "onscreen") {
 }
 
 const codesOf = (videoPrompt, projected) => shotVideoPromptViolations({ videoPrompt }, projected).map((issue) => issue.code);
+
+test("各单镜写稿模板只描写已设计的可见路线，保留画外去向与时间省略", async () => {
+  const { plan } = await storyboardFixture();
+  for (const provider of ["LibTV", "Veo", "LocalH3"]) {
+    const input = singleShotPromptInput(plan, plan.shotPlan[0].shotId, { provider });
+    const prompt = shotPrompt(input);
+    assert.match(prompt, /本拍取景里可见的空间交界/);
+    assert.match(prompt, /出口在画外或中间经过已省略时，保留这个省略/);
+    assert.match(prompt, /有相应动作声时，按本拍 soundDesign/);
+  }
+});
+
+test("同一动作跨机位接拍时，普通与锁台词分镜、三类单镜写稿都交代切点两侧和接触反应", async () => {
+  const { plan } = await storyboardFixture();
+  const designInput = { durationWindow: { min: 51, max: 69 }, targetDurationSeconds: 60, targetAspectRatio: "16:9", fullStory: {} };
+  const designs = [storyboardPrompt(designInput), storyboardPromptWithLockedDialogue(designInput)];
+  const shots = ["LibTV", "Veo", "LocalH3"].map(provider =>
+    shotPrompt(singleShotPromptInput(plan, plan.shotPlan[1].shotId, { provider })));
+  for (const prompt of [...designs, ...shots]) {
+    const line = prompt.split("\n").find(row => row.includes("同一个动作跨镜接拍时"));
+    assert.ok(line, "换机位也可以接同一个动作");
+    assert.match(line, /切出.*动作做到哪一步/);
+    assert.match(line, /新机位.*画面哪一侧.*朝哪里接着动/);
+    assert.match(line, /接触的同一拍.*哪里.*怎样变/);
+    assert.match(line, /延迟.*画外.*直接切到结果/);
+  }
+  for (const prompt of designs) assert.match(prompt, /continuityOut.*transitionIn.*首拍/);
+  for (const prompt of shots) assert.match(prompt, /只写本镜拍到的这一段/);
+});
 
 function scriptedClient(workflow, responses) {
   const requests = [];
