@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -8,9 +9,11 @@ import {
   previousShotReferenceFrameCount,
   mediaFilenameSegment,
   previousShotInPlan,
+  resolveDraftIncludePreviousShotFrames,
   selectedShotVideoCandidate,
   shouldIncludePreviousShotFrames,
   shotVideoArtifactIdFor,
+  shotVideoContinuityWarnings,
   shotVideoResultKey
 } from "../public/shot-video-continuity.js";
 import {
@@ -20,10 +23,8 @@ import {
   SHOT_VIDEO_CONTINUITY_PREVIOUS_SHOT_FRAMES
 } from "../src/shot-video-continuity.js";
 import {
-  extractEvenlySpacedVideoFrames,
-  generateShotVideo,
-  PREVIOUS_SHOT_REFERENCE_FRAME_COUNT,
-  previousShotFrameTimestamps
+  extractPreviousShotTailFrame,
+  generateShotVideo
 } from "../src/shot-video-generator.js";
 import {
   ANIMATION_PLAN_VERSION_UNSUPPORTED,
@@ -40,6 +41,74 @@ test("上一镜视频可用时才默认加入普通参考图", () => {
   assert.equal(shouldIncludePreviousShotFrames({ requested: true, available: true }), true);
   assert.equal(shouldIncludePreviousShotFrames({ requested: true, available: false }), false);
   assert.equal(shouldIncludePreviousShotFrames({ requested: false, available: true }), false);
+});
+
+test("重开画布草稿时，上一镜未就绪存下的 false 在就绪后自动恢复勾选，手动取消则保留", () => {
+  assert.equal(resolveDraftIncludePreviousShotFrames({
+    draft: { includePreviousShotFrames: false },
+    requested: true,
+    available: true
+  }), true);
+  assert.equal(resolveDraftIncludePreviousShotFrames({
+    draft: { includePreviousShotFrames: false, previousShotFramesTouched: true },
+    requested: true,
+    available: true
+  }), false);
+  assert.equal(resolveDraftIncludePreviousShotFrames({
+    draft: { includePreviousShotFrames: true, previousShotFramesTouched: true },
+    requested: false,
+    available: false
+  }), false);
+});
+
+test("单镜参考面板连续性提醒覆盖 continuous 漏尾帧、同场跨模型与回切主全景缺机位图", () => {
+  const prevShot = {
+    shotId: "A02",
+    sourceSceneIds: ["S2"],
+    beats: [{ startSeconds: 0, endSeconds: 4, location: "客厅", camera: "固定机位", framing: "低机位中全景" }]
+  };
+  const currShot = {
+    shotId: "A03",
+    sourceSceneIds: ["S2"],
+    transitionIn: { type: "continuous" },
+    beats: [
+      { startSeconds: 0, endSeconds: 2, location: "客厅", camera: "固定机位", framing: "平视近景" },
+      { startSeconds: 2, endSeconds: 6, location: "客厅", camera: "硬切回客厅主全景", framing: "低机位中全景" }
+    ]
+  };
+  const readyWarn = shotVideoContinuityWarnings({
+    shot: currShot,
+    previousShot: prevShot,
+    previousAvailable: true,
+    includePreviousShotFrames: false,
+    previousResult: { provider: "LibTV", model: "wanx3.0" },
+    currentVideoSetting: { provider: "LibTV", model: "magi-2" },
+    referenceAssets: []
+  });
+  assert.equal(readyWarn.length, 3);
+  assert.match(readyWarn[0], /continuous.*尚未勾选上一镜（A02）尾帧/);
+  assert.match(readyWarn[1], /同场上一镜（A02）使用了「LibTV \/ wanx3\.0」.*「LibTV \/ magi-2」/);
+  assert.match(readyWarn[2], /回切主全景或同机位段落/);
+
+  const notReadyWarn = shotVideoContinuityWarnings({
+    shot: { ...currShot, beats: [currShot.beats[0]] },
+    previousShot: prevShot,
+    previousAvailable: false,
+    includePreviousShotFrames: false
+  });
+  assert.equal(notReadyWarn.length, 1);
+  assert.match(notReadyWarn[0], /尚无可用成片/);
+
+  const clean = shotVideoContinuityWarnings({
+    shot: currShot,
+    previousShot: { ...prevShot, sourceSceneIds: ["S9"], beats: [{ startSeconds: 0, endSeconds: 4, location: "走廊" }] },
+    previousAvailable: true,
+    includePreviousShotFrames: true,
+    previousResult: { provider: "LibTV", model: "wanx3.0" },
+    currentVideoSetting: { provider: "LibTV", model: "magi-2" },
+    referenceAssets: [{ imageRole: "view" }]
+  });
+  assert.deepEqual(clean, []);
 });
 
 test("视频生成只从当前 4.0 Plan 解析 exact shot，运行时只允许显式覆盖 videoPrompt", () => {
@@ -218,8 +287,8 @@ test("上一业务镜头按当前 Plan 顺序解析，结果状态按 variant �
   assert.notEqual(shotVideoResultKey("V1", "A01"), shotVideoResultKey("V2", "A01"));
   assert.equal(mediaFilenameSegment("animationPlan-V.1-r1"), "animationPlan-V_1-r1");
   // 抽帧数固定为 5 张，不再随时长变化；时长无效时才是 0。
-  assert.equal(previousShotReferenceFrameCount(6.08), 5);
-  assert.equal(previousShotReferenceFrameCount(15), 5);
+  assert.equal(previousShotReferenceFrameCount(6.08), 1);
+  assert.equal(previousShotReferenceFrameCount(15), 1);
   assert.equal(previousShotReferenceFrameCount(0), 0);
   assert.equal(selectedShotVideoCandidate({
     status: "ready",
@@ -301,76 +370,29 @@ test("服务端只从当前 Plan 的上一镜 current Artifact 解析受信视�
   assert.equal(dottedVariantResolved.sourcePath, await fs.realpath(dottedVariantFixture.outputPath));
 });
 
-test("参考帧布点：首帧、末帧和中间三等分点，末帧回退以保证可解码", () => {
-  // 首尾都要取到，中间三个是等分点。
-  assert.deepEqual(previousShotFrameTimestamps(8), [0, 2, 4, 6, 7.9]);
-  assert.deepEqual(previousShotFrameTimestamps(15), [0, 3.75, 7.5, 11.25, 14.9]);
-  assert.deepEqual(previousShotFrameTimestamps(4), [0, 1, 2, 3, 3.9]);
-  // 末帧不落在容器时长上：那个位置已经没有画面了。
-  assert.ok(previousShotFrameTimestamps(10).at(-1) < 10);
-  // 张数与时长解耦：4 秒和 15 秒都是 5 张。
-  assert.equal(previousShotFrameTimestamps(4).length, PREVIOUS_SHOT_REFERENCE_FRAME_COUNT);
-  assert.equal(previousShotFrameTimestamps(15).length, PREVIOUS_SHOT_REFERENCE_FRAME_COUNT);
-  // 每场各段合计不是重点，但布点必须严格递增，不能出现重复画面。
-  const stamps = previousShotFrameTimestamps(12);
-  assert.deepEqual([...stamps].sort((a, b) => a - b), stamps);
-  assert.equal(new Set(stamps).size, stamps.length);
-  // 只要一张时给末帧：它才是本镜首帧要承接的状态。
-  assert.deepEqual(previousShotFrameTimestamps(10, 1), [9.9]);
-  assert.deepEqual(previousShotFrameTimestamps(10, 2), [0, 9.9]);
-  // 时长无效不猜。
-  assert.deepEqual(previousShotFrameTimestamps(0), []);
-  assert.deepEqual(previousShotFrameTimestamps(NaN), []);
-});
-
-test("FFmpeg 逐时间戳精确截帧，长镜头不再撞 9 图上限", async (t) => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "previous-shot-frames-"));
+test("最后一帧变色且音轨更长时，上传的视频尾帧仍来自最后一张画面", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "previous-shot-tail-"));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const sourcePath = path.join(root, "source.mp4");
-  await fs.writeFile(sourcePath, Buffer.alloc(32, 1));
-  const invocations = [];
-  // 12 秒：旧的每秒一帧会抽 12 张并直接报错，现在稳定 5 张。
-  const result = await extractEvenlySpacedVideoFrames({
-    sourcePath,
-    outputDirectory: root,
-    sourceShotId: "A01",
-    durationProbe: async () => 12,
-    execFileRunner: async (receivedCommand, receivedArgs) => {
-      invocations.push({ command: receivedCommand, args: receivedArgs });
-      await fs.writeFile(receivedArgs.at(-1), Buffer.alloc(16, invocations.length));
-    }
-  });
-
-  assert.equal(invocations.length, PREVIOUS_SHOT_REFERENCE_FRAME_COUNT);
-  assert.equal(result.durationSeconds, 12);
-  assert.deepEqual(result.frames.map((frame) => frame.timestampSeconds), [0, 3, 6, 9, 11.9]);
-  // 每次调用都用输入侧 -ss 精确定位，不再依赖 fps 滤镜的副产品。
-  assert.deepEqual(
-    invocations.map(({ args }) => args[args.indexOf("-ss") + 1]),
-    ["0.000", "3.000", "6.000", "9.000", "11.900"]
-  );
-  for (const { command, args } of invocations) {
-    assert.equal(command, "ffmpeg");
-    assert.equal(args.includes("-an"), true);
-    assert.equal(args.includes("0:v:0"), true);
-    assert.deepEqual(args.slice(args.indexOf("-frames:v"), args.indexOf("-frames:v") + 2), ["-frames:v", "1"]);
-    // fps 滤镜必须彻底消失，否则单次调用还会吐出多帧。
-    assert.doesNotMatch(args[args.indexOf("-vf") + 1], /fps=/u);
-  }
-
-  // 某个时间戳解不出画面时明确失败，不静默少给几张。
-  const emptyRoot = await fs.mkdtemp(path.join(os.tmpdir(), "previous-shot-empty-"));
-  t.after(() => fs.rm(emptyRoot, { recursive: true, force: true }));
-  await assert.rejects(() => extractEvenlySpacedVideoFrames({
-    sourcePath,
-    outputDirectory: emptyRoot,
-    sourceShotId: "A01",
-    durationProbe: async () => 8,
-    execFileRunner: async () => {}
-  }), /没有可解码的视频帧/u);
+  execFileSync("ffmpeg", [
+    "-v", "error", "-f", "lavfi", "-i", "color=red:s=64x64:r=25:d=1",
+    "-f", "lavfi", "-i", "anullsrc=d=2", "-vf", "drawbox=color=blue:t=fill:enable='eq(n,24)'",
+    "-c:v", "mpeg4", "-c:a", "aac", sourcePath
+  ]);
+  const { frames, durationSeconds } = await extractPreviousShotTailFrame({ sourcePath, outputDirectory: root, sourceShotId: "A01" });
+  assert.equal(durationSeconds, 1);
+  assert.equal(frames.length, 1);
+  assert.equal(frames[0].timestampSeconds, 0.96);
+  const [red, green, blue] = execFileSync("ffmpeg", [
+    "-v", "error", "-i", frames[0].path, "-vf", "scale=1:1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"
+  ]);
+  assert.ok(blue > 240 && red < 10 && green < 10, "最后一帧为蓝色，前面所有帧为红色");
+  const audioOnly = path.join(root, "audio.mp4");
+  execFileSync("ffmpeg", ["-v", "error", "-i", sourcePath, "-vn", "-c:a", "copy", audioOnly]);
+  await assert.rejects(extractPreviousShotTailFrame({ sourcePath: audioOnly, outputDirectory: root, sourceShotId: "A02" }), /尾帧提取失败/u);
 });
 
-test("上一镜均匀抽帧作为 reference_image，并把精确源 lineage 写入回执", async (t) => {
+test("上一镜尾帧作为 reference_image，并把精确源 lineage 写入回执", async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "shot-video-previous-frames-"));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const configPath = path.join(root, "provider.json");
@@ -396,14 +418,9 @@ test("上一镜均匀抽帧作为 reference_image，并把精确源 lineage 写�
     continuityReferenceMode: SHOT_VIDEO_CONTINUITY_PREVIOUS_SHOT_FRAMES,
     trustedPreviousShotReference: trustedPreviousShotReference(sourcePath),
     previousShotFrameExtractor: async ({ outputDirectory }) => {
-      const frames = [];
-      const timestamps = [0, 1.5, 3, 4.5, 5.98];
-      for (const [index, timestampSeconds] of timestamps.entries()) {
-        const framePath = path.join(outputDirectory, `injected-${index + 1}.jpg`);
-        await fs.writeFile(framePath, Buffer.alloc(24, index + 1));
-        frames.push({ path: framePath, timestampSeconds });
-      }
-      return { durationSeconds: 6.08, frames };
+      const framePath = path.join(outputDirectory, "tail.jpg");
+      await fs.writeFile(framePath, Buffer.alloc(24, 1));
+      return { durationSeconds: 6.08, frames: [{ path: framePath, timestampSeconds: 6.04 }] };
     },
     referenceAssets: [{
       mediaType: "image",
@@ -425,18 +442,19 @@ test("上一镜均匀抽帧作为 reference_image，并把精确源 lineage 写�
     }
   });
 
-  assert.deepEqual(result.referenceSummary, { image: 6, video: 0, audio: 0 });
+  assert.deepEqual(result.referenceSummary, { image: 2, video: 0, audio: 0 });
   assert.equal(result.continuityReferenceReceipt.sourceShotId, "A01");
-  assert.equal(result.continuityReferenceReceipt.frameCount, 5);
+  assert.equal(result.continuityReferenceReceipt.frameCount, 1);
   assert.equal(result.continuityReferenceReceipt.sourceDurationSeconds, 6.08);
   assert.match(result.continuityReferenceReceipt.sourceVideoSha256, /^[a-f0-9]{64}$/u);
-  assert.equal(result.continuityReferenceReceipt.frames.length, 5);
+  assert.equal(result.continuityReferenceReceipt.frameSelection, "last_decoded_frame");
+  assert.deepEqual(result.continuityReferenceReceipt.frames.map((frame) => frame.timestampSeconds), [6.04]);
   assert.equal(result.continuityReferenceReceipt.frames.every((frame) => /^[a-f0-9]{64}$/u.test(frame.sha256)), true);
   assert.deepEqual(result.continuityReferenceReceipt.sourceArtifact, trustedPreviousShotReference(sourcePath).sourceArtifact);
   assert.equal(Object.hasOwn(result.continuityReferenceReceipt, "sourcePath"), false);
-  assert.equal(providerRequest.inputArtifacts.length, 6);
-  assert.deepEqual(providerRequest.inputArtifacts.slice(1).map((item) => item.role), Array(5).fill("reference_image"));
-  assert.deepEqual(providerRequest.inputArtifacts.slice(1).map((item) => item.source), Array(5).fill("previous_shot_frame"));
+  assert.equal(providerRequest.inputArtifacts.length, 2);
+  assert.deepEqual(providerRequest.inputArtifacts.slice(1).map((item) => item.role), ["reference_image"]);
+  assert.deepEqual(providerRequest.inputArtifacts.slice(1).map((item) => item.source), ["previous_shot_frame"]);
   assert.equal(outputProbeCalls, 1);
 });
 

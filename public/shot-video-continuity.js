@@ -5,6 +5,87 @@ export function shouldIncludePreviousShotFrames({ requested = false, available =
   return Boolean(requested && available);
 }
 
+/**
+ * Resolves whether a reopened canvas draft should include the previous shot's tail frame.
+ * Drafts saved before the previous shot was ready store `includePreviousShotFrames: false`
+ * with `previousShotFramesTouched` unset/false, so once the previous shot becomes ready,
+ * a continuous shot auto-enables it unless the user explicitly unchecked it.
+ */
+export function resolveDraftIncludePreviousShotFrames({ draft = null, requested = false, available = false } = {}) {
+  if (!available) return false;
+  if (draft?.includePreviousShotFrames === true) return true;
+  if (draft?.previousShotFramesTouched === true) return Boolean(draft.includePreviousShotFrames);
+  return shouldIncludePreviousShotFrames({ requested, available });
+}
+
+function normalizedList(values = []) {
+  return [...new Set((Array.isArray(values) ? values : []).map((value) => String(value || "").trim()).filter(Boolean))];
+}
+
+export function sameSceneShots(previousShot = null, currentShot = null) {
+  if (!previousShot || !currentShot) return false;
+  const prevScenes = new Set(normalizedList(previousShot.sourceSceneIds));
+  if (normalizedList(currentShot.sourceSceneIds).some((sceneId) => prevScenes.has(sceneId))) return true;
+  const prevLocations = new Set(normalizedList((previousShot.beats || []).map((beat) => beat?.location)));
+  return normalizedList((currentShot.beats || []).map((beat) => beat?.location)).some((loc) => prevLocations.has(loc));
+}
+
+function formatModelLabel(provider, model) {
+  const p = String(provider || "").trim();
+  const m = String(model || "").trim();
+  return m ? `${p} / ${m}` : p;
+}
+
+const RETURN_MASTER_CAMERA_PATTERN = /切回|回到|同一机位|同机位|同一构图|主全景/u;
+
+/**
+ * Computes non-blocking continuity warnings shown in the shot video reference panel.
+ */
+export function shotVideoContinuityWarnings({
+  shot = null,
+  previousShot = null,
+  previousAvailable = false,
+  includePreviousShotFrames = false,
+  previousResult = null,
+  currentVideoSetting = null,
+  referenceAssets = []
+} = {}) {
+  if (!shot) return [];
+  const warnings = [];
+  const transitionType = String(shot?.transitionIn?.type || "").trim().toLowerCase();
+  if (transitionType === "continuous" && !includePreviousShotFrames) {
+    const prevId = String(previousShot?.shotId || "").trim() || "上一镜";
+    warnings.push(
+      previousAvailable
+        ? `提醒：本镜分镜衔接为 continuous，但尚未勾选上一镜（${prevId}）尾帧参考，直接生成容易出现人物位置或布景跳变；建议勾选上一镜尾帧。`
+        : `提醒：本镜分镜衔接为 continuous，但上一镜（${prevId}）尚无可用成片，无法带入尾帧参考；建议先生成并采纳上一镜后再生成本镜。`
+    );
+  }
+  const prevProvider = String(previousResult?.provider || "").trim();
+  const currProvider = String(currentVideoSetting?.provider || "").trim();
+  if (previousShot && sameSceneShots(previousShot, shot) && prevProvider && currProvider) {
+    const prevModel = String(previousResult?.model || "").trim();
+    const currModel = String(currentVideoSetting?.model || "").trim();
+    const providerDiff = prevProvider.toLowerCase() !== currProvider.toLowerCase();
+    const modelDiff = Boolean(prevModel && currModel && prevModel.toLowerCase() !== currModel.toLowerCase());
+    if (providerDiff || modelDiff) {
+      warnings.push(
+        `提醒：同场上一镜（${previousShot.shotId}）使用了「${formatModelLabel(prevProvider, prevModel)}」，当前选择为「${formatModelLabel(currProvider, currModel)}」；同场连续镜头跨视频模型容易放大画风、角色比例与布景跳变。`
+      );
+    }
+  }
+  const beats = Array.isArray(shot?.beats) ? shot.beats : [];
+  const hasReturnMaster = beats.some((beat, index) => (
+    (index > 0 || Number(beat?.startSeconds) > 0)
+    && (RETURN_MASTER_CAMERA_PATTERN.test(String(beat?.camera || "")) || RETURN_MASTER_CAMERA_PATTERN.test(String(beat?.framing || "")))
+  ));
+  const hasViewReference = (Array.isArray(referenceAssets) ? referenceAssets : []).some((asset) => asset?.imageRole === "view");
+  if (hasReturnMaster && !hasViewReference) {
+    warnings.push("提醒：本镜包含回切主全景或同机位段落，建议从本场首次主全景成片中抽帧并作为该时段的机位图连入本镜，以稳住人物站位与场景布局。");
+  }
+  return warnings;
+}
+
 export function shotVideoArtifactIdFor(variantId, shotId) {
   return `shotVideo:${String(variantId || "")}:${String(shotId || "")}`;
 }
@@ -60,10 +141,8 @@ export function selectedShotVideoCandidate(stateItem = {}) {
   return outputUrl ? { ...selected, outputUrl, selectedIndex } : null;
 }
 
-// 上一镜参考帧固定 5 张（首帧 + 三等分点 + 末帧），与服务端
-// PREVIOUS_SHOT_REFERENCE_FRAME_COUNT 保持一致。数量不再随镜头时长变化，
-// 所以浏览器只需要确认时长有效，不必再按时长预估张数。
-export const PREVIOUS_SHOT_REFERENCE_FRAME_COUNT = 5;
+// 当前选中视频的尾帧占一个普通参考图名额。
+export const PREVIOUS_SHOT_REFERENCE_FRAME_COUNT = 1;
 
 export function previousShotReferenceFrameCount(durationSeconds) {
   const duration = Number(durationSeconds);

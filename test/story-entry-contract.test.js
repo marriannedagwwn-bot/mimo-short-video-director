@@ -194,9 +194,11 @@ test("视频入口的完整剧情、角色边界与 4.0 分镜提示词与改动
   // 2026-10-26 有意修改：directorGuidance 加「近景表情」一节，按同一份输入重算（docs/storyboard-closeup-expression-2026-10-26.md）。
   // 2026-11-23 有意修改：directorGuidance 收紧全片开场钩子（0-3 秒直入人物/道具）与过渡流程节奏，按同一份输入重算。
   // 2026-11-23 第二轮有意修改（A01/A02 Seedance 2.0 A/B 实测）：打破 Q 版日常片双人正面全身站桩，鼓励贴脸大头/胸以上半身中近景与浅景深虚化、1-2 秒物件闪光特写，并放开萌系治愈表情，按同一份输入重算。
+  // 2026-12-01：第 7 条按每拍取景补登同场可见的无台词人物。
   // 2026-12-02：连续经过相邻空间时用可见交界交代去向，省略路程仍可直接切结果。
   // 同一动作跨镜接拍时写清切出姿势、接入方向和接触当下的可见变化。
-  assert.equal(sha(storyboardPrompt({ durationWindow: { min: 51, max: 69 }, targetDurationSeconds: 60, targetAspectRatio: "16:9", fullStory: {} })), "5369cf9287598288f51504f7f25db34fdb61e276e132376095086f7735f191c3");
+  // 2026-12-02 第二轮：第 6 条补充核心道具正向视觉状态/光源门窗开关状态与近景虚化背景方位/回切主全景站位锚点，第 8 条要求 continuityOut 写清方位、朝向、姿态与摆放/开关状态。
+  assert.equal(sha(storyboardPrompt({ durationWindow: { min: 51, max: 69 }, targetDurationSeconds: 60, targetAspectRatio: "16:9", fullStory: {} })), "3616735cc5dd5ff06f18dfe5930f3cbbda60c635fe3e46d49e216f366abecd2f");
 });
 
 test("角色边界的共用判断规则仍逐字出现在视频版提示词里（防漂移）", () => {

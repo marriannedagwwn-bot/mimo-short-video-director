@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { WorkflowService } from "../src/workflow.js";
 import { NO_BACKGROUND_MUSIC_SENTENCE } from "../src/validation.js";
 import { isGoogleVideoPromptTarget, shotPrompt, shotPromptRetryPrompt, storyboardPrompt, storyboardPromptWithLockedDialogue, storyboardRetryPrompt } from "../src/storyboard-prompts.js";
+import { storyboardReviewPrompt } from "../src/storyboard-review.js";
 import { shotVideoPromptViolations, singleShotPromptInput } from "../src/storyboard-workflow.js";
 import { storyboardShotCharacterNames } from "../public/storyboard-plan.js";
 import { missingShotCharacterReferenceNames, shotRelatedCharacterReferences } from "../public/shot-reference-images.js";
@@ -67,6 +68,26 @@ test("同一动作跨机位接拍时，普通与锁台词分镜、三类单镜�
   }
   for (const prompt of designs) assert.match(prompt, /continuityOut.*transitionIn.*首拍/);
   for (const prompt of shots) assert.match(prompt, /只写本镜拍到的这一段/);
+});
+
+test("分镜设计、审阅与三类单镜写稿都锁定核心道具正向状态、光源门窗开关与近景/回切空间轴线", async () => {
+  const { plan } = await storyboardFixture();
+  const designInput = { durationWindow: { min: 51, max: 69 }, targetDurationSeconds: 60, targetAspectRatio: "16:9", fullStory: {} };
+  const designs = [storyboardPrompt(designInput), storyboardPromptWithLockedDialogue(designInput)];
+  const shots = ["LibTV", "Veo", "LocalH3"].map(provider =>
+    shotPrompt(singleShotPromptInput(plan, plan.shotPlan[1].shotId, { provider })));
+  for (const prompt of [...designs, ...shots]) {
+    assert.match(prompt, /沿用 visualDesign\.props 中的固定配件与外观，状态用正向视觉词写明/);
+    assert.match(prompt, /当前时段尚未亮起的光源或尚未打开的门窗，写明处于熄灭\/关闭状态、不发光/);
+    assert.match(prompt, /即使背景浅景深虚化，也用半句锚定虚化背景的左右方位与主光来向/);
+    assert.match(prompt, /回切本场主全景或同机位时，承接该机位已确立的人物左中右站位、朝向、姿态与道具摆放/);
+  }
+  for (const prompt of designs) {
+    assert.match(prompt, /continuityOut[\s\S]*画面左中右方位、朝向、姿态、摆放及满空或开关状态/);
+  }
+  const review = storyboardReviewPrompt({ input: designInput, plan });
+  assert.match(review, /关键道具外观\/满空\/摆放姿态、光源与门窗的开关状态/);
+  assert.match(review, /回切同机位或切近景\/特写时的人物左中右站位、朝向与背景主光方位/);
 });
 
 function scriptedClient(workflow, responses) {
