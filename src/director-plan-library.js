@@ -221,6 +221,13 @@ function decodeImage(dataUrl, { checkEncoding = false } = {}) {
   return { mime: match[1], bytes };
 }
 
+function audioFields(row) {
+  return {
+    audioHash: row?.audioHash || "", audioName: row?.audioName || "", audioMime: row?.audioMime || "",
+    audioDurationSeconds: Number(row?.audioDurationSeconds) || 0, audioSizeBytes: Number(row?.audioSizeBytes) || 0
+  };
+}
+
 function fields(value, name, allowed) {
   requireObject(value, name);
   const unknown = Object.keys(value).find(key => !allowed.includes(key));
@@ -323,6 +330,9 @@ function itemView(row, usage) {
   const { seq, memeKey, ...item } = row;
   item.imageUrl = row.imageHash ? "/api/director-agent/plan/library/image/" + encodeURIComponent(row.id)
     + "?series=" + encodeURIComponent(row.series) : "";
+  Object.assign(item, audioFields(row));
+  item.audioUrl = row.audioHash ? "/api/director-agent/plan/library/audio/" + encodeURIComponent(row.id)
+    + "?series=" + encodeURIComponent(row.series) : "";
   if (row.kind === "meme") {
     item.meme = { videoName: "", url: "", title: "", status: "active", ...row.meme, ...unusedMeme, ...usage };
   }
@@ -341,6 +351,7 @@ export class DirectorPlanLibrary {
       this.database.exec(`PRAGMA busy_timeout=5000;
         CREATE TABLE IF NOT EXISTS series(name TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS pictures(hash TEXT PRIMARY KEY, mime TEXT NOT NULL, bytes BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS audios(hash TEXT PRIMARY KEY, mime TEXT NOT NULL, bytes BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS revisions(seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, series TEXT NOT NULL,
           kind TEXT NOT NULL, subject TEXT NOT NULL, facet TEXT NOT NULL, data TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS series_slots ON revisions(series, kind, subject, facet, seq);
@@ -425,10 +436,11 @@ export class DirectorPlanLibrary {
       ) SELECT identity,useCount,used_at AS lastUsedAt,episode_title AS lastEpisodeTitle FROM ranked WHERE position=1`).all(series);
     return new Map(rows.map(({ identity, ...stats }) => [identity, stats]));
   }
-  items(series, includeArchived = false, { withImage = false } = {}) {
+  items(series, includeArchived = false, { withImage = false, withAudio = false } = {}) {
     const usage = this.usageStats(series);
     return this.current(series)
-      .filter(row => (includeArchived || isActive(row)) && (!withImage || (!row.deleted && row.imageHash)))
+      .filter(row => (includeArchived || isActive(row)) && (!withImage || (!row.deleted && row.imageHash))
+        && (!withAudio || (!row.deleted && row.audioHash)))
       .map(row => itemView(row, usage.get(memeIdentity(row))));
   }
   revision(series, id) {
@@ -551,6 +563,10 @@ export class DirectorPlanLibrary {
         "SELECT p.mime,p.bytes FROM revisions r JOIN pictures p ON p.hash=json_extract(r.data,'$.imageHash') WHERE r.series=? AND r.id=?"
       )
       .get(series, id);
+  }
+  audio(series, id) {
+    return this.db.prepare(`SELECT a.mime, a.bytes FROM revisions r JOIN audios a ON a.hash=json_extract(r.data,'$.audioHash')
+      WHERE r.series=? AND r.id=?`).get(series, id);
   }
   context(series, input, visual, { disableMemes = false, pinnedMemeIds = [] } = {}) {
     const catalog = this.current(series);

@@ -2874,7 +2874,8 @@ const server = http.createServer(async (request, response) => {
     if (url.pathname === "/api/director-agent/plan/library/items" && request.method === "GET") {
       const series = planSeries(url.searchParams.get("series"));
       const items = directorPlanLibrary.items(series, url.searchParams.get("includeArchived") === "1", {
-        withImage: url.searchParams.get("withImage") === "1"
+        withImage: url.searchParams.get("withImage") === "1",
+        withAudio: url.searchParams.get("withAudio") === "1"
       });
       return json(response, 200, { ok: true, series, items });
     }
@@ -2893,6 +2894,23 @@ const server = http.createServer(async (request, response) => {
     if (url.pathname === "/api/director-agent/plan/library/accept" && request.method === "POST") {
       const body = await readJson(request);
       return json(response, 200, { ok: true, ...directorPlanLibrary.accept(body.ticket, body.dataUrl) });
+    }
+    if (url.pathname.startsWith("/api/director-agent/plan/library/audio/") && request.method === "GET") {
+      const audio = directorPlanLibrary.audio(planSeries(url.searchParams.get("series")), url.pathname.split("/").at(-1));
+      if (!audio) return json(response, 404, { ok: false, error: "未找到这版参考音色" });
+      const size = audio.bytes.length;
+      const header = request.headers.range;
+      const range = header === undefined ? null : parseStaticRange(header, size) || false;
+      const headers = { "Content-Type": audio.mime, "Accept-Ranges": "bytes", "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, max-age=86400, immutable" };
+      if (range === false) {
+        response.writeHead(416, { ...headers, "Content-Range": `bytes */${size}`, "Content-Length": 0 });
+        return response.end();
+      }
+      const bytes = range ? audio.bytes.subarray(range.start, range.end + 1) : audio.bytes;
+      if (range) headers["Content-Range"] = `bytes ${range.start}-${range.end}/${size}`;
+      response.writeHead(range ? 206 : 200, { ...headers, "Content-Length": bytes.length });
+      return response.end(bytes);
     }
     if (url.pathname.startsWith("/api/director-agent/plan/library/image/") && request.method === "GET") {
       const pic = directorPlanLibrary.picture(planSeries(url.searchParams.get("series")), url.pathname.split("/").at(-1));
