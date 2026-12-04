@@ -18,6 +18,7 @@ import {
   computeSafeSpeedForSegment,
   computeTimelineLayout,
   guardTrimRangeAgainstAudio,
+  isLastExportFresh,
   normalizeBgm,
   normalizeClip,
   roundSec,
@@ -609,7 +610,10 @@ function validateTimelinePayload(timeline) {
   const clips = timeline.clips.map((c, idx) => normalizeClip(c, idx));
   const bgm = normalizeBgm(timeline.bgm);
   const review = timeline.review && typeof timeline.review === "object" ? timeline.review : null;
-  const lastExport = timeline.lastExport && typeof timeline.lastExport === "object" ? timeline.lastExport : null;
+  const rawLastExport = timeline.lastExport && typeof timeline.lastExport === "object" ? timeline.lastExport : null;
+  const lastExport = rawLastExport && isLastExportFresh({ clips, bgm, lastExport: rawLastExport })
+    ? rawLastExport
+    : null;
   return {
     schema: TIMELINE_SCHEMA_VERSION,
     clips,
@@ -1035,6 +1039,7 @@ export function createTimelineEditorService({
       height: info.height || dims.height,
       sizeBytes: stat.size,
       codec,
+      timelineSignature: timelineSignature(resolvedClips, resolvedBgm),
       exportedAt: new Date().toISOString()
     };
 

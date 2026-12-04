@@ -18,6 +18,8 @@ import {
   findClipAtTimelineTime,
   formatShortSec,
   formatTimecode,
+  invalidateStaleLastExport,
+  isLastExportFresh,
   moveClip,
   projectIssuesOntoClips,
   removeBgmDuckRange,
@@ -317,7 +319,7 @@ export function mountTimelineEditor(container, {
     undoStack.push(cloneTimeline(timeline));
     if (undoStack.length > MAX_HISTORY) undoStack.shift();
     redoStack = [];
-    timeline = nextTimeline;
+    timeline = invalidateStaleLastExport(timeline, nextTimeline);
     const layout = computeTimelineLayout(timeline.clips);
     playhead = clamp(playhead, 0, layout.totalDuration);
     if (selectedClipId && !timeline.clips.some((c) => c.id === selectedClipId)) {
@@ -413,13 +415,14 @@ export function mountTimelineEditor(container, {
     $("[data-te-model-label]").textContent = modelInfo.label || "Gemini 4 Hydrogen · High";
 
     const dl = $("[data-te-download]");
-    if (timeline.lastExport?.url) {
+    if (isLastExportFresh(timeline)) {
       dl.hidden = false;
       dl.href = timeline.lastExport.url;
       dl.download = timeline.lastExport.filename || "timeline-export.mp4";
       dl.title = `上次导出：${timeline.lastExport.filename}（${formatShortSec(timeline.lastExport.durationSeconds)}）`;
     } else {
       dl.hidden = true;
+      dl.removeAttribute("href");
     }
 
     const issueBadge = $("[data-te-issue-count]");
@@ -1050,7 +1053,7 @@ export function mountTimelineEditor(container, {
         fresh.review = structuredClone(timeline.review);
         fresh.review.issues = (fresh.review.issues || []).map((iss) => ({ ...iss, status: "pending" }));
       }
-      fresh.lastExport = timeline.lastExport ? structuredClone(timeline.lastExport) : null;
+      fresh.lastExport = null;
       selectedClipId = fresh.clips[0]?.id || "";
       selectedTrack = "video";
       playhead = 0;
@@ -1413,9 +1416,9 @@ export function mountTimelineEditor(container, {
       const onMove = (me) => {
         const dtSource = ((me.clientX - startX) / pxPerSec) * speed;
         if (side === "left") {
-          timeline = trimClip(timeline, clipId, { trimStart: origStart + dtSource });
+          timeline = invalidateStaleLastExport(timeline, trimClip(timeline, clipId, { trimStart: origStart + dtSource }));
         } else {
-          timeline = trimClip(timeline, clipId, { trimEnd: origEnd + dtSource });
+          timeline = invalidateStaleLastExport(timeline, trimClip(timeline, clipId, { trimEnd: origEnd + dtSource }));
         }
         renderTimelineTracks();
         renderInspector();
@@ -1424,6 +1427,7 @@ export function mountTimelineEditor(container, {
       const onUp = () => {
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
+        updateTopbar();
         scheduleSave();
       };
       undoStack.push(cloneTimeline(timeline));
@@ -1529,8 +1533,9 @@ export function mountTimelineEditor(container, {
         const probed = await timelineApi("probe", { ...basePayload(), clips: timeline.clips }).catch(() => null);
         if (!disposed && probed?.clips?.length) {
           const map = new Map(probed.clips.map((c) => [c.url, c.sourceDuration]));
+          const prevTimeline = timeline;
           let changed = false;
-          timeline.clips = timeline.clips.map((c) => {
+          const probedClips = timeline.clips.map((c) => {
             const realDur = map.get(c.url);
             if (!realDur || Math.abs(realDur - c.sourceDuration) < 0.05) return c;
             changed = true;
@@ -1542,7 +1547,10 @@ export function mountTimelineEditor(container, {
               trimEnd: wasFull ? realDur : clamp(c.trimEnd, TIMELINE_MIN_CLIP_DURATION, realDur)
             };
           });
-          if (changed) scheduleSave();
+          if (changed) {
+            timeline = invalidateStaleLastExport(prevTimeline, { ...timeline, clips: probedClips });
+            scheduleSave();
+          }
         }
       }
       checkCanvasSync();

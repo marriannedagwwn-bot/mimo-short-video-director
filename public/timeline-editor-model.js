@@ -209,6 +209,26 @@ export function timelineSignature(clips = [], bgm = null) {
   return `${clipPart}#${bgmPart}`;
 }
 
+/** Checks whether lastExport matches the current clips and BGM signature. */
+export function isLastExportFresh(timeline) {
+  const lastExport = timeline?.lastExport;
+  if (!lastExport || typeof lastExport !== "object" || !lastExport.url) return false;
+  if (!lastExport.timelineSignature) return false;
+  return lastExport.timelineSignature === timelineSignature(timeline?.clips, timeline?.bgm);
+}
+
+/** Clears lastExport whenever clips/BGM changed or the export signature is stale/missing. */
+export function invalidateStaleLastExport(prevTimeline, nextTimeline) {
+  if (!nextTimeline || typeof nextTimeline !== "object") return nextTimeline;
+  if (!nextTimeline.lastExport) return nextTimeline;
+  const prevSig = timelineSignature(prevTimeline?.clips, prevTimeline?.bgm);
+  const nextSig = timelineSignature(nextTimeline?.clips, nextTimeline?.bgm);
+  if (prevSig !== nextSig || !isLastExportFresh(nextTimeline)) {
+    return { ...nextTimeline, lastExport: null };
+  }
+  return nextTimeline;
+}
+
 export function findClipAtTimelineTime(clips = [], timeSec = 0) {
   const { clips: layoutClips, totalDuration } = computeTimelineLayout(clips);
   if (!layoutClips.length) return null;

@@ -16,10 +16,14 @@ import {
   computeTimelineLayout,
   deleteClip,
   detectCanvasShotUpdates,
+  invalidateStaleLastExport,
+  isLastExportFresh,
   moveClip,
   projectIssuesOntoClips,
+  setAiIssueStatus,
   setClipSpeed,
   splitClipAtTimelineTime,
+  timelineSignature,
   trimClip
 } from "../public/timeline-editor-model.js";
 import {
@@ -579,7 +583,78 @@ test("timeline backend service: upload-video stores and exports uploaded local M
     });
     assert.equal(exp.ok, true);
     assert.ok(exp.export.durationSeconds >= 1.3);
+    assert.equal(
+      exp.export.timelineSignature,
+      timelineSignature([{ ...up.clip, id: "c1", trimStart: 0, trimEnd: up.clip.sourceDuration, speed: 1, volume: 1, isHookCopy: false }], null)
+    );
+
+    // Saving a modified timeline with stale lastExport must clear lastExport on the server
+    const baseClip = { ...up.clip, id: "c1", trimStart: 0, trimEnd: up.clip.sourceDuration, speed: 1, volume: 1, isHookCopy: false };
+    const savedValid = await service.request("save", {
+      ...ids,
+      timeline: { schema: 1, clips: [baseClip], bgm: null, review: null, lastExport: exp.export }
+    });
+    assert.equal(savedValid.ok, true);
+    let loaded = await service.request("load", ids);
+    assert.equal(loaded.timeline.lastExport?.url, exp.export.url);
+
+    const savedTrimmed = await service.request("save", {
+      ...ids,
+      timeline: {
+        schema: 1,
+        clips: [{ ...baseClip, trimEnd: Math.max(0.5, Number((up.clip.sourceDuration - 0.3).toFixed(2))) }],
+        bgm: null,
+        review: null,
+        lastExport: exp.export
+      }
+    });
+    assert.equal(savedTrimmed.ok, true);
+    loaded = await service.request("load", ids);
+    assert.equal(loaded.timeline.lastExport, null);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
+});
+
+test("timeline model: isLastExportFresh and invalidateStaleLastExport clear lastExport on edits or missing signature", () => {
+  const base = buildInitialTimeline([
+    { shotId: "A01", url: "/v/a01.mp4", durationSeconds: 8 },
+    { shotId: "A02", url: "/v/a02.mp4", durationSeconds: 6 }
+  ]);
+  const sig = timelineSignature(base.clips, base.bgm);
+  const exported = {
+    ...base,
+    review: {
+      issues: [{ id: "ISS-1", shotId: "A01", timelineStart: 0, timelineEnd: 2, action: "trim", status: "pending", title: "开头慢" }]
+    },
+    lastExport: { url: "/generated-videos/p/r/v/out.mp4", filename: "out.mp4", timelineSignature: sig }
+  };
+
+  assert.equal(isLastExportFresh(exported), true);
+  assert.equal(isLastExportFresh({ ...base, lastExport: { url: "/generated-videos/p/r/v/out.mp4" } }), false);
+  assert.equal(isLastExportFresh({ ...base, lastExport: { url: "/generated-videos/p/r/v/out.mp4", timelineSignature: "stale" } }), false);
+
+  // Non-audio/video metadata change (e.g. ignoring an AI issue) preserves fresh lastExport
+  const ignoredOnly = setAiIssueStatus(exported, "ISS-1", "ignored");
+  const afterIgnore = invalidateStaleLastExport(exported, ignoredOnly);
+  assert.equal(afterIgnore.lastExport?.url, "/generated-videos/p/r/v/out.mp4");
+
+  // Trim / speed / reset / BGM edit invalidates lastExport
+  const afterTrim = invalidateStaleLastExport(exported, trimClip(exported, exported.clips[0].id, { trimStart: 1.0 }));
+  assert.equal(afterTrim.lastExport, null);
+
+  const afterSpeed = invalidateStaleLastExport(exported, setClipSpeed(exported, exported.clips[0].id, 1.25));
+  assert.equal(afterSpeed.lastExport, null);
+
+  const afterBgm = invalidateStaleLastExport(exported, {
+    ...exported,
+    bgm: { id: "bgm-1", name: "bgm.mp3", url: "/v/bgm.mp3", duration: 20, trimStart: 0, trimEnd: 20, volume: 0.3 }
+  });
+  assert.equal(afterBgm.lastExport, null);
+
+  const legacyCleared = invalidateStaleLastExport(base, {
+    ...base,
+    lastExport: { url: "/generated-videos/p/r/v/legacy.mp4", filename: "legacy.mp4" }
+  });
+  assert.equal(legacyCleared.lastExport, null);
 });
