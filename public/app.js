@@ -4504,6 +4504,10 @@ function notifyShotVideoToast(message, tone = "", shotId = "") {
   else if (toast.action === "dismiss") canvasToasts?.dismiss(toast.key);
 }
 
+function showMissingReferenceNotice(shotId, message) {
+  ensureCanvasToasts().show({ key: `missing-reference:${shotId}`, tone: "warn", message: `${shotId} · ${message}` });
+}
+
 function currentPlanProductionContext(variantId) {
   const context = planProductionContext(state.production, animationPlanArtifactId(variantId));
   if (!context) throw new Error("当前 Animation Plan 没有有效 lineage/mediaNamespace，请重新生成动画生产包。");
@@ -6146,7 +6150,10 @@ async function openShotVideoGenerator(shotId, { passive = false, locate = true, 
       storyboardCanvas.inspector("prompt");
       return setShotVideoStatus("请先处理当前镜头的提示词修改稿，再切换镜头。", "active");
     }
-    if (g.open && g.shotId !== shotId) rememberCanvasDraft();
+    if (g.open && g.shotId !== shotId) {
+      canvasToasts?.dismiss(`missing-reference:${g.shotId}`);
+      rememberCanvasDraft();
+    }
     if (!preserveSelection || shotId !== canvasView.shotId) storyboardCanvas.showShot(shotId, locate);
     if (history.state?.shotId !== shotId) history.replaceState({ ...history.state, shotId }, "", location.pathname + (location.search || ""));
     if (!passive) {
@@ -6254,7 +6261,7 @@ async function updateShotVideoGeneratorPreview(options = {}) {
   elements.shotVideoReferenceList.innerHTML = renderShotVideoReferenceList(shotId);
   elements.confirmGenerateShotVideo.disabled = true;
   if (canvasView) {
-    canvasView.ready = false;
+    canvasView.referenceValidation = null;
     canvasView.waitingForText = false;
   }
   try {
@@ -6301,13 +6308,16 @@ async function updateShotVideoGeneratorPreview(options = {}) {
   elements.shotVideoReferenceList.innerHTML = renderShotVideoReferenceList(shotId);
   if (storyboardCanvas) storyboardCanvas.update(shotId);
   if (storyboardCanvas) $("#regenerateShotVideoPrompt span").textContent = elements.shotVideoPromptPreview.value ? "重新起草" : "按分镜起草";
+  const missingCanvasReference = storyboardCanvas && validation.status === "missing_visual_reference";
+  if (!missingCanvasReference) canvasToasts?.dismiss(`missing-reference:${shotId}`);
   if (!shotRunning) {
-    setShotVideoStatus(validation.message, validation.ok ? "" : "error", { shotId });
+    if (missingCanvasReference) setShotVideoStatus("", "", { shotId });
+    else setShotVideoStatus(validation.message, validation.ok ? "" : "error", { shotId });
     syncShotVideoTaskStatus({ includeTerminal: true });
   }
   elements.confirmGenerateShotVideo.disabled = !validation.ok || shotRunning;
   if (storyboardCanvas) {
-    canvasView.ready = validation.ok;
+    canvasView.referenceValidation = validation;
     const resolution = shotVideoResolutionState();
     if (!shotRunning) {
       if (!resolution.ready) setShotVideoStatus(shotVideoResolutionNotReadyText(resolution), "error", { shotId });
@@ -6336,9 +6346,13 @@ function canvasPromptEdited() {
 }
 
 function syncCanvasGenerateButton() {
-  elements.confirmGenerateShotVideo.disabled = !canvasView?.ready || state.shotVideoGeneration.running
-    || (shotVideoSetting().provider === "LibTV" && !canvasBilling?.allowed)
-    || !currentShotInputPrompt() || !shotVideoResolutionState().ready;
+  const validation = canvasView?.referenceValidation;
+  // 缺图时点击仅解释所缺素材；可提交的镜头仍需满足所有生成条件。
+  const explainMissing = validation?.status === "missing_visual_reference";
+  elements.confirmGenerateShotVideo.disabled = state.shotVideoGeneration.running || (!explainMissing && (
+    !validation?.ok || (shotVideoSetting().provider === "LibTV" && !canvasBilling?.allowed)
+    || !currentShotInputPrompt() || !shotVideoResolutionState().ready
+  ));
   if (canvasView?.waitingForText && !elements.confirmGenerateShotVideo.disabled) {
     canvasView.waitingForText = false;
     setShotVideoStatus("");
@@ -6433,6 +6447,11 @@ async function evaluateAllReferenceAssets(shotId, formState = state.shotVideoGen
     return {ok:false, message:"请先完成上一镜尾帧的图片模型降噪。"};
   }
   const assets = allReferenceAssetDescriptors(shotId, formState);
+  const counts = referenceAssetCounts(assets);
+  const descriptorIssue = validateAllReferenceAssetDescriptors(assets, counts);
+  if (storyboardCanvas && !counts.image && !counts.video) {
+    return { ok: false, status: "missing_visual_reference", message: descriptorIssue };
+  }
   const videoSetting = formState.videoSetting || shotVideoSetting();
   const videoProvider = videoSetting.provider;
   const issue = (videoProvider === "MetaAI" && metaVideoReferenceIssue(assets))
@@ -6444,10 +6463,8 @@ async function evaluateAllReferenceAssets(shotId, formState = state.shotVideoGen
         resolution: shotVideoResolutionState(videoSetting).selected,
         hasReferenceImages: assets.some((asset) => asset.mediaType === "image")
       })
-    ))
-    || validateAllReferenceAssetDescriptors(assets);
+    )) || descriptorIssue;
   if (issue) return { ok: false, message: issue };
-  const counts = referenceAssetCounts(assets);
   return {
     ok: true,
     status: "ready",
@@ -6486,6 +6503,10 @@ async function confirmGenerateShotVideo() {
   const runKey = shotVideoResultKey(variantId, shotId);
   if (syncShotVideoTaskStatus() && isShotVideoRunning(shotId, variantId)) return;
   if (isShotVideoRunning(shotId, variantId)) return;
+  const previewValidation = storyboardCanvas && canvasView?.referenceValidation;
+  if (previewValidation?.status === "missing_visual_reference") {
+    return showMissingReferenceNotice(shotId, previewValidation.message);
+  }
   if (oneSentenceEditBlocksShot(shotId)) {
     return setShotVideoStatus("这一镜的提示词修改稿还没处理：先采纳或放弃，再生成视频。", "error");
   }
@@ -6511,6 +6532,7 @@ async function confirmGenerateShotVideo() {
   };
   const validation = await evaluateAllReferenceAssets(shotId, snapshot);
   if (!browserWorkspace.isCurrent(workspaceEpoch) || isShotVideoRunning(shotId, variantId) || promptKey !== state.shotVideoGeneration.promptKey || state.shotVideoGeneration.shotId !== shotId) return;
+  if (storyboardCanvas && validation.status === "missing_visual_reference") return showMissingReferenceNotice(shotId, validation.message);
   if (!validation.ok) return setShotVideoStatus(validation.message, "error", { shotId });
   const resolution = shotVideoResolutionState(snapshot.videoSetting);
   if (!resolution.ready) return setShotVideoStatus(shotVideoResolutionNotReadyText(resolution), "error", { shotId });
@@ -7043,9 +7065,10 @@ function referenceAssetCounts(assets) {
   }, { image: 0, video: 0, audio: 0 });
 }
 
-function validateAllReferenceAssetDescriptors(assets) {
-  const counts = referenceAssetCounts(assets);
-  if (!counts.image && !counts.video) return "全能参考模式至少需要一张图片或一段视频，不能只上传音频。";
+function validateAllReferenceAssetDescriptors(assets, counts = referenceAssetCounts(assets)) {
+  if (!counts.image && !counts.video) return counts.audio
+    ? "全能参考模式至少需要一张图片或一段视频，不能只上传音频。"
+    : "全能参考模式至少需要一张图片或一段视频。";
   if (counts.image > ALL_REFERENCE_MAX_IMAGES) return `全能参考图片最多 ${ALL_REFERENCE_MAX_IMAGES} 张，当前 ${counts.image} 张。`;
   if (counts.video > ALL_REFERENCE_MAX_VIDEOS) return `全能参考视频最多 ${ALL_REFERENCE_MAX_VIDEOS} 段，当前 ${counts.video} 段。`;
   if (counts.audio > ALL_REFERENCE_MAX_AUDIOS) return `全能参考音频最多 ${ALL_REFERENCE_MAX_AUDIOS} 段，当前 ${counts.audio} 段。`;

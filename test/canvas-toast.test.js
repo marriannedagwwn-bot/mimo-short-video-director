@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { loadAppUi } from "./helpers/app-ui-harness.js";
 import {
   TOAST_DURATIONS,
   normalizeToastTone,
@@ -78,6 +79,51 @@ test("classifyShotVideoToast 过滤被动就绪文案，并按镜头编号归并
   assert.match(toastIconMarkup("error"), /#ff4d4f/);
   assert.match(toastIconMarkup("warn"), /#faad14/);
   assert.match(toastIconMarkup("loading"), /sc-toast-spinner/);
+});
+
+test("画布缺视觉素材时只在点击生成后短暂提示，重新校验不会续期，补图立即撤下", async (t) => {
+  const app = await loadAppUi({ story: true, plan: true });
+  const oldDocument = globalThis.document;
+  globalThis.document = { createElement: makeFakeElement };
+  t.after(() => { globalThis.document = oldDocument; });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const stack = makeFakeElement();
+  app.elements.canvasToastStack = stack;
+  app.setCanvasNodesForTest(new Map(), { showShot() {}, refreshMaterials() {}, update() {}, imagePending: () => false });
+  app.state.production.artifacts["animationPlan:V2"] = {
+    artifactId: "animationPlan:V2", status: "current", revision: "animationPlan-V2-r1",
+    contentDigest: "d".repeat(64), mediaNamespace: "project/run/animationPlan-V2-r1"
+  };
+  await app.openShotVideoGenerator("A01", { passive: true });
+  const button = app.elements.confirmGenerateShotVideo;
+  assert.equal(stack.children.length, 0);
+  assert.equal(button.disabled, false, "提示词和素材都为空时仍可点击查看缺素材原因");
+  await app.confirmGenerateShotVideo();
+  assert.equal(stack.children.length, 1);
+  assert.match(stack.children[0].children[1].textContent, /A01.*至少需要一张图片或一段视频。$/u);
+  t.mock.timers.tick(3000);
+  await app.updateShotVideoGeneratorPreview();
+  assert.equal(stack.children.length, 1);
+  t.mock.timers.tick(2000);
+  assert.equal(stack.children.length, 0);
+
+  app.state.modelOverrides = { shotVideo: { provider: "GeminiOmni", model: "gemini-omni-1.2-flash" } };
+  app.state.shotVideoGeneration.referenceAssets = [{
+    id: "voice", mediaType: "audio", name: "星.wav", durationSeconds: 4, source: "upload"
+  }];
+  await app.updateShotVideoGeneratorPreview();
+  assert.equal(stack.children.length, 0);
+  await app.confirmGenerateShotVideo();
+  assert.match(stack.children[0].children[1].textContent, /不能只上传音频/u);
+  app.state.shotVideoGeneration.referenceAssets = [{
+    id: "image", mediaType: "image", name: "星.png", dataUrl: "data:image/png;base64,AA==", source: "upload"
+  }];
+  await app.updateShotVideoGeneratorPreview();
+  assert.equal(stack.children.length, 0);
+  assert.equal(button.disabled, true, "补图后恢复正常的提示词门槛");
+  app.elements.shotVideoPromptPreview.value = "星走进客厅。";
+  await app.updateShotVideoGeneratorPreview({ preservePrompt: true });
+  assert.equal(button.disabled, false);
 });
 
 test("createCanvasToastController 支持同 key 就地更新、定时关闭、上限淘汰与安全文本转义", () => {
