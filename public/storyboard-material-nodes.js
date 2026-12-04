@@ -305,7 +305,8 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
       ? `<option value="${i}">${e(ref.name)}</option>` : "").join("");
     const pickImage = !n.slot && gallery ? `<select aria-label="从分镜选图" data-material-gallery${disabled}><option value="">从分镜选图</option>${gallery}</select>` : "";
     const upload = n.custom && !imageOf(n) ? `<button type="button" data-material-upload${disabled}>＋ 上传图片</button>` : "";
-    const source = upload || pickImage ? `<div class="sc-node-actions">${upload}${pickImage}</div>` : "";
+    const library = imageTools.pickFromLibrary ? `<button type="button" data-material-library${disabled}>从资料库选图</button>` : "";
+    const source = upload || library || pickImage ? `<div class="sc-node-actions">${upload}${library}${pickImage}</div>` : "";
     if (!subject) return source;
     const params = imageTools.parameters(n);
     const candidates = n.imageCandidates || [];
@@ -628,6 +629,13 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
       chooseImage(target);
     }
     else if (n && d.materialUpload !== undefined) chooseImage(n);
+    else if (n && d.materialLibrary !== undefined && imageTools.pickFromLibrary && !nodeLocked(n) && !activity(n)) {
+      void imageTools.pickFromLibrary(n).then((asset) => {
+        if (asset && !disposed && nodes.has(n.id) && !nodeLocked(n) && !activity(n)) {
+          void replaceImage(n, async () => asset, "正在读取资料图");
+        }
+      });
+    }
     else if (n && d.materialParameters !== undefined) openParameters(n,b);
     else if (n && d.materialCandidate !== undefined && !nodeLocked(n) && !activity(n)) {
       n.asset = n.imageCandidates[Number(d.materialCandidate)];
