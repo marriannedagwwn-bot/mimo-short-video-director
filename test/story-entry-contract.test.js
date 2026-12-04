@@ -198,7 +198,8 @@ test("视频入口的完整剧情、角色边界与 4.0 分镜提示词与改动
   // 2026-12-02：连续经过相邻空间时用可见交界交代去向，省略路程仍可直接切结果。
   // 同一动作跨镜接拍时写清切出姿势、接入方向和接触当下的可见变化。
   // 2026-12-02 第二轮：第 6 条补充核心道具正向视觉状态/光源门窗开关状态与近景虚化背景方位/回切主全景站位锚点，第 8 条要求 continuityOut 写清方位、朝向、姿态与摆放/开关状态。
-  assert.equal(sha(storyboardPrompt({ durationWindow: { min: 51, max: 69 }, targetDurationSeconds: 60, targetAspectRatio: "16:9", fullStory: {} })), "3616735cc5dd5ff06f18dfe5930f3cbbda60c635fe3e46d49e216f366abecd2f");
+  // 有情节触发的表演补上反应前的状态与发生时机。
+  assert.equal(sha(storyboardPrompt({ durationWindow: { min: 51, max: 69 }, targetDurationSeconds: 60, targetAspectRatio: "16:9", fullStory: {} })), "0c149649f365bd388eafb202df6bca1c5ec629b1eb6aa93753140dee63c467e9");
 });
 
 test("角色边界的共用判断规则仍逐字出现在视频版提示词里（防漂移）", () => {
