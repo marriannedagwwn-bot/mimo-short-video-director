@@ -72,8 +72,10 @@ export function createCanvasStore(store, workspaces, chooseCameras) {
         try { files = await fs.readdir(dir, {withFileTypes:true}); }
         catch (error) { if (error.code === "ENOENT") continue; throw error; }
         for (const file of files.filter(e => e.isFile() && e.name.endsWith(".json"))) {
-          const record = await readDraft(path.join(dir, file.name));
-          if (record) canvases.push({projectId:project.name, runId:run.name, ...record.bookmark});
+          const bookmark = (await readDraft(path.join(dir, file.name)))?.bookmark;
+          // 剪辑时间线和画布草稿共用目录，只有草稿保存了画布书签。
+          if (typeof bookmark?.updatedAt !== "string" || file.name !== bookmark.variantId + ".json") continue;
+          canvases.push({projectId:project.name, runId:run.name, ...bookmark});
         }
       }
     }

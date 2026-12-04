@@ -10,6 +10,25 @@ import { createCanvasStore } from "../src/storyboard-canvas-store.js";
 import { canvasWriter } from "../public/storyboard-canvas-draft.js";
 import { minimalStoryboardPlan } from "./helpers/minimal-storyboard-plan.js";
 
+test("画布列表只列出已保存的画布，按书签时间排序，忽略同目录的剪辑时间线", async t => {
+  const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), "canvas-list-"));
+  t.after(() => fs.rm(rootDir, {recursive:true, force:true}));
+  const dir = path.join(rootDir, "project-a", "run-a", "canvas");
+  await fs.mkdir(dir, {recursive:true});
+  const api = createCanvasStore({rootDir});
+  const timeline = {version:1, revision:"plan-r1", updatedAt:"2026-11-30T05:00:00.000Z", timeline:{clips:[]}};
+  await fs.writeFile(path.join(dir, "timeline-V1.json"), JSON.stringify(timeline));
+  assert.deepEqual((await api.request("list", {})).canvases, []);
+
+  const older = {variantId:"V1", title:"第一份", updatedAt:"2026-11-28T05:00:00.000Z"};
+  const newer = {variantId:"V2", title:"第二份", updatedAt:"2026-11-29T05:00:00.000Z"};
+  for (const bookmark of [older, newer]) {
+    await fs.writeFile(path.join(dir, bookmark.variantId + ".json"), JSON.stringify({bookmark}));
+  }
+  assert.deepEqual((await api.request("list", {})).canvases,
+    [newer, older].map(bookmark => ({projectId:"project-a", runId:"run-a", ...bookmark})));
+});
+
 test("保存的项目经页面过期、重启和更换原视频仍可打开，旧草稿不能覆盖新版", async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(),"canvas-retention-"));
   t.after(() => fs.rm(dir,{recursive:true,force:true}));
