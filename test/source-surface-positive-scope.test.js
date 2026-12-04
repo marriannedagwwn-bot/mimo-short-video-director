@@ -244,6 +244,34 @@ test("来源表达放行不能覆盖 fixedCharacterBoundary 的固定主角禁�
   );
 });
 
+test("固定主角身份可引用已签发的作品名；书名外的角色名和未确认的书名仍须检查", () => {
+  const boundary = {
+    characterName: "星",
+    canonicalDescription: "《崩坏：星穹铁道》的少女星，也是《穹》的读者。",
+    forbiddenTraits: [{ canonicalName: "男性角色形态", terms: ["穹", "男性形态"] }]
+  };
+  const guardrails = { fixedCharacterBoundary: boundary };
+  const profile = { fixedCharacter: "星，家中的小辈" };
+  function validate(identity) {
+    const story = { characterBible: { protagonist: { name: "星", identity } } };
+    return ensureFullStoryMatchesProfile(story, profile, null, null, guardrails);
+  }
+  const identity = "《崩坏：星穹铁道》同人日常设定中的人类少女，在家中是备受宠爱的小辈（星宝）";
+  assert.equal(validate(identity).characterBible.protagonist.identity, identity);
+  assert.doesNotThrow(() => validate(identity + "，来自《崩坏：星穹铁道》。"));
+  for (const text of [
+    identity + "，本名「穹」", "穹，来自《崩坏：星穹铁道》", "角色名《穹》",
+    "来自《未经确认的穹之传说》", "来自《崩坏：星穹铁道", identity + "，男性形态"
+  ]) {
+    assert.throws(() => validate(text), /禁止特征：.+（characterBible\.protagonist\.identity）/u, text);
+  }
+  const checkPrompt = text => ensureCharacterPromptMatchesBoundary(text, guardrails, { requireRequiredTraits: false });
+  assert.doesNotThrow(() => checkPrompt(identity + "，不得使用穹。"));
+  assert.throws(() => checkPrompt(identity + "，不得使用穹，但实际身份是穹。"), /禁止特征：穹/u);
+  const omitted = { fixedCharacterBoundary: { ...boundary, canonicalDescription: "" } };
+  assert.throws(() => ensureCharacterPromptMatchesBoundary(identity, omitted), /禁止特征：穹/u);
+});
+
 test("sourceSimilarityRules 与固定角色允许特征重合时不再反向形成禁词", () => {
   const guardrails = structuredClone(visualGuardrails);
   guardrails.fixedCharacterBoundary.requiredTraits = [{

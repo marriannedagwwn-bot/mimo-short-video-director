@@ -1611,7 +1611,6 @@ export function ensureThemeVariantsMatchProfile(
   const signedBoundaryName = String(visualGuardrails?.fixedCharacterBoundary?.characterName || "").trim();
   const fixedName = signedBoundaryName || extractFixedCharacterName(creatorProfile.fixedCharacter);
   if (!fixedName) return value;
-  const protagonistLeakTerms = collectGlobalCharacterForbiddenTerms(visualGuardrails);
   const mismatches = [];
   value.variants.forEach((variant, index) => {
     const label = variant?.id || `V${index + 1}`;
@@ -1635,7 +1634,7 @@ export function ensureThemeVariantsMatchProfile(
     } else if (!visibleStoryText.includes(fixedName)) {
       mismatches.push(`${label} 的可见故事文本未使用固定角色「${fixedName}」`);
     }
-    const protagonistHits = findTerms(protagonist, protagonistLeakTerms);
+    const protagonistHits = forbiddenTraitTermsIn(protagonist, visualGuardrails);
     if (protagonistHits.length) {
       mismatches.push(`${label} 的 protagonist 使用了固定角色边界签发的禁止特征：${protagonistHits.join("、")}`);
     }
@@ -2588,7 +2587,6 @@ export function ensureFullStoryMatchesProfile(value, creatorProfile = {}, creati
   }
   if (!fixedName) return value;
 
-  const protagonistLeakTerms = collectGlobalCharacterForbiddenTerms(visualGuardrails);
   const protagonist = value.characterBible?.protagonist || {};
   const protagonistText = JSON.stringify(protagonist);
   const fullText = JSON.stringify(value);
@@ -2609,8 +2607,8 @@ export function ensureFullStoryMatchesProfile(value, creatorProfile = {}, creati
     fixedCharacterMismatches.push(`fullStory 未使用固定角色「${fixedName}」`);
   }
   const protagonistHits = dedupeFieldTermHits([
-    ...findFieldTermHits(protagonistPositiveFields, protagonistLeakTerms),
-    ...findFieldTermHits(protagonistRuleFields, protagonistLeakTerms, { allowNegativeContext: true })
+    ...findFieldTermHits(protagonistPositiveFields, visualGuardrails),
+    ...findFieldTermHits(protagonistRuleFields, visualGuardrails, { allowNegativeContext: true })
   ]);
   if (protagonistHits.length) {
     fixedCharacterMismatches.push(
@@ -2713,7 +2711,7 @@ function missingRequiredTraitEntries(value, visualGuardrails = null) {
 export function characterReferenceForbiddenHits(value, visualGuardrails = null) {
   const boundary = visualGuardrails?.fixedCharacterBoundary;
   if (!boundary || String(value?.characterName || "").trim() !== String(boundary.characterName || "").trim()) return [];
-  return findTerms(characterReferenceBoundaryScanFields(value), collectGlobalCharacterForbiddenTerms(visualGuardrails), {
+  return forbiddenTraitTermsIn(characterReferenceBoundaryScanFields(value), visualGuardrails, {
     allowNegativeContext: true
   });
 }
@@ -2757,7 +2755,7 @@ export function characterPromptBoundaryMismatch(text, visualGuardrails = null, {
   if (promptScope === "multi_character") return "";
   if (characterName && String(characterName).trim() !== String(boundary.characterName || "").trim()) return "";
   const value = String(text || "");
-  const forbiddenHits = findTerms(value, collectGlobalCharacterForbiddenTerms(visualGuardrails), {
+  const forbiddenHits = forbiddenTraitTermsIn(value, visualGuardrails, {
     allowNegativeContext: true
   });
   const missingRequiredTraits = requireRequiredTraits
@@ -3060,25 +3058,36 @@ function pushField(fields, path, value) {
   fields.push({ path, value: String(value) });
 }
 
-function findFieldTermHits(fields, terms, { allowNegativeContext = false } = {}) {
+function findFieldTermHits(fields, visualGuardrails, options) {
   const hits = [];
   for (const field of fields || []) {
-    for (const term of terms || []) {
-      if (!term || !hasForbiddenOccurrence(field.value, term, { allowNegativeContext })) continue;
+    for (const term of forbiddenTraitTermsIn(field.value, visualGuardrails, options)) {
       hits.push({ term, path: field.path });
     }
   }
   return dedupeFieldTermHits(hits);
 }
 
-function hasForbiddenOccurrence(value, term, { allowNegativeContext = false } = {}) {
+const WORK_TITLE = /《[^《》\r\n]+》/gu;
+
+function forbiddenTraitTermsIn(value, visualGuardrails, { allowNegativeContext = false } = {}) {
   const text = String(value || "");
-  const needle = String(term || "");
-  if (!needle) return false;
-  let index = text.indexOf(needle);
+  const terms = collectGlobalCharacterForbiddenTerms(visualGuardrails);
+  if (!terms.length) return [];
+  const description = visualGuardrails.fixedCharacterBoundary.canonicalDescription || "";
+  const signedTitles = new Set(description.match(WORK_TITLE));
+  const titles = Array.from(text.matchAll(WORK_TITLE)).filter(match => signedTitles.has(match[0]));
+  return terms.filter(term => hasForbiddenOccurrence(text, term, titles, allowNegativeContext));
+}
+
+function hasForbiddenOccurrence(text, term, titles, allowNegativeContext) {
+  let index = text.indexOf(term);
   while (index !== -1) {
-    if (!allowNegativeContext || !isNegatedTermOccurrence(text, index)) return true;
-    index = text.indexOf(needle, index + needle.length);
+    // 只有已签发作品名内部的局部命中属于标题。整词命中以及标题外的每次出现仍按原规则检查。
+    const inTitle = titles.some(({ 0: title, index: start }) =>
+      term.length < title.length - 2 && index > start && index + term.length < start + title.length);
+    if (!inTitle && (!allowNegativeContext || !isNegatedTermOccurrence(text, index))) return true;
+    index = text.indexOf(term, index + term.length);
   }
   return false;
 }
@@ -3117,13 +3126,6 @@ function dedupeFieldTermHits(hits) {
 
 function formatFieldTermHits(hits) {
   return hits.map((hit) => `${hit.term}（${hit.path}）`).join("、");
-}
-
-function findTerms(text, terms, { allowNegativeContext = false } = {}) {
-  const value = String(text || "");
-  return [...new Set((terms || []).filter((term) => (
-    term && hasForbiddenOccurrence(value, term, { allowNegativeContext })
-  )))];
 }
 
 function stripNameWrapper(value) {
