@@ -28,11 +28,27 @@ test("UI 布局规范：顶栏与分镜画布去掉旧导演助手按钮，右�
   assert.doesNotMatch(topbarSection, /directorAgentToggle/u);
   assert.match(html, /class="director-agent-fab" id="directorAgentToggle"/u);
   assert.match(html, /class="modal-backdrop director-agent-backdrop hidden" id="directorAgentPanel"/u);
+  for (const id of [
+    "directorPlanLibraryBtn",
+    "directorPlanMemeToggle",
+    "directorPlanPinnedMemes",
+    "directorPlanLibraryCount",
+    "directorPlanLibraryEdit",
+    "directorPlanLibrarySkipAll",
+    "directorPlanLibraryDrawer"
+  ]) {
+    assert.match(html, new RegExp(`id="${id}"`, "u"), id);
+  }
 
   const canvasJs = await fs.readFile(new URL("../public/storyboard-canvas.js", import.meta.url), "utf8");
   assert.doesNotMatch(canvasJs, /data-sc-agent/u);
 
-  for (const file of ["director-plan-state.js", "director-plan-controller.js", "director-plan-ui.js"]) {
+  for (const file of [
+    "director-plan-state.js",
+    "director-plan-controller.js",
+    "director-plan-ui.js",
+    "director-plan-library-drawer.js"
+  ]) {
     const src = await fs.readFile(new URL(`../public/${file}`, import.meta.url), "utf8");
     assert.equal(/\b(?:localStorage|sessionStorage|indexedDB)\s*\./u.test(src), false, file);
   }
@@ -198,4 +214,105 @@ test("渐进规划全流程：承接左侧宇宙、推荐项不自动提交、�
   assert.equal(autoAdopted, true);
   assert.equal(app.elements.fixedCharacter.value, "阿岚，社区修理师，热心细致");
   assert.equal(app.elements.vertical.value, "治愈系日常动画");
+});
+
+test("系列用梗控制与成稿采纳上报：默认不传 libraryControl，点梗/禁梗透传，meme-used 失败不阻断采纳", async () => {
+  const network = stubFetch({
+    "/api/director-agent/plan/turn": () => ({
+      ok: true,
+      result: {
+        planTurn: {
+          reply: "已记录。",
+          planPatch: {},
+          planState: {
+            schemaVersion: "story_plan_state/1.0",
+            workingTitle: "奶茶铺奇遇",
+            narrativeMode: "dramatic",
+            premise: "主角去柜台点单",
+            openingPremises: [],
+            confirmed: [{ id: "D1", topic: "起点", statement: "去点奶茶" }],
+            delegated: [],
+            lockedDialogue: [],
+            openTopics: [],
+            beatPreview: [{ order: 1, label: "开场", summary: "点单", status: "confirmed", approxSeconds: 12 }]
+          },
+          diff: { addedConfirmed: [], updatedConfirmed: [], removedConfirmed: [], addedDelegated: [] },
+          questions: [],
+          readiness: { status: "ready_for_draft", summary: "可出稿", missingTopics: [] }
+        }
+      },
+      usage: { calls: 1, promptTokens: 10, completionTokens: 10, totalTokens: 20 }
+    }),
+    "/api/director-agent/plan/draft": () => ({
+      ok: true,
+      result: {
+        draft: {
+          title: "奶茶铺奇遇",
+          storyText: "**1　内　奶茶店　下午　（0–25 秒）**\n\n小满看着柜台后摇杯的店员。\n\n> 小满：来杯少冰。",
+          estimatedSeconds: 25,
+          suggestedFixedCharacter: "",
+          suggestedVertical: "",
+          dialogueLines: [{ speaker: "小满", line: "来杯少冰。" }],
+          aiFilledDetails: [],
+          notes: [],
+          memeCandidateCount: 2,
+          libraryRefs: [
+            {
+              id: "meme-1",
+              series: "默认系列",
+              kind: "meme",
+              subject: "爻光摇茶",
+              facet: "用梗",
+              detail: "按节拍摇杯",
+              source: "记住摇茶梗",
+              imageName: "",
+              imageSent: false,
+              pinned: true,
+              reason: "柜台点单情境吻合",
+              quote: "小满看着柜台后摇杯的店员。",
+              meme: { origin: "作者提供", scene: "柜台点单" }
+            }
+          ]
+        }
+      },
+      usage: { calls: 1, promptTokens: 20, completionTokens: 30, totalTokens: 50 }
+    }),
+    "/api/director-agent/plan/library/meme-used": () => ({
+      status: 500,
+      json: { ok: false, error: "临时记录失败" }
+    })
+  });
+
+  const app = await loadAppUi({ fetch: network.fetch, confirm: () => true });
+  app.browserWorkspaceForTest.adopt({ id: "ws-meme", generation: 1 });
+  app.setSourceLoadingForTest(false);
+  app.setDirectorAgentStartedForTest(true);
+  app.elements.fixedCharacter.value = "小满，学生";
+  app.elements.vertical.value = "日常喜剧";
+
+  assert.equal(app.planLibraryUi.libraryControl, undefined);
+  await app.sendDirectorPlanTurn({ freeText: "去买奶茶" });
+  assert.equal("libraryControl" in network.requests[0].body, false);
+
+  app.planLibraryUi.setDisableMemes(true);
+  await app.sendDirectorPlanTurn({ freeText: "这次先不用梗" });
+  assert.deepEqual(network.requests[1].body.libraryControl, { disableMemes: true });
+
+  const pinned = app.planLibraryUi.togglePinnedMeme({ id: "meme-1", subject: "爻光摇茶" });
+  assert.equal(pinned.ok, true);
+  assert.equal(app.planLibraryUi.disableMemes, false);
+  await app.requestDirectorPlanDraftNow({ draftFormat: "sceneScript" });
+  assert.deepEqual(network.requests[2].body.libraryControl, { pinnedMemeIds: ["meme-1"] });
+
+  app.state.entryMode = "story";
+  app.state.production.runId = "";
+  const adopted = await app.adoptDirectorPlanDraft({ autoStart: false });
+  assert.equal(adopted, true);
+  const memeUsedReq = network.requests.find((r) => r.path === "/api/director-agent/plan/library/meme-used");
+  assert.ok(memeUsedReq);
+  assert.deepEqual(memeUsedReq.body, {
+    series: "默认系列",
+    episodeTitle: "奶茶铺奇遇",
+    memeIds: ["meme-1"]
+  });
 });

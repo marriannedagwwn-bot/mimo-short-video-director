@@ -1,17 +1,37 @@
 // Only the series selection is a browser preference. Facts and images live on the server.
-export function createPlanLibraryUi({ find, plan, resetPlan, canReset, render }) {
+import { createPlanLibraryDrawer } from "./director-plan-library-drawer.js";
+
+const MAX_PINNED_MEMES = 3;
+
+export function createPlanLibraryUi({
+  find,
+  plan,
+  resetPlan,
+  canReset,
+  render,
+  getCreatorContext = () => ({}),
+  applyCreatorProfile = () => {},
+  confirm = (msg) => (typeof window !== "undefined" && typeof window.confirm === "function" ? window.confirm(msg) : false),
+  prompt = (msg) => (typeof window !== "undefined" && typeof window.prompt === "function" ? window.prompt(msg) : ""),
+  prepareImageFile = null,
+  fetcher = (...args) => fetch(...args)
+}) {
   const picker = find("#directorPlanSeries");
   const status = find("#directorPlanLibraryStatus");
   const question = find("#directorPlanLibraryQuestion");
   let series = "默认系列";
   let names = [series];
+  let seriesMeta = {};
   let offers = [];
+  let pinnedMemes = [];
+  let disableMemes = false;
   let saving = false;
   try {
     series = localStorage.getItem("directorPlanSeries") || series;
   } catch {}
 
   function options() {
+    if (!picker || typeof picker.replaceChildren !== "function") return;
     picker.replaceChildren(
       ...[...new Set([...names, series])].map((name) => new Option(name, name)),
       new Option("＋ 新建系列", "")
@@ -20,7 +40,7 @@ export function createPlanLibraryUi({ find, plan, resetPlan, canReset, render })
   }
 
   async function request(route, body) {
-    const response = await fetch(
+    const response = await fetcher(
       "/api/director-agent/plan/" + route,
       body === undefined
         ? {}
@@ -30,26 +50,94 @@ export function createPlanLibraryUi({ find, plan, resetPlan, canReset, render })
             body: JSON.stringify(body)
           }
     );
-    const data = await response.json();
+    const data = await response.json().catch(() => ({}));
     if (!response.ok || !data.ok) throw new Error(data.error || "操作未完成");
     return data;
+  }
+
+  function togglePinnedMeme(item) {
+    if (!item?.id) return { ok: false, error: "无效的梗条目" };
+    const exists = pinnedMemes.some((m) => m.id === item.id);
+    if (exists) {
+      pinnedMemes = pinnedMemes.filter((m) => m.id !== item.id);
+      render();
+      return { ok: true, pinned: false };
+    }
+    if (pinnedMemes.length >= MAX_PINNED_MEMES) {
+      return { ok: false, error: `每集最多点用 ${MAX_PINNED_MEMES} 个系列梗` };
+    }
+    pinnedMemes = [...pinnedMemes, { id: item.id, subject: item.subject || "未命名梗" }];
+    if (disableMemes) disableMemes = false;
+    render();
+    return { ok: true, pinned: true };
+  }
+
+  const drawerEl = find("#directorPlanLibraryDrawer");
+  const drawer = drawerEl
+    ? createPlanLibraryDrawer({
+        container: drawerEl,
+        request,
+        getSeries: () => series,
+        getCreatorContext,
+        applyCreatorProfile,
+        getPinnedMemeIds: () => pinnedMemes.map((m) => m.id),
+        togglePinnedMeme,
+        isDisabledMemes: () => disableMemes,
+        onDataChanged: async () => {
+          await refresh();
+          render();
+        },
+        onVisibilityChange: () => {
+          render();
+        },
+        onMemeChanged: ({ oldId, item, removed }) => {
+          if (!oldId || !pinnedMemes.some((m) => m.id === oldId)) return;
+          if (removed || !item?.id) {
+            pinnedMemes = pinnedMemes.filter((m) => m.id !== oldId);
+          } else {
+            pinnedMemes = pinnedMemes.map((m) =>
+              m.id === oldId ? { id: item.id, subject: item.subject || m.subject || "未命名梗" } : m
+            );
+          }
+          render();
+        },
+        prepareImageFile,
+        confirm
+      })
+    : null;
+
+  function drawHeaderButton() {
+    const btn = find("#directorPlanLibraryBtn");
+    if (!btn) return;
+    const counts = seriesMeta[series]?.counts;
+    const total = counts
+      ? (Number(counts.character) || 0) + (Number(counts.setting) || 0) + (Number(counts.meme) || 0)
+      : 0;
+    btn.textContent = total > 0 ? `资料库 (${total})` : "资料库";
+    btn.setAttribute("aria-expanded", drawer?.isOpen ? "true" : "false");
+    btn.classList?.toggle("is-active", Boolean(drawer?.isOpen));
+    btn.disabled = saving;
   }
 
   async function refresh() {
     if (!picker) return;
     try {
       const result = await request("series");
-      names = result.series;
+      names = Array.isArray(result.series) ? result.series : [series];
+      seriesMeta = result.meta && typeof result.meta === "object" ? result.meta : {};
+      drawer?.setSeriesProfile(seriesMeta[series]?.profile || null);
       options();
+      drawHeaderButton();
+      drawer?.refreshIfOpen();
     } catch (error) {
-      status.textContent = "读取系列列表失败 · " + error.message;
+      if (status) status.textContent = "读取系列列表失败 · " + error.message;
     }
   }
 
   async function changeSeries() {
     const selected = picker.value;
     picker.value = series;
-    const name = selected || window.prompt("新系列名称")?.trim();
+    const name = selected || prompt("新系列名称")?.trim();
     if (!name || name === series || saving || !canReset("切换系列会开始一份新规划，继续吗？")) return;
     saving = true;
     render();
@@ -61,8 +149,17 @@ export function createPlanLibraryUi({ find, plan, resetPlan, canReset, render })
       } catch {}
       options();
       resetPlan();
+      const targetProfile = seriesMeta[series]?.profile || null;
+      drawer?.setSeriesProfile(targetProfile);
+      drawer?.refreshIfOpen();
+      if (targetProfile && profilesDiffer(targetProfile, getCreatorContext())) {
+        if (confirm(`系列「${series}」已保存默认创作宇宙设定，是否同步载入到主页右侧？`)) {
+          applyCreatorProfile(targetProfile);
+        }
+      }
+      void refresh();
     } catch (error) {
-      status.textContent = "切换系列失败 · " + error.message;
+      if (status) status.textContent = "切换系列失败 · " + error.message;
     } finally {
       saving = false;
       render();
@@ -72,25 +169,73 @@ export function createPlanLibraryUi({ find, plan, resetPlan, canReset, render })
   function draw(busy) {
     if (!picker) return;
     picker.disabled = busy || saving;
+    drawHeaderButton();
+
+    const memeToggle = find("#directorPlanMemeToggle");
+    if (memeToggle) {
+      memeToggle.textContent = disableMemes ? "梗：本集不用" : "梗：自动";
+      memeToggle.setAttribute("aria-pressed", disableMemes ? "true" : "false");
+      memeToggle.classList?.toggle("is-off", disableMemes);
+      memeToggle.disabled = busy || saving;
+    }
+
+    const pinnedHost = find("#directorPlanPinnedMemes");
+    if (pinnedHost) {
+      pinnedHost.hidden = pinnedMemes.length === 0;
+      pinnedHost.innerHTML = pinnedMemes
+        .map(
+          (m) =>
+            `<span class="dp-pin-chip">必用：${escapeHtml(m.subject)}<button type="button" data-dp-unpin="${escapeHtml(m.id)}" aria-label="取消必用 ${escapeHtml(m.subject)}"${busy || saving ? " disabled" : ""}>×</button></span>`
+        )
+        .join("");
+    }
+
+    if (!question) return;
     const offer = offers[0];
-    find("#directorPlanQuickRow").hidden = Boolean(offer);
     question.hidden = !offer;
     if (!offer) return;
-    const target = { character: "人物资料", setting: "剧情设定", meme: "系列梗库" }[offer.kind];
+
+    const countBadge = find("#directorPlanLibraryCount");
+    if (countBadge) {
+      countBadge.hidden = offers.length <= 1;
+      countBadge.textContent = offers.length > 1 ? `待确认 1/${offers.length}` : "";
+    }
+
+    const target = { character: "人物资料", setting: "剧情设定", meme: "系列梗库" }[offer.kind] || "系列资料";
     const old = offer.previous
       ? "原资料：" + [offer.previousImage, offer.previous].filter(Boolean).join(" · ") + "。 "
       : "";
-    find("#directorPlanLibraryText").textContent =
-      (offer.previous ? "更新" : "保存至") + target + "「" + offer.subject + " · " + offer.facet + "」？";
-    find("#directorPlanLibraryDetail").textContent =
-      old + [offer.imageName, offer.meme?.origin, offer.meme?.videoName || offer.meme?.title || offer.meme?.url, offer.meme?.scene, offer.detail].filter(Boolean).join(" · ");
+    const textEl = find("#directorPlanLibraryText");
+    if (textEl) {
+      textEl.textContent =
+        (offer.previous ? "更新" : "保存至") + target + "「" + offer.subject + " · " + offer.facet + "」？";
+    }
+    const detailEl = find("#directorPlanLibraryDetail");
+    if (detailEl) {
+      detailEl.textContent =
+        old +
+        [offer.imageName, offer.meme?.origin, offer.meme?.videoName || offer.meme?.title || offer.meme?.url, offer.meme?.scene, offer.detail]
+          .filter(Boolean)
+          .join(" · ");
+    }
     const thumb = find("#directorPlanLibraryThumb");
-    if (offer.dataUrl) {
-      if (thumb.getAttribute("src") !== offer.dataUrl) thumb.src = offer.dataUrl;
-    } else thumb.removeAttribute("src");
-    thumb.hidden = !offer.dataUrl;
-    find("#directorPlanLibraryYes").disabled = saving || busy;
-    find("#directorPlanLibraryNo").disabled = saving || busy;
+    if (thumb) {
+      if (offer.dataUrl) {
+        if (thumb.getAttribute("src") !== offer.dataUrl) thumb.src = offer.dataUrl;
+      } else thumb.removeAttribute("src");
+      thumb.hidden = !offer.dataUrl;
+    }
+    const yesBtn = find("#directorPlanLibraryYes");
+    const editBtn = find("#directorPlanLibraryEdit");
+    const noBtn = find("#directorPlanLibraryNo");
+    const skipAllBtn = find("#directorPlanLibrarySkipAll");
+    if (yesBtn) yesBtn.disabled = saving || busy;
+    if (editBtn) editBtn.disabled = saving || busy;
+    if (noBtn) noBtn.disabled = saving || busy;
+    if (skipAllBtn) {
+      skipAllBtn.hidden = offers.length <= 1;
+      skipAllBtn.disabled = saving || busy;
+    }
   }
 
   async function accept() {
@@ -102,13 +247,14 @@ export function createPlanLibraryUi({ find, plan, resetPlan, canReset, render })
       const result = await request("library/accept", { ticket: offer.ticket, dataUrl: offer.dataUrl });
       if (result.conflict) {
         Object.assign(offer, result);
-        status.textContent = "这条资料刚被更新，请核对后再决定。";
+        if (status) status.textContent = "这条资料刚被更新，请核对后再决定。";
       } else {
-        status.textContent = "已保存 · " + offer.subject + " / " + offer.facet;
+        if (status) status.textContent = "已保存 · " + offer.subject + " / " + offer.facet;
         offers.shift();
+        void refresh();
       }
     } catch (error) {
-      status.textContent = "保存失败 · " + error.message;
+      if (status) status.textContent = "保存失败 · " + error.message;
     } finally {
       saving = false;
       render();
@@ -122,17 +268,93 @@ export function createPlanLibraryUi({ find, plan, resetPlan, canReset, render })
     get busy() {
       return saving;
     },
+    get offers() {
+      return offers;
+    },
+    get disableMemes() {
+      return disableMemes;
+    },
+    setDisableMemes(value) {
+      disableMemes = Boolean(value);
+      render();
+    },
+    get pinnedMemes() {
+      return [...pinnedMemes];
+    },
+    togglePinnedMeme,
+    get libraryControl() {
+      const control = {};
+      if (disableMemes) control.disableMemes = true;
+      if (pinnedMemes.length) control.pinnedMemeIds = pinnedMemes.map((m) => m.id);
+      return Object.keys(control).length ? control : undefined;
+    },
+    drawer,
+    closeDrawer() {
+      drawer?.close();
+    },
+    async recordMemeUsage(episodeTitle, refs = []) {
+      const memeIds = [
+        ...new Set(
+          (Array.isArray(refs) ? refs : [])
+            .filter((ref) => ref && ref.kind === "meme" && typeof ref.id === "string" && ref.id)
+            .map((ref) => ref.id)
+        )
+      ].slice(0, 10);
+      if (!memeIds.length) return false;
+      try {
+        await request("library/meme-used", {
+          series,
+          episodeTitle: (String(episodeTitle || "").trim() || "未命名故事").slice(0, 80),
+          memeIds
+        });
+        drawer?.refreshIfOpen();
+        return true;
+      } catch {
+        return false;
+      }
+    },
     bind() {
       if (!picker) return;
       options();
       picker.addEventListener("change", () => void changeSeries());
-      find("#directorPlanLibraryYes").addEventListener("click", () => void accept());
-      find("#directorPlanLibraryNo").addEventListener("click", () => {
+      find("#directorPlanLibraryBtn")?.addEventListener("click", () => {
+        if (drawer?.isOpen) drawer.close();
+        else drawer?.open();
+      });
+      find("#directorPlanMemeToggle")?.addEventListener("click", () => {
         if (saving || plan.pendingKind) return;
-        offers.shift();
-        status.textContent = "";
+        disableMemes = !disableMemes;
         render();
       });
+      find("#directorPlanPinnedMemes")?.addEventListener("click", (event) => {
+        const btn = event.target?.closest?.("[data-dp-unpin]");
+        if (!btn || saving || plan.pendingKind) return;
+        pinnedMemes = pinnedMemes.filter((m) => m.id !== btn.dataset.dpUnpin);
+        render();
+      });
+      find("#directorPlanLibraryYes")?.addEventListener("click", () => void accept());
+      find("#directorPlanLibraryEdit")?.addEventListener("click", () => {
+        const offer = offers[0];
+        if (!offer || saving || plan.pendingKind || !drawer) return;
+        drawer.openFromOffer(offer, () => {
+          offers.shift();
+          if (status) status.textContent = "已保存 · " + offer.subject + " / " + offer.facet;
+          render();
+        });
+      });
+      find("#directorPlanLibraryNo")?.addEventListener("click", () => {
+        if (saving || plan.pendingKind) return;
+        offers.shift();
+        if (status) status.textContent = "";
+        render();
+      });
+      find("#directorPlanLibrarySkipAll")?.addEventListener("click", () => {
+        if (saving || plan.pendingKind) return;
+        offers = [];
+        if (status) status.textContent = "";
+        render();
+      });
+      drawer?.bind();
     },
     refresh,
     draw,
@@ -149,15 +371,52 @@ export function createPlanLibraryUi({ find, plan, resetPlan, canReset, render })
     },
     clear() {
       offers = [];
+      pinnedMemes = [];
+      disableMemes = false;
       if (status) status.textContent = "";
     },
     receive(items = []) {
       const saved = [];
       for (const item of items) {
         if (item.saved) saved.push(item.subject + " / " + item.facet);
-        else offers.push({ ...item, dataUrl: plan.findMediaById(item.imageId)?.dataUrl });
+        else {
+          const media = plan.findMediaById(item.imageId || item.thumbnailMediaId);
+          const dataUrl = media?.kind === "video" ? media.thumbnailDataUrl : media?.dataUrl;
+          offers.push({ ...item, dataUrl });
+        }
       }
       if (status) status.textContent = saved.length ? "已保存 · " + saved.join("、") : "";
+      if (saved.length) void refresh();
     }
   };
+}
+
+function profilesDiffer(a = {}, b = {}) {
+  const norm = (p) => ({
+    fixedCharacter: String(p?.fixedCharacter || "").trim(),
+    vertical: String(p?.vertical || "").trim(),
+    constraints: String(p?.constraints || "").trim(),
+    characterArtStyle: String(p?.characterArtStyle || "").trim(),
+    aspectRatio: String(p?.aspectRatio || "16:9").trim() || "16:9",
+    targetDurationSeconds: Number(p?.targetDurationSeconds) > 0 ? Math.round(Number(p.targetDurationSeconds)) : null
+  });
+  const na = norm(a);
+  const nb = norm(b);
+  return (
+    na.fixedCharacter !== nb.fixedCharacter ||
+    na.vertical !== nb.vertical ||
+    na.constraints !== nb.constraints ||
+    na.characterArtStyle !== nb.characterArtStyle ||
+    na.aspectRatio !== nb.aspectRatio ||
+    na.targetDurationSeconds !== nb.targetDurationSeconds
+  );
+}
+
+function escapeHtml(text) {
+  return String(text ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
 }

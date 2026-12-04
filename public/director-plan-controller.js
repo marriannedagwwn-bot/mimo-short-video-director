@@ -391,6 +391,7 @@ function serializeMediaForApi(items) {
         timestamp: frame.timestamp ?? 0,
         dataUrl: frame.dataUrl
       })),
+      ...(item.thumbnailDataUrl ? { thumbnailDataUrl: item.thumbnailDataUrl } : {}),
       ...(item.videoDataUrl ? { videoDataUrl: item.videoDataUrl } : {})
     };
   });
@@ -402,6 +403,7 @@ function totalMediaPayloadChars(items) {
     if (item?.kind === "image") total += String(item.dataUrl || "").length;
     else if (item?.kind === "video") {
       for (const frame of item.frames || []) total += String(frame?.dataUrl || "").length;
+      if (item.thumbnailDataUrl) total += String(item.thumbnailDataUrl).length;
       if (item.videoDataUrl) total += String(item.videoDataUrl).length;
     }
   }

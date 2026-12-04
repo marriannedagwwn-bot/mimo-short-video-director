@@ -81,24 +81,32 @@ export function renderDirectorPlanAttachments(el, controller, busy) {
   }).join("");
 }
 
-function libraryRefsHtml(refs, memeCandidateCount) {
+export function libraryRefsHtml(refs, memeCandidateCount) {
   if (!Array.isArray(refs)) return "";
-  const memeSummary = Number.isSafeInteger(memeCandidateCount) && memeCandidateCount > 0
-    ? `已提供 ${memeCandidateCount} 条系列梗，采用 ${refs.filter(ref => ref.kind === "meme").length} 条`
-    : "";
-  if (!refs.length) return `<small class="dp-library-empty">${memeSummary || "本次未引用系列资料"}</small>`;
+  const factCount = refs.filter(ref => ref.kind !== "meme").length;
+  const memeUsedCount = refs.filter(ref => ref.kind === "meme").length;
+  const parts = [];
+  if (factCount > 0) parts.push(`引用 ${factCount} 条资料`);
+  if (Number.isSafeInteger(memeCandidateCount) && memeCandidateCount > 0) {
+    parts.push(`系列梗 ${memeUsedCount}/${memeCandidateCount}`);
+  } else if (memeUsedCount > 0) {
+    parts.push(`采用 ${memeUsedCount} 条梗`);
+  }
+  const summaryText = parts.join(" · ");
+  if (!refs.length) return `<small class="dp-library-empty">${summaryText || "本次未引用系列资料"}</small>`;
   const rows = refs.map(ref => {
     const imageUrl = "/api/director-agent/plan/library/image/" + encodeURIComponent(ref.id) + "?series=" + encodeURIComponent(ref.series);
     const image = ref.imageSent ? `<a href="${escapeHtml(imageUrl)}" target="_blank" rel="noopener"><img src="${escapeHtml(imageUrl)}" alt="" loading="lazy">${escapeHtml(ref.imageName)}</a>` : "";
     if (ref.kind === "meme") {
-      const meme = ref.meme;
+      const meme = ref.meme || {};
       const link = /^https?:\/\//iu.test(meme.url || "") ? ` · <a href="${escapeHtml(meme.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(meme.title || "查看出处")}</a>` : "";
-      return `<li><strong>梗 · ${escapeHtml(ref.subject)}</strong>${image}<p>${escapeHtml(ref.reason)}</p><blockquote>${escapeHtml(ref.quote)}</blockquote><small>适用情境 · ${escapeHtml(meme.scene)}</small><small>出处 · ${escapeHtml([meme.origin, meme.videoName].filter(Boolean).join(" · "))}${link}</small></li>`;
+      const pinnedPill = ref.pinned ? `<span class="dp-ref-pill">本集必用</span>` : "";
+      return `<li><strong>梗 · ${escapeHtml(ref.subject)}</strong>${pinnedPill}${image}<p>${escapeHtml(ref.reason)}</p><blockquote>${escapeHtml(ref.quote)}</blockquote><small>适用情境 · ${escapeHtml(meme.scene || "")}</small><small>出处 · ${escapeHtml([meme.origin, meme.videoName].filter(Boolean).join(" · "))}${link}</small></li>`;
     }
-    return `<li><strong>${escapeHtml(ref.subject)} · ${escapeHtml(ref.facet)}</strong>${image}<p>${escapeHtml(ref.detail)}</p><small>作者原话 · ${escapeHtml(ref.source)}</small></li>`;
+    const alwaysPill = ref.alwaysInclude ? `<span class="dp-ref-pill">常驻</span>` : "";
+    return `<li><strong>${escapeHtml(ref.subject)} · ${escapeHtml(ref.facet)}</strong>${alwaysPill}${image}<p>${escapeHtml(ref.detail)}</p><small>作者原话 · ${escapeHtml(ref.source)}</small></li>`;
   }).join("");
-  const summary = memeSummary || `${refs.length} 条系列资料`;
-  return `<details class="dp-library-refs"><summary>本次参考 · ${summary}</summary><ul>${rows}</ul></details>`;
+  return `<details class="dp-library-refs"><summary>本次参考 · ${summaryText || `${refs.length} 条系列资料`}</summary><ul>${rows}</ul></details>`;
 }
 
 function messageHtml(msg, activeQuestions) {

@@ -7,6 +7,8 @@ const VIDEO_EXT_PATTERN = /\.(?:mp4|webm|mov|m4v)$/iu;
 const IMAGE_MAX_DIMENSION = 1024;
 const IMAGE_PNG_MAX_CHARS = 1_500_000;
 const VIDEO_FRAME_MAX_DIMENSION = 720;
+const VIDEO_THUMB_MAX_DIMENSION = 640;
+const VIDEO_THUMB_MAX_CHARS = 450_000;
 const GIF_INLINE_MAX_FILE_BYTES = 2 * 1024 * 1024;
 
 export function classifyDirectorPlanMediaFile(file) {
@@ -43,8 +45,63 @@ export async function prepareDirectorPlanMediaFile(file, { label, id } = {}, pro
   }
   if (!file.size) throw new Error("视频文件为空");
   const asset = { id, kind, label, name: cleanName, originalFile: file, frames: [] };
-  if (provider !== "Gemini") await sampleDirectorPlanVideo(asset);
+  if (provider === "Gemini") {
+    const thumb = await captureVideoThumbnail(file).catch(() => "");
+    if (thumb) {
+      asset.thumbnailDataUrl = thumb;
+      asset.previewUrl = thumb;
+    }
+  } else {
+    await sampleDirectorPlanVideo(asset);
+    const rep = asset.frames[Math.min(1, asset.frames.length - 1)]?.dataUrl || asset.frames[0]?.dataUrl || "";
+    if (rep && rep.length <= VIDEO_THUMB_MAX_CHARS) {
+      asset.thumbnailDataUrl = rep;
+    } else {
+      const thumb = await captureVideoThumbnail(file).catch(() => "");
+      if (thumb) asset.thumbnailDataUrl = thumb;
+    }
+  }
   return asset;
+}
+
+export async function captureVideoThumbnail(file) {
+  if (typeof document === "undefined" || !file || !file.size) return "";
+  const url = URL.createObjectURL(file);
+  const video = document.createElement("video");
+  video.preload = "auto";
+  video.muted = true;
+  video.playsInline = true;
+  video.src = url;
+  try {
+    await onceMediaEvent(video, "loadedmetadata", 10_000, "无法读取视频元数据");
+    const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+    const timestamp = duration > 0
+      ? Math.min(Math.max(0, duration * 0.2), Math.max(0, duration - 0.05), 2.0)
+      : 0;
+    if (timestamp > 0) {
+      video.currentTime = timestamp;
+      await onceMediaEvent(video, "seeked", 8_000, "读取视频缩略图失败");
+    } else if (video.readyState < 2) {
+      await onceMediaEvent(video, "loadeddata", 8_000, "读取视频首帧失败");
+    }
+    const srcW = video.videoWidth || 640;
+    const srcH = video.videoHeight || 360;
+    const scale = Math.min(1, VIDEO_THUMB_MAX_DIMENSION / Math.max(srcW, srcH));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(srcW * scale));
+    canvas.height = Math.max(1, Math.round(srcH * scale));
+    const ctx = canvas.getContext("2d", { alpha: false });
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    let dataUrl = canvas.toDataURL("image/jpeg", 0.75);
+    if (dataUrl.length > VIDEO_THUMB_MAX_CHARS) {
+      dataUrl = canvas.toDataURL("image/jpeg", 0.58);
+    }
+    return dataUrl.length <= VIDEO_THUMB_MAX_CHARS ? dataUrl : "";
+  } catch {
+    return "";
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
 
 async function sampleDirectorPlanVideo(asset) {
