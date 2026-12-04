@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
+import { minimalStoryboardPlan } from "./helpers/minimal-storyboard-plan.js";
 import { WorkflowService } from "../src/workflow.js";
 import { ensureOutputContract } from "../src/validation.js";
 import { storyboardInput, singleShotPromptInput, fixedCharacterBoundaryErrors } from "../src/storyboard-workflow.js";
@@ -117,6 +118,35 @@ test("修订以问题为单位原子应用，越界不修改分镜，伪造审�
   assert.deepEqual(result.result,before);assert.deepEqual(design,before);
   assert.notEqual(result.rows[0].status,"applied");
   assert.throws(()=>validateStoryboardReview({strengths:[],guidance:[],items:[{ref:"I1",reportedProblem:"问题",guidance:"说明",originalEvidence:[{id:"P001",quote:"编造引文"}]}]},context));
+});
+
+test("分镜修订可逐拍补登同场的无台词人物，取近景及画外说话仍独立", () => {
+  const plan = storyboardDesignFromPlan(minimalStoryboardPlan());
+  const shot = plan.shotPlan[0], wide = shot.beats[0];
+  shot.beats.push({...structuredClone(wide), startSeconds: 3, framing: "抱纸箱的手部特写"});
+  wide.endSeconds = 3;
+  for (const name of ["旁观者", "门外人"]) plan.visualDesign.characters.push({name, appearance: "", designedDetails: []});
+  const fullStory = {sceneScript: [{sceneId: "S1", characters: ["阿岚", "旁观者"], offscreenSoundSources: ["门外人"]}]};
+  const context = {input: {fullStory, targetDurationSeconds: 10}, plan, items: [{ref: "I1"}]};
+  const beatPath = ["shotPlan", "0", "beats", "0"];
+  const add = name => ({path: [...beatPath, "characters"], addVisibleCharacter: name});
+  const framing = {path: [...beatPath, "framing"], find: "中景", replace: "中景，旁观者仍坐在檐下"};
+  const repair = patches => applyEditorial({repairs: [{ref: "I1", disposition: "revise", note: "接回檐下坐着的人", patches}]}, context);
+  const fixed = repair([framing, add("旁观者")]);
+  assert.equal(fixed.rows[0].status, "applied");
+  const updated = fixed.result.shotPlan[0];
+  assert.deepEqual(updated.beats[0].characters, ["阿岚", "旁观者"]);
+  assert.deepEqual(updated.beats[0].dialogue, []);
+  assert.deepEqual(updated.beats[1], shot.beats[1]);
+  const refs = plan.visualDesign.characters.map(({name}) => ({characterName: name}));
+  assert.deepEqual(shotRelatedCharacterReferences(updated, refs).map(row => row.characterName), ["阿岚", "旁观者"]);
+  for (const extra of [add("门外人"), add("新人物"), add("旁观者")]) {
+    const bad = repair([framing, add("旁观者"), extra]);
+    assert.equal(bad.rows[0].status, "rejected");
+    assert.deepEqual(bad.result, plan);
+  }
+  wide.dialogue.push({speaker: "旁观者", text: "嗯。", source: "offscreen", timing: "起始"});
+  assert.equal(repair([add("旁观者")]).rows[0].status, "rejected");
 });
 
 test("单镜提示词单独调用、保留对白、不发送图片；缺提示词不得调用视频", async () => {

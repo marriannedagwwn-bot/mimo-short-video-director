@@ -234,7 +234,7 @@ export async function createStoryboardPlan(workflow, input, { storyEntry = null 
     if (initialReview.items.length) {
       const context = { input: projected, plan: design, items: initialReview.items, keptContent: [
         "核心目标、关键选择、主要因果、角色身份关系与结局不变；保留已经成立的观看关系。",
-        "不得改变片段时长、beat结构、角色名单、说话人与来源；合理简写只给引导。",
+        "保留片段时长、beat 结构、全片角色名单、说话人与来源；逐拍可补登同场已在构图中可见的角色，合理简写只给引导。",
         ...(dialogueLocked ? [STORYBOARD_LOCKED_DIALOGUE_KEPT_CONTENT] : []), ...initialReview.strengths
       ] };
       const merged = await call(workflow, settings, "storyboardRevision", storyboardRevisionPrompt(context), value => {

@@ -7,7 +7,7 @@ export function revisionPrompt({input,plan,items,keptContent}){
 
 第一条纪律：不能为解决一条问题破坏已经成立的剧情与观看重点。Full Story是本片剧情来源，角色设定是身份与外观边界；它不是要求复制原场次摄影与原时长。保留核心目标、关键选择、主要因果、人物身份关系与结局。允许已授权的非核心导演改编、合并相邻剧情、合理省略、表现细化；不回到候选、Brief或原片寻找新要求。
 
-这次固定本轮完整分镜，修稿不重做全片。时长、镜头/beat数量、人物身份/名单、来源场次、对白说话人与画内/画外来源保持不变。表演、构图、机位、空间描述、声音和相关视觉设定可以作最小必要修订。角色边界只约束它所指的角色，不扩大给其他人物。已允许的局部特写、画外对白、非核心改编和省略继续保留。
+这次固定本轮完整分镜，修稿不重做全片。时长、镜头/beat数量、全片人物身份/名单、来源场次、对白说话人与画内/画外来源保持不变。表演、构图、机位、空间描述、声音和相关视觉设定可以作最小必要修订。角色边界只约束它所指的角色，不扩大给其他人物。已允许的局部特写、画外对白、非核心改编和省略继续保留。
 
 ## 先判断问题，再修改
 - 用户已明确采用保守修稿尺度：**原文存在不增加关键设定的合理解释，只是没有把细节写全时，正文不改，只给引导说明。** 不得为了让检查条目“有结果”补动作、换措辞或消除一个其实不成立的风险。
@@ -24,11 +24,12 @@ export function revisionPrompt({input,plan,items,keptContent}){
 ${JSON.stringify(keptContent)}
 
 ## 修改的形状
-每处为 {"path":["shotPlan","0","beats","0","visibleAction"],"find":"原文中的一小段","replace":"实际要进入分镜的新文字"}。
-- path只定位一个已有字符串叶子，必须来自下方可写范围；数组下标用字符串。角色姓名、出镜名单、sceneId及数值不在可写范围。
+文字替换为 {"path":["shotPlan","0","beats","0","visibleAction"],"find":"原文中的一小段","replace":"实际要进入分镜的新文字"}。
+- path只定位一个已有字符串叶子，必须来自下方可写范围；数组下标用字符串。角色姓名、sceneId及数值不在字符串替换范围。
+- 本拍构图确实漏了同场已在原位置的角色时，可用 {"path":["shotPlan","0","beats","0","characters"],"addVisibleCharacter":"角色登记名"} 向这一个 beat 补登一人。只可选该 beat 来源场次 characters 中的人；画外或未入画的人不补。同步核对 framing 或 visibleAction，缺少可见站位时在同一条问题里补写，保留原动作和对白。
 - find逐字复制原文，且在这个叶子恰好出现一次。尽量短，未涉及的问题原文由程序保留，不需要复述整段。新文字只能是一种具体写法，不能写“A或B”，也不能把解释混入正文。
 - 多处关联修改归在同一条问题下，程序整条原子执行。不同问题不要重复修改同一段原文；多个问题共享根因，可以在一条中完成必要修订，其余patches=[]并在note说明被哪条覆盖。
-- 每条最多6处替换：Animation Plan同一事实分散在视觉设定、构图、动作及衔接中，本次实验不机械套用Full Story的三个字段/三处上限。超出六处或需改冻结结构时不硬改，说明需要怎样调整，不能整篇重写。
+- 每条最多6处修改：Animation Plan同一事实分散在视觉设定、构图、动作及衔接中，本次实验不机械套用Full Story的三个字段/三处上限。超出六处或需改冻结结构时不硬改，说明需要怎样调整，不能整篇重写。
 - 以下情况patches=[]、note说明：问题不成立；修它会破坏必须保住的内容；所需调整超出本轮范围。不要为了返回patch而改动。
 - note分别说清：改了什么/为何不改、保留了什么、怎样承接引导说明。note必须和实际替换一致。
 
@@ -46,13 +47,25 @@ ${JSON.stringify(catalog(plan,'P').filter(editable).map(e=>e.path))}
 const getAt=(obj,p)=>p.reduce((v,k)=>v?.[k],obj);
 const setAt=(obj,p,value)=>{let cur=obj;for(const k of p.slice(0,-1))cur=cur[k];cur[p.at(-1)]=value;};
 const count=(s,n)=>{let total=0,offset=0;while((offset=s.indexOf(n,offset))!==-1){total++;offset+=n.length;}return total;};
+function isCastAddition(patch) {
+  const path = patch.path;
+  return Object.keys(patch).sort().join(",") === "addVisibleCharacter,path"
+    && typeof patch.addVisibleCharacter === "string" && patch.addVisibleCharacter.trim().length > 0
+    && path.length === 5 && path[0] === "shotPlan" && path[2] === "beats" && path[4] === "characters"
+    && /^(0|[1-9]\d*)$/.test(path[1]) && /^(0|[1-9]\d*)$/.test(path[3]);
+}
 export function applyEditorial(out,{input,plan,items}){
  const errors=[];
  if(!out||Object.keys(out).join(',')!=='repairs'||!Array.isArray(out.repairs)||out.repairs.length!==items.length)return {errors:['invalid repairs envelope/count']};
  out.repairs.forEach((r,i)=>{
   if(!r||Object.keys(r).sort().join(',')!=='disposition,note,patches,ref'||r.ref!==items[i].ref||typeof r.note!=='string'||!r.note.trim()||!Array.isArray(r.patches)||r.patches.length>6||!['revise','guidance_only','not_applicable'].includes(r.disposition)){errors.push('invalid repair item '+i);return;}
   if((r.disposition==='revise')!==(r.patches.length>0))errors.push('disposition/patches mismatch '+i);
-  for(const p of r.patches)if(!p||Object.keys(p).sort().join(',')!=='find,path,replace'||!Array.isArray(p.path)||p.path.some(k=>typeof k!=='string')||typeof p.find!=='string'||!p.find||typeof p.replace!=='string')errors.push('invalid patch structure '+i);
+  for (const patch of r.patches) {
+    const validPath = Array.isArray(patch?.path) && patch.path.every(key => typeof key === "string");
+    const textPatch = validPath && Object.keys(patch).sort().join(",") === "find,path,replace"
+      && typeof patch.find === "string" && patch.find.length > 0 && typeof patch.replace === "string";
+    if (!validPath || !(textPatch || isCastAddition(patch))) errors.push("invalid patch structure " + i);
+  }
  });
  if(errors.length)return {errors};
  const allowed=new Set(catalog(plan,'P').filter(editable).map(e=>JSON.stringify(e.path)));
@@ -61,7 +74,22 @@ export function applyEditorial(out,{input,plan,items}){
   if(!row.patches.length){rows.push({...row,status:'not_changed'});continue;}
   const draft=structuredClone(result);const before=new Map();let reason='';
   for(const p of row.patches){
-   const key=JSON.stringify(p.path);if(!allowed.has(key)){reason='path outside editable scope';break;}
+   const key=JSON.stringify(p.path);
+   if (isCastAddition(p)) {
+     const beat = draft.shotPlan[p.path[1]]?.beats[p.path[3]];
+     const name = p.addVisibleCharacter;
+     if (!beat || !input.fullStory?.sceneScript?.some(scene => beat.sourceSceneIds.includes(scene.sceneId) && scene.characters?.includes(name))) {
+       reason = "该角色未登记在本拍来源场次的出镜名单中"; break;
+     }
+     if (beat.dialogue.some(line => line.speaker === name && line.source === "offscreen")) {
+       reason = "该角色在本拍已标为画外发声"; break;
+     }
+     if (beat.characters.includes(name)) { reason = "该角色已在本拍出镜名单中"; break; }
+     if (!before.has(key)) before.set(key, beat.characters);
+     beat.characters = [...beat.characters, name];
+     continue;
+   }
+   if(!allowed.has(key)){reason='path outside editable scope';break;}
    const text=getAt(draft,p.path);if(typeof text!=='string'||count(text,p.find)!==1){reason='find does not match exactly once';break;}
    if(p.find===p.replace){reason='no change';break;}
    if(!before.has(key))before.set(key,text);
