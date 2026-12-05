@@ -138,6 +138,33 @@ test("单镜请求体带上选的分辨率；没选时不带这个键", async ()
   assert.equal(Object.hasOwn(unchosen.body.input, "resolution"), false);
 });
 
+test("单镜视频请求把所选分辨率原样带给服务端", async () => {
+  const network = recordingFetch();
+  const { app } = await resolutionApp({ fetch: network.fetch });
+  const shotId = app.fixture.animationPlan.shotPlan[0].shotId;
+  const writer = { provider: "MiMo", model: "mimo-v2.5" };
+  app.state.modelStages.animationPlan = writer;
+  app.state.shotVideoPrompts = {
+    [`shotVideoPrompt:V2:${shotId}`]: { schemaVersion: "shot_video_prompt/1.0", shotId,
+      planDigest: app.state.production.artifacts["animationPlan:V2"].contentDigest,
+      target: SEEDANCE, writer, videoPrompt: "阿岚抱起小猫。" }
+  };
+  await app.openShotVideoGenerator(shotId, { passive: true });
+  app.state.shotVideoGeneration.referenceAssets = [
+    { id: "upload-1", mediaType: "image", source: "upload", name: "ref.png", dataUrl: "data:image/png;base64,AA==" }
+  ];
+  app.elements.shotVideoResolution.value = "1080p";
+  app.handleShotVideoResolutionChange();
+  const submission = app.confirmGenerateShotVideo();
+  // 素材还在异步校验时切换选择，这次请求仍应使用点击确认时的值。
+  app.elements.shotVideoResolution.value = "480p";
+  app.handleShotVideoResolutionChange();
+  await submission;
+  const requests = network.requests.filter(request => request.url === "/api/tasks/create" && request.body.kind === "shotVideo");
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].body.input.resolution, "1080p");
+});
+
 test("生成中锁住下拉框；改分辨率不改变 4.0 单镜提示词用的视频模型设置", async () => {
   const { app } = await resolutionApp();
   const settingBefore = JSON.stringify(app.shotVideoSetting());

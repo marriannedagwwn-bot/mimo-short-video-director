@@ -525,7 +525,7 @@ test("LibTV 长轮询临近过期主动续期、轮询 401 被动续期重连、
           pollCount += 1;
           if (pollCount === 1) {
             const saved = JSON.parse(await fs.readFile(authFile, "utf8"));
-            saved.expiresAt = Date.now() + 30_000;
+            saved.accounts.LibTV.expiresAt = Date.now() + 30_000;
             await fs.writeFile(authFile, JSON.stringify(saved));
             return { outcome: "" };
           }

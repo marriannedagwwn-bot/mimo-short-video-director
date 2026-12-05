@@ -151,13 +151,22 @@ function withWrittenShotPrompt(app, shotId) {
 }
 
 for (const kind of ["characterReferenceImages", "shotVideo"]) {
-  test(`${kind} dialog opening keeps restored queued state despite missing browser-only input`, async () => {
+  test(`${kind} dialog opening keeps restored queued state despite missing browser-only input`, async t => {
     const app = await loadAppUi({ story: true, plan: true });
-    if (kind === "shotVideo") withWrittenShotPrompt(app, "A01");
+    if (kind === "shotVideo") {
+      withWrittenShotPrompt(app, "A01");
+      // 草稿读回后，画布用 passive 模式打开选中的镜头。
+      const oldDocument = globalThis.document;
+      globalThis.document = app.document;
+      t.after(() => { globalThis.document = oldDocument; });
+      app.setCanvasNodesForTest(new Map(), {
+        root: app.document.body, showShot() {}, update() {}, refreshMaterials() {}, imagePending: () => false
+      });
+    }
     app.updateTaskSnapshot(uiTask(kind, "queued"), { render: false });
     app.markRestoredTaskRunning(uiTask(kind, "queued"));
     if (kind === "characterReferenceImages") app.openCharacterImageGenerator();
-    else await app.openShotVideoGenerator("A01");
+    else await app.openShotVideoGenerator("A01", { passive: true });
     const [button, status] = kind === "characterReferenceImages" ? [app.elements.generateCharacterImages, app.elements.characterImageStatus]
       : [app.elements.confirmGenerateShotVideo, app.elements.shotVideoStatus];
     assert.equal(button.disabled, true);

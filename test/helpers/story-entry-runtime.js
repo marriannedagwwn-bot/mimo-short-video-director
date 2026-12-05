@@ -126,6 +126,7 @@ export async function createStoryEntryRuntime({ storyMode = "fullStoryText" } = 
       QWEN_API_KEY: "protocol-fixture-key",
       QWEN_ANIMATION_MODEL: "qwen3.7-max",
       MIMO_BASE_URL: "", DEFAULT_LLM_PROVIDER: "", DEEPSEEK_API_KEY: "", CLAUDE_API_KEY: "", GEMINI_API_KEY: "", VERTEX_PROJECT_ID: "", GOOGLE_CLOUD_PROJECT: "", GCLOUD_PROJECT: "", VERTEX_ACCESS_TOKEN: "", VERTEX_SERVICE_ACCOUNT_KEY_FILE: "", GOOGLE_APPLICATION_CREDENTIALS: "", VERTEX_USE_GCLOUD_AUTH: "", VEO_VIDEO_ENDPOINT: "", VEO_VIDEO_RESOLUTION: "", MINIMAX_API_KEY: "", LOCAL_H3_COMFYUI_URL: "",
+      DEFAULT_IMAGE_PROVIDER: "Jimeng", GEMINI_IMAGE_API_KEY: "",
       JIMENG_BASE_URL: `http://127.0.0.1:${providerPort}/api/v3`, JIMENG_API_KEY: "protocol-fixture-key", SEEDANCE_API_KEY: "", KLING_API_KEY: "", KLING_ACCESS_KEY: "", KLING_SECRET_KEY: "",
       WORKFLOW_PRODUCTION_STATE_DIR: path.join(root, "state"),
       WORKFLOW_GROUNDING_KEY: workflow.groundingKey.toString("hex"),
@@ -140,12 +141,30 @@ export async function createStoryEntryRuntime({ storyMode = "fullStoryText" } = 
   let logs = "";
   child.stdout.on("data", (chunk) => { logs += chunk; });
   child.stderr.on("data", (chunk) => { logs += chunk; });
+  const childClosed = new Promise(resolve => child.once("close", resolve));
+  async function close() {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+    await childClosed;
+    const providerClosed = new Promise(resolve => provider.close(resolve));
+    provider.closeAllConnections();
+    await providerClosed;
+    await fs.rm(root, { recursive: true, force: true });
+    // 角色参考图按媒体命名空间写进 public/generated-images/<project>/…，测试结束一并清掉。
+    for (const projectId of createdProjects) {
+      await fs.rm(path.resolve(import.meta.dirname, "../../public/generated-images", projectId), { recursive: true, force: true });
+    }
+  }
   const base = `http://127.0.0.1:${port}`;
-  for (let i = 0; i < 100; i += 1) {
-    if (child.exitCode !== null) throw new Error(logs);
-    try { if ((await fetch(base)).ok) break; } catch {}
-    await pause(50);
-    if (i === 99) throw new Error("Fixture server startup timed out");
+  try {
+    for (let i = 0; i < 100; i += 1) {
+      if (child.exitCode !== null || child.signalCode !== null) throw new Error(logs || "Fixture server exited before startup");
+      try { if ((await fetch(base)).ok) break; } catch {}
+      await pause(50);
+      if (i === 99) throw new Error("Fixture server startup timed out");
+    }
+  } catch (error) {
+    await close();
+    throw error;
   }
   const post = async (route, body) => {
     const response = await fetch(base + route, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -169,17 +188,7 @@ export async function createStoryEntryRuntime({ storyMode = "fullStoryText" } = 
   return {
     root, base, workflow, creatorProfile, storySource, storyEntry, visualGuardrails, themeVariants, variant, fullStory, plan, video,
     requests, imageRequests, oneSentenceEditReplies, api, post, wait,
-    close: async () => {
-      child.kill("SIGTERM");
-      await new Promise((resolve) => child.once("exit", resolve));
-      provider.closeAllConnections();
-      await new Promise((resolve) => provider.close(resolve));
-      await fs.rm(root, { recursive: true, force: true });
-      // 角色参考图按媒体命名空间写进 public/generated-images/<project>/…，测试结束一并清掉。
-      for (const projectId of createdProjects) {
-        await fs.rm(path.resolve(import.meta.dirname, "../../public/generated-images", projectId), { recursive: true, force: true });
-      }
-    },
+    close,
     logs: () => logs
   };
 }

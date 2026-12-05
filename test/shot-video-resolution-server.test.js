@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
+import { LOCAL_H3_VIDEO_MODELS } from "../public/local-h3-models.js";
 import { createStoryboardRuntime } from "./helpers/storyboard-runtime.js";
 
 // 真实 HTTP（2026-10-10）：镜头视频任务在建任务之前校验分辨率——不合法就 400、不建任务、不调供应商；
@@ -130,7 +130,7 @@ test("镜头视频：分辨率不合法时在建任务之前就 400；合法值�
     const providers = health.providers || health.result?.providers;
     assert.deepEqual(providers.Seedance.resolutionDefaults["doubao-seedance-2-0-260128"], { value: "720p", source: "code_default", error: "" });
     assert.deepEqual(providers.LocalH3.resolutionDefaults["minimax_h3_ref2va_pruned_int8_convrot"], { value: "768P", source: "code_default", error: "" });
-    assert.deepEqual(providers.LocalH3.modelIds, ["minimax_h3_ref2va_pruned_int8_convrot", "minimax_h3_ref2va_pruned_int8_convrot_turbo8"]);
+    assert.deepEqual(providers.LocalH3.modelIds, LOCAL_H3_VIDEO_MODELS);
     assert.equal(providers.LocalH3.configured, false, "测试服务器清空了 MiniMax Key 与本地 H3 地址");
     assert.equal(providers.Kling, undefined, "可灵已删除");
     assert.equal(providers.VideoHTTP, undefined, "自定义 VideoHTTP 已删除");
@@ -155,12 +155,4 @@ test("服务端配的默认分辨率对不上所选模型：没选就 400，要�
   } finally {
     await runtime.close();
   }
-});
-
-// 单镜视频请求的字段清单是对象字面量，漏掉分辨率不会有任何运行时错误（会被悄悄丢掉、按默认值生成），
-// 只能靠测试守着；与 test/story-duration.test.js 一样用源码断言锁住。
-// （原来还锁着批量任务 shotVideoBatch 的两处清单，批量任务已于 2026-10-11 删除。）
-test("单镜视频请求把所选分辨率原样带给服务端", () => {
-  const app = fs.readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
-  assert.match(app, /promptOverride: promptOverride \|\| "",\n\s+\.\.\.shotVideoResolutionRequestFields\(\),/u);
 });
