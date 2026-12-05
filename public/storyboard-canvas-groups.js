@@ -20,6 +20,9 @@ export function mountCanvasGroups({root,view,entries,clearSingle,editSingle,chan
     if(!selected.size && !groups.length && !outlines.childElementCount && tools.hidden)return;
     const rows=new Map(entries().map(entry=>[idOf(entry),entry.box]));
     for(const id of selected)if(!rows.has(id))selected.delete(id);
+    for (const el of world.querySelectorAll("[data-material],[data-sc-column]")) {
+      el.classList.toggle("sc-in-selection", selected.has(el.dataset.material || el.dataset.scColumn));
+    }
     for(let i=groups.length-1;i>=0;i--){
       groups[i]=groups[i].filter(id=>rows.has(id));
       if(groups[i].length<2)groups.splice(i,1);
@@ -77,33 +80,29 @@ export function mountCanvasGroups({root,view,entries,clearSingle,editSingle,chan
     if(!id || !selected.has(id))return;
     ev.stopPropagation();clear();editSingle(id);
   });
-  let start;
-  const point=ev=>{const r=viewport.getBoundingClientRect();return {x:ev.clientX-r.left,y:ev.clientY-r.top};};
-  viewport.addEventListener("pointerdown",ev=>{
-    if(ev.button!==0 || !ev.shiftKey || !ev.isPrimary || viewport.matches(".sc-hand,.sc-space") || !ev.target.matches(".sc-viewport,.sc-world"))return;
-    ev.stopImmediatePropagation();ev.preventDefault();
-    start={...point(ev),pointer:ev.pointerId};viewport.setPointerCapture(ev.pointerId);
-  },true);
-  function rectangle(p) {
-    return {x:Math.min(start.x,p.x),y:Math.min(start.y,p.y),width:Math.abs(p.x-start.x),height:Math.abs(p.y-start.y)};
+  function marqueeRect(drag, ev) {
+    const r = viewport.getBoundingClientRect();
+    return {x: Math.min(drag.startX, ev.clientX) - r.left, y: Math.min(drag.startY, ev.clientY) - r.top,
+      width: Math.abs(ev.clientX - drag.startX), height: Math.abs(ev.clientY - drag.startY)};
   }
-  viewport.addEventListener("pointermove",ev=>{
-    if(start?.pointer!==ev.pointerId)return;
-    const b=rectangle(point(ev));marquee.hidden=false;
-    Object.assign(marquee.style,{left:b.x+"px",top:b.y+"px",width:b.width+"px",height:b.height+"px"});
-  });
-  viewport.addEventListener("pointerup",ev=>{
-    if(start?.pointer!==ev.pointerId)return;
-    const b=rectangle(point(ev));start=null;marquee.hidden=true;
+  function previewMarquee(drag, ev) {
+    const b = marqueeRect(drag, ev);
+    marquee.hidden = false;
+    Object.assign(marquee.style, {left:b.x+"px", top:b.y+"px", width:b.width+"px", height:b.height+"px"});
+  }
+  function hideMarquee() { marquee.hidden = true; }
+  function selectMarquee(drag, ev) {
+    hideMarquee();
+    const b = marqueeRect(drag, ev);
     const x=(b.x-view.x)/view.scale, y=(b.y-view.y)/view.scale;
     const ids=entries().filter(({box})=>box.x+box.width>=x && box.x<=x+b.width/view.scale && box.y+box.height>=y && box.y<=y+b.height/view.scale).flatMap(entry=>groupOf(idOf(entry)) || [idOf(entry)]);
-    choose(ids,true);
-  });
-  viewport.addEventListener("lostpointercapture",ev=>{if(start?.pointer===ev.pointerId){start=null;marquee.hidden=true;}});
+    if (!drag.extend && ids.length === 1) { clear(); editSingle(ids[0]); }
+    else if (ids.length || !drag.extend) choose(ids, drag.extend);
+  }
   root.addEventListener("keydown",ev=>{
     if(root.querySelector("dialog[open]") || ev.target.closest("input,select,textarea,[contenteditable=true]"))return;
     if(ev.key==="Escape" && selected.size){ev.preventDefault();clear();}
     if((ev.metaKey||ev.ctrlKey) && ev.key.toLowerCase()==="g" && selected.size){ev.preventDefault();updateGroup(!ev.shiftKey);}
   });
-  return {clear,draw,dragIds(id){return selected.has(id)?[...selected]:groupOf(id) || []; }};
+  return {clear,draw,previewMarquee,selectMarquee,hideMarquee,dragIds(id){return selected.has(id)?[...selected]:groupOf(id) || []; }};
 }

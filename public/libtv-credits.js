@@ -1,13 +1,17 @@
 const extensionId = "peefiefknlfobenglpmennjkonafdlol";
-const installHint = "请在此 Chrome 加载项目的 LibTV 积分扩展，然后点余额刷新。";
+const installHint = "请在此 Chrome 的扩展程序中加载或重新加载 tools/libtv-credit-extension，然后重试。";
 
 export function queryLibTvCredits(account, spec) {
-  if (!account) return Promise.reject(Error("请先在画布的模型菜单中连接 LibTV 账户。"));
+  if (!account) return Promise.reject(Error("请先在画布右上角登录 LibTV。"));
+  return canvasExtensionRequest({action:"libtv-credits", account, spec});
+}
+
+export function canvasExtensionRequest(message) {
   const runtime = globalThis.chrome?.runtime;
   if (!runtime?.sendMessage) return Promise.reject(Error(installHint));
   return new Promise((resolve,reject) => {
-    const timer = setTimeout(() => reject(Error("官网积分查询超时，点余额可重查。")), 18000);
-    runtime.sendMessage(extensionId, {action:"libtv-credits",account,spec}, response => {
+    const timer = setTimeout(() => reject(Error("官网响应超时，请重试。")), 18000);
+    runtime.sendMessage(extensionId, message, response => {
       clearTimeout(timer);
       if (runtime.lastError || !response) reject(Error(installHint));
       else resolve(response);

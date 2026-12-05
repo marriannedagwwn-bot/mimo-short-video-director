@@ -168,7 +168,7 @@ export function mountCanvasNodeDrop({ viewport, getTarget, onDrop, onReject }) {
   }
 
   function onDragOver(ev) {
-    if (ev.target?.closest?.("#shotVideoReferenceDrop")) {
+    if (ev.target?.closest?.("#shotVideoUploadShortcut")) {
       clear();
       return;
     }
@@ -201,7 +201,7 @@ export function mountCanvasNodeDrop({ viewport, getTarget, onDrop, onReject }) {
   }
 
   function onDropEvent(ev) {
-    if (ev.target?.closest?.("#shotVideoReferenceDrop")) {
+    if (ev.target?.closest?.("#shotVideoUploadShortcut")) {
       clear();
       return;
     }

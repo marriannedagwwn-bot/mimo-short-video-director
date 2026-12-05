@@ -40,6 +40,14 @@ test("生成完的视频放在分镜卡里：每条候选一张缩略图，型�
   assert.match(html, /--shot-video-aspect/, "播放器画幅跟随分镜画幅");
 });
 
+test("使用尾帧的新回执标明一张普通参考图", async () => {
+  const app = await loadAppUi({ story: true, plan: true });
+  const item = readyItem();
+  Object.assign(item.result.continuityReferenceReceipt, { frameSelection: "last_decoded_frame", frameCount: 1 });
+  app.setShotVideoStateItem("A01", item, "V2");
+  assert.match(app.renderShotVideoResult("A01"), /连续性参考：A01 尾帧，1 张普通参考图/u);
+});
+
 test("候选画幅仅作用于本次输出，旧候选仍用分镜画幅", async () => {
   const app = await loadAppUi({story:true,plan:true});
   const item = readyItem();

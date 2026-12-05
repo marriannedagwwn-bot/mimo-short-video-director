@@ -1,4 +1,5 @@
 import { isMediaOutputAspectRatio } from "../public/animation-plan-settings.js";
+import { PREVIOUS_SHOT_REFERENCE_FRAME_COUNT } from "../public/shot-video-continuity.js";
 import { metaVideoReferenceIssue } from "../public/meta-video.js";
 import { geminiOmniReferenceIssue } from "../public/gemini-omni-video.js";
 import { veoDurationConstraintIssue, veoReferenceIssue } from "../public/veo-video.js";
@@ -42,6 +43,7 @@ import {
 } from "./shot-video-providers.js";
 import { ProductionStateError } from "./production-lineage.js";
 import { afterDurableProviderCall, beforeDurableProviderCall } from "./durable-task-context.js";
+import { generateLovartVideo } from "./lovart-media.js";
 import { generateLibTvVideo } from "./libtv-media.js";
 import { assertWorkspaceMediaLifetime, requireWorkspaceMediaDirectory } from "./workspace-media-lifetime.js";
 
@@ -146,7 +148,7 @@ export async function generateShotVideo(options = {}) {
     const issue = metaVideoReferenceIssue(options.referenceAssets || []);
     if (issue) throw new ShotVideoConfigError(issue);
     if (!providerRuntime.localKeyConfigured) throw new ShotVideoConfigError("请先启动 Mac 上的 Meta AI 本地视频接口。");
-  } else if (videoProvider !== "LibTV" && !(localH3Runtime && localH3SkipContextIr) && !providerAuthConfigured(config, providerRuntime)) {
+  } else if (!["LibTV","Lovart"].includes(videoProvider) && !(localH3Runtime && localH3SkipContextIr) && !providerAuthConfigured(config, providerRuntime)) {
     throw new ShotVideoConfigError(localH3Runtime
       ? "未配置 MINIMAX_API_KEY：本地 H3 出片前要先调 MiniMax 的 Context-IR 预处理提示词。"
       : videoProvider === "GeminiOmni"
@@ -239,6 +241,7 @@ export async function generateShotVideo(options = {}) {
       ? await preparePreviousShotFrameArtifacts({
         reference: options.trustedPreviousShotReference,
         workDir,
+        nativePng: videoProvider === "LibTV",
         extractor: options.previousShotFrameExtractor
       })
       : null;
@@ -281,6 +284,7 @@ export async function generateShotVideo(options = {}) {
     // 不再每条多花一次钱。worker 会核对摘要再用。
     let localH3ContextIr = null;
     const libTvUploads = new Map();
+    const lovartBatch = {};
     for (let index = 0; index < count; index += 1) {
       // ② 提交这一条候选给供应商之前：过期就不再产生新的付费调用。
       await assertCurrentOrDiscard();
@@ -306,6 +310,7 @@ export async function generateShotVideo(options = {}) {
       await beforeDurableProviderCall(`video_provider_candidate_${index + 1}`, providerTimeoutMs);
       const receipt = videoProvider === "LibTV"
         ? await generateLibTvVideo(request, options.libTvRunId, libTvUploads, assertCurrentOrDiscard)
+        : videoProvider === "Lovart" ? await generateLovartVideo(request, options, lovartBatch, assertCurrentOrDiscard)
         : await runGenericWorker({ request, outputPath, workDir, configPath, workerRunner: options.workerRunner, lifetimeFile: options.lifetimeFile });
       if (localH3Runtime && !localH3ContextIr && typeof receipt?.contextIr?.expandedPrompt === "string") {
         const { taskId, endpoint, usage, expandedPrompt, expandedPromptSha256 } = receipt.contextIr;
@@ -373,7 +378,9 @@ export async function generateShotVideo(options = {}) {
           sourceOutputUrl: continuityReference.reference.sourceOutputUrl,
           sourceArtifact: continuityReference.reference.sourceArtifact,
           sourceVideoSha256: continuityReference.sourceVideoSha256,
-          frameIntervalSeconds: 1,
+          frameSelection: "last_decoded_frame",
+          ...(continuityReference.reference.denoised ? {denoiseModel:continuityReference.reference.denoised.model,
+            rawFrameSha256:continuityReference.reference.denoised.rawFrameSha256} : {}),
           frameCount: continuityReference.artifacts.length,
           sourceDurationSeconds: continuityReference.durationSeconds,
           frames: continuityReference.artifacts.map((artifact) => ({
@@ -668,7 +675,9 @@ async function prepareAllReferenceArtifacts(referenceAssets, workDir) {
       sizeBytes: decoded.buffer.length,
       sha256: sha256Bytes(decoded.buffer),
       source: String(asset.source || "upload").trim() || "upload",
-      ...(asset.imageRole ? { imageRole: asset.imageRole, ...(asset.cameraBeat ? {cameraBeat:asset.cameraBeat} : {}) } : {}),
+      ...(asset.imageRole ? { imageRole: asset.imageRole,
+        ...(asset.cameraBeat ? {cameraBeat:asset.cameraBeat} : {}),
+        ...(asset.sourceShotId || asset.tailFrameSource?.shotId ? { sourceShotId: String(asset.sourceShotId || asset.tailFrameSource.shotId).trim() } : {}) } : {}),
       sourceCharacterName: String(asset.sourceCharacterName || "").trim(),
       sourceLocationName: String(asset.sourceLocationName || "").trim()
     };
@@ -680,59 +689,64 @@ async function prepareAllReferenceArtifacts(referenceAssets, workDir) {
   return prepared;
 }
 
-async function preparePreviousShotFrameArtifacts({ reference, workDir, extractor } = {}) {
-  const frameExtractor = typeof extractor === "function" ? extractor : extractEvenlySpacedVideoFrames;
+export async function preparePreviousShotFrameArtifacts({ reference, workDir, nativePng, extractor } = {}) {
+  const frameExtractor = extractor || extractPreviousShotTailFrame;
   const sourceSnapshot = await snapshotTrustedPreviousVideo(reference, workDir);
-  const extracted = await frameExtractor({
+  if (reference.denoised) {
+    const clean = reference.denoised;
+    const bytes = await fs.readFile(clean.path);
+    if (sourceSnapshot.sha256 !== clean.sourceVideoSha256 || sha256Bytes(bytes) !== clean.sha256) {
+      throw new ShotVideoConfigError("上一镜视频或尾帧降噪图片已变化，请重新处理尾帧。");
+    }
+    const filename = `${safeSegment(reference.sourceShotId)}-tail-denoised.${clean.extension}`;
+    const filePath = path.join(workDir, filename);
+    await fs.writeFile(filePath, bytes, { flag: "wx" });
+    return {
+      reference, sourceVideoSha256: sourceSnapshot.sha256, durationSeconds: clean.durationSeconds,
+      artifacts: [{ outputKey: "references.previous-shot.1", path: filePath, status: "done", missing: false,
+        mediaType: "image", role: "reference_image", mimeType: clean.mimeType, filename, sizeBytes: bytes.length,
+        source: "previous_shot_frame", sourceShotId: reference.sourceShotId, sha256: clean.sha256,
+        timestampSeconds: clean.timestampSeconds }]
+    };
+  }
+  const { durationSeconds, frames } = await frameExtractor({
     sourcePath: sourceSnapshot.path,
     outputDirectory: workDir,
-    sourceShotId: reference.sourceShotId
+    sourceShotId: reference.sourceShotId,
+    nativePng
   });
-  const frames = Array.isArray(extracted?.frames) ? extracted.frames : [];
-  if (!frames.length) {
-    throw new ShotVideoConfigError(`${reference.sourceShotId} 没有抽取到可用视频帧。`);
+  if (frames?.length !== PREVIOUS_SHOT_REFERENCE_FRAME_COUNT) {
+    throw new ShotVideoConfigError(`${reference.sourceShotId} 必须提供一张上一镜尾帧。`);
   }
-  if (frames.length > PREVIOUS_SHOT_REFERENCE_FRAME_COUNT) {
-    throw new ShotVideoConfigError(
-      `${reference.sourceShotId} 抽取到 ${frames.length} 张参考帧，超过上一镜参考帧上限 ${PREVIOUS_SHOT_REFERENCE_FRAME_COUNT} 张。`
-    );
+  const [frame] = frames;
+  const filePath = path.resolve(String(frame.path || ""));
+  if (path.dirname(filePath) !== path.resolve(workDir)) {
+    throw new ShotVideoConfigError(`${reference.sourceShotId} 的尾帧不在当前生成任务临时目录中。`);
   }
-  const artifacts = [];
-  const trustedWorkDir = path.resolve(workDir);
-  for (let index = 0; index < frames.length; index += 1) {
-    const frame = frames[index] || {};
-    const filePath = path.resolve(String(frame.path || ""));
-    if (path.dirname(filePath) !== trustedWorkDir) {
-      throw new ShotVideoConfigError(`${reference.sourceShotId} 的抽帧文件不在当前生成任务临时目录中。`);
-    }
-    const stat = await fs.stat(filePath);
-    if (!stat.isFile() || stat.size < 1) {
-      throw new ShotVideoConfigError(`${reference.sourceShotId} 的第 ${index + 1} 张抽帧不可用。`);
-    }
-    const frameBytes = await fs.readFile(filePath);
-    artifacts.push({
-      outputKey: `references.previous-shot.${index + 1}`,
+  const stat = await fs.stat(filePath);
+  if (!stat.isFile() || stat.size < 1 || !Number.isFinite(frame.timestampSeconds)) {
+    throw new ShotVideoConfigError(`${reference.sourceShotId} 的尾帧或时间戳不可用。`);
+  }
+  const frameBytes = await fs.readFile(filePath);
+  return {
+    reference,
+    sourceVideoSha256: sourceSnapshot.sha256,
+    durationSeconds,
+    artifacts: [{
+      outputKey: "references.previous-shot.1",
       path: filePath,
       status: "done",
       missing: false,
       mediaType: "image",
       role: "reference_image",
-      mimeType: "image/jpeg",
-      filename: `${safeSegment(reference.sourceShotId)}-${String(index + 1).padStart(2, "0")}.jpg`,
-      sizeBytes: stat.size,
+      mimeType: nativePng ? "image/png" : "image/jpeg",
+      filename: `${safeSegment(reference.sourceShotId)}-tail.${nativePng ? "png" : "jpg"}`,
+      sizeBytes: frameBytes.length,
       source: "previous_shot_frame",
       sourceShotId: reference.sourceShotId,
       sha256: sha256Bytes(frameBytes),
-      timestampSeconds: Number.isFinite(Number(frame.timestampSeconds))
-        ? Number(frame.timestampSeconds)
-        : index
-    });
-  }
-  return {
-    reference,
-    sourceVideoSha256: sourceSnapshot.sha256,
-    durationSeconds: Number(extracted.durationSeconds) || 0,
-    artifacts
+      timestampSeconds: frame.timestampSeconds
+    }]
   };
 }
 
@@ -761,92 +775,35 @@ async function snapshotTrustedPreviousVideo(reference = {}, workDir = "") {
   }
 }
 
-// 上一镜参考帧固定取 5 张：首帧、末帧和中间三等分点。
-//
-// 旧实现按每秒一帧抽，3.1 把单镜时长放宽到 4–15 秒之后有两个后果：
-// 超过 9 秒的镜头直接撞上 9 图上限报错（实测语料里 56% 的镜头），而且
-// 9 张上限是和角色参考图共用的——每秒一帧会把锁角色长相的那几张挤出去。
-// 固定 5 张同时解决两件事，并且正好落在 MiniMax 的 5 张免费额度内。
-export const PREVIOUS_SHOT_REFERENCE_FRAME_COUNT = 5;
-
-// 容器时长是最后一帧的结束时刻，`-ss 时长` 落在画面之外解不出帧。
-// 回退 0.1 秒稳定落在最后一帧上（常见 24–30fps 下一帧是 0.033–0.042 秒），
-// 仍然代表镜头结尾状态。
-const LAST_FRAME_BACKOFF_SECONDS = 0.1;
-
-const PREVIOUS_SHOT_FRAME_SCALE_FILTER =
-  "scale=w='if(gt(iw,ih),min(720,iw),-2)':h='if(gt(iw,ih),-2,min(720,ih))'";
-
-/**
- * 按 t = D×i/(N-1) 均匀布点，含首帧与末帧。纯函数，便于单测与复现。
- * 时间戳保留三位小数：它会写进抽帧产物的 provenance，必须确定可复算。
- */
-export function previousShotFrameTimestamps(
-  durationSeconds,
-  frameCount = PREVIOUS_SHOT_REFERENCE_FRAME_COUNT
-) {
-  const duration = Number(durationSeconds);
-  if (!Number.isFinite(duration) || duration <= 0) return [];
-  const count = Math.max(1, Math.round(Number(frameCount) || 0));
-  const lastStamp = Math.max(0, duration - LAST_FRAME_BACKOFF_SECONDS);
-  if (count === 1) return [roundSeconds(lastStamp)];
-  const stamps = [];
-  for (let index = 0; index < count; index += 1) {
-    stamps.push(roundSeconds(Math.min(lastStamp, (duration * index) / (count - 1))));
-  }
-  // 极短视频上多个布点可能落到同一帧；去重后宁可少给几张，也不重复上传同一画面。
-  return [...new Set(stamps)];
-}
-
-function roundSeconds(value) {
-  return Math.round(value * 1000) / 1000;
-}
-
-export async function extractEvenlySpacedVideoFrames({
-  sourcePath,
-  outputDirectory,
-  sourceShotId = "previous-shot",
-  frameCount = PREVIOUS_SHOT_REFERENCE_FRAME_COUNT,
-  execFileRunner = execFileAsync,
-  durationProbe = probeMediaDuration
-} = {}) {
-  const durationSeconds = await durationProbe(sourcePath, "video");
-  const timestamps = previousShotFrameTimestamps(durationSeconds, frameCount);
-  if (!timestamps.length) {
-    throw new ShotVideoConfigError(`${sourceShotId} 的视频时长无效，无法抽取参考帧。`);
-  }
-  const basename = `previous-${safeSegment(sourceShotId)}-frame`;
-  const frames = [];
-  // 逐个时间戳精确截帧，而不是靠 fps 滤镜的副产品：布点必须显式可控，
-  // 首帧与末帧才能保证取到，时间戳也才能如实记进产物。
-  for (const [index, timestampSeconds] of timestamps.entries()) {
-    const framePath = path.join(outputDirectory, `${basename}-${String(index + 1).padStart(2, "0")}.jpg`);
-    await execFileRunner("ffmpeg", [
-      "-hide_banner",
-      "-loglevel", "error",
-      "-y",
-      "-ss", timestampSeconds.toFixed(3),
-      "-i", sourcePath,
-      "-map", "0:v:0",
-      "-an",
-      "-frames:v", "1",
-      "-vf", PREVIOUS_SHOT_FRAME_SCALE_FILTER,
-      "-q:v", "4",
-      framePath
-    ], {
-      timeout: 60_000,
-      maxBuffer: 1024 * 1024,
-      killSignal: "SIGKILL"
-    });
-    const stat = await fs.stat(framePath).catch(() => null);
-    if (!stat?.isFile() || stat.size < 1) {
-      throw new ShotVideoConfigError(
-        `${sourceShotId} 在第 ${timestampSeconds.toFixed(2)} 秒处没有可解码的视频帧。`
-      );
+// 按显示顺序选最后一帧。容器可能带更长的音轨，变帧率视频也没有固定的末帧偏移量。
+export async function extractPreviousShotTailFrame({ sourcePath, outputDirectory, sourceShotId, nativePng = false }) {
+  const limits = { timeout: 60_000, maxBuffer: 1024 * 1024, killSignal: "SIGKILL" };
+  const extension = nativePng ? "png" : "jpg";
+  const framePath = path.join(outputDirectory, `previous-${safeSegment(sourceShotId)}-tail.${extension}`);
+  try {
+    const { stdout } = await execFileAsync("ffprobe", [
+      "-v", "error", "-select_streams", "v:0", "-show_frames",
+      "-show_entries", "frame=best_effort_timestamp_time:stream=duration:format=duration",
+      "-of", "json", sourcePath
+    ], limits);
+    const { frames, streams, format } = JSON.parse(stdout);
+    const timestampSeconds = Number(frames?.at(-1)?.best_effort_timestamp_time);
+    const durationSeconds = Number(streams?.[0]?.duration || format?.duration);
+    if (!Number.isFinite(timestampSeconds) || !Number.isFinite(durationSeconds) || durationSeconds <= 0) {
+      throw new Error("缺少可解码视频帧、时间戳或有效时长");
     }
-    frames.push({ path: framePath, timestampSeconds });
+    const selectLast = `select='eq(n,${frames.length - 1})'`;
+    const scale = "scale=w='if(gt(iw,ih),min(720,iw),-2)':h='if(gt(iw,ih),-2,min(720,ih))'";
+    await execFileAsync("ffmpeg", [
+      "-hide_banner", "-loglevel", "error", "-y", "-i", sourcePath, "-map", "0:v:0", "-an",
+      "-vf", nativePng ? selectLast : `${selectLast},${scale}`, "-frames:v", "1", "-fps_mode", "passthrough",
+      ...(nativePng ? [] : ["-q:v", "4"]), framePath
+    ], limits);
+    if (!(await fs.stat(framePath)).size) throw new Error("未生成尾帧图片");
+    return { durationSeconds, frames: [{ path: framePath, timestampSeconds }] };
+  } catch (error) {
+    throw new ShotVideoConfigError(`${sourceShotId} 的视频尾帧提取失败：${error.message}`);
   }
-  return { durationSeconds, frames };
 }
 
 function validateAllReferenceArtifacts(artifacts, { maxTotal = Number.POSITIVE_INFINITY } = {}) {

@@ -18,12 +18,26 @@ export const GEMINI_IMAGE_MODEL_LABELS = Object.freeze({
   "gemini-2.5-flash-image": "Nano Banana"
 });
 
-export const IMAGE_GENERATION_PROVIDERS = Object.freeze(["Jimeng", GEMINI_IMAGE_PROVIDER, "LibTV"]);
+export const LOCAL_FLUX_MODEL = "FLUX.2-klein-4B-6bit";
+const fluxPixels = {"1:1":[1024,1024], "16:9":[1024,576], "9:16":[576,1024], "4:3":[1024,768], "3:4":[768,1024], "2:1":[1152,576]};
+export function localFluxDimensions(size = "3:4") {
+  if (Object.hasOwn(fluxPixels, size)) return fluxPixels[size];
+  const match = /^(\d+)x(\d+)$/.exec(size);
+  if (match) {
+    const ratio = Number(match[1]) / Number(match[2]);
+    for (const [w,h] of Object.values(fluxPixels)) if (Math.abs(w/h-ratio) < .005) return [w,h];
+  }
+  throw Error("不支持的本地 FLUX 画幅：" + size);
+}
+
+export const IMAGE_GENERATION_PROVIDERS = Object.freeze(["Jimeng", GEMINI_IMAGE_PROVIDER, "LibTV", "Lovart", "LocalFlux"]);
 export const IMAGE_GENERATION_PROVIDER_LABELS = Object.freeze({
+  LocalFlux: "本地 FLUX",
   Jimeng: "即梦（Jimeng）",
   [GEMINI_IMAGE_PROVIDER]: "Google Nano Banana"
 });
 export const IMAGE_GENERATION_PROVIDER_SHORT_LABELS = Object.freeze({
+  LocalFlux: "本地 FLUX",
   Jimeng: "即梦",
   [GEMINI_IMAGE_PROVIDER]: "Google Nano Banana"
 });
@@ -46,6 +60,8 @@ export const GEMINI_IMAGE_SIZE_TIERS = Object.freeze(["512", "1K", "2K", "4K"]);
 export function normalizeImageGenerationProvider(value) {
   const normalized = String(value || "").trim().toLowerCase();
   if (!normalized) return "";
+  if (normalized === "localflux") return "LocalFlux";
+  if (normalized === "lovart") return "Lovart";
   if (normalized === "libtv") return "LibTV";
   if (normalized === "jimeng" || normalized === "即梦") return "Jimeng";
   if ([

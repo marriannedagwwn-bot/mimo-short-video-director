@@ -20,7 +20,7 @@
 4. 只完成部分步骤时，父任务保持 `- [ ]`；在“完成记录”中写清剩余工作，不得为了显示进度提前勾选。
 5. 被新证据否定的方案不得勾选。应保持未完成，并记录“阻塞原因 / 被否定假设 / 需要的架构决定”。
 6. 完成任务后必须填写：完成日期、commit、实际修改文件、测试命令、失败样本回放结果、合法反例结果、与原计划的偏差。
-7. 若改动影响 Schema、字段语义、Prompt、Validation、Retry、Recovery 或 Source of Truth，必须同步相关 `docs/`、`README.md` 和 `AGENTS.md` 后才能勾选父任务。
+7. 若改动影响 Schema、字段语义、Prompt、Validation、Retry、Recovery 或 Source of Truth，勾选父任务前须更新对应专题文档。用户可见变化同步 `README.md`，跨任务通用约束变化时同步 `AGENTS.md`。
 8. `npm test` 通过只是必要条件。涉及模型语义时，还必须回放真实失败数据并验证至少一个合法反例。
 9. 不得把“Prompt 中写了要求”“README 声称支持”或“测试使用 mock 通过”当作功能已完成的证据。
 

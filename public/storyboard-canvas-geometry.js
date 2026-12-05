@@ -29,6 +29,30 @@ export function packInputs(nodes, sizeOf) {
   return {boxes, laneWidth:-right};
 }
 
+// Keep each shot's panoramas and camera views in their own rows above its ordinary inputs.
+export function packPanoramaShelf(inputs, panoramas, sizeOf, shot) {
+  const layout = packInputs(inputs, sizeOf);
+  if (!panoramas.length) return layout;
+  const tiles = panoramas.map(node => ({id:node.id, ...sizeOf(node)}));
+  const laneWidth = Math.max(layout.laneWidth, ...tiles.map(b => b.width - shot.width + 100));
+  const left = 100 - laneWidth;
+  const bottom = Math.min(-shot.height / 2, ...Array.from(layout.boxes.values(), b => b.y)) - 180;
+  let x = left, y = 0, rowHeight = 0;
+  for (const tile of tiles) {
+    if (x !== left && x + tile.width > shot.width) {
+      x = left;
+      y += rowHeight + 80;
+      rowHeight = 0;
+    }
+    layout.boxes.set(tile.id, {x, y, width:tile.width, height:tile.height});
+    x += tile.width + 80;
+    rowHeight = Math.max(rowHeight, tile.height);
+  }
+  const top = bottom - y - rowHeight;
+  for (const tile of tiles) layout.boxes.get(tile.id).y += top;
+  return {boxes:layout.boxes, laneWidth};
+}
+
 // Old drafts stored offsets from a 226px shot and three compact input rows.
 // Recover their centers before applying the new card sizes.
 export function compactCanvasCenters(shots, nodes, offsets) {

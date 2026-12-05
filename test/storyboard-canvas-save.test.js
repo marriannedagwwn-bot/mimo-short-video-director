@@ -49,7 +49,7 @@ test("保存的项目经页面过期、重启和更换原视频仍可打开，�
   const api = createCanvasStore(store,sessions);
   const shotId = plan.shotPlan[0].shotId;
   const note={id:"note",home:shotId,type:"text",label:"动作",text:"回头",targets:[shotId]};
-  const draft = {schema:1,shotId,x:1,y:-2,scale:8,prompts:[],nodes:[note],offsets:[],groups:[[shotId,note.id]]};
+  const draft = {schema:1,shotId,x:1,y:-2,scale:8,videoParameters:{outputAspectRatio:"9:16",count:2,resolutions:{"Seedance:m1":"480p"}},prompts:[],nodes:[note],offsets:[],groups:[[shotId,note.id]]};
   const save = { ...scope, draft,version:0,requestId:randomUUID() };
   await assert.rejects(api.request("save",{...save,draft:{...draft,shotId:"unknown"}}),e => e.httpStatus===400);
   await assert.rejects(api.request("save",{...save,draft:{...draft,scale:8.01}}),e => e.httpStatus===400);
@@ -152,4 +152,11 @@ test("AI 取景只读取本镜当前的全景源，模型返回时连线或源�
   duringSelection = async () => {source.targets=[];await save();};
   await assert.rejects(api.request("choose-cameras",body),{httpStatus:409});
   assert.equal(calls,2);
+  duringSelection = null;
+  source.targets = [shotId];
+  source.custom = true;
+  delete source.asset.projection;
+  await save();
+  assert.deepEqual(await api.request("choose-cameras",{...body,sourceKind:"image"}),{choices:["chosen"]});
+  await assert.rejects(api.request("choose-cameras",body),{httpStatus:409});
 });

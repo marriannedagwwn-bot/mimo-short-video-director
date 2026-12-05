@@ -1,15 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { comparisonSamples, storyboardCanvasHtml } from "../public/storyboard-canvas.js";
+import { canvasDefaultNodes, comparisonSamples, storyboardCanvasHtml } from "../public/storyboard-canvas.js";
 import { mountMaterialNodes } from "../public/storyboard-material-nodes.js";
 import { loadAppUi, uiFixture, uiTask } from "./helpers/app-ui-harness.js";
 
 const escape = value => String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
 
-test("文字分镜按签发顺序上画布；只有选中镜头展开参考图，正文作为文本显示", () => {
+test("视频节点按签发顺序上画布，空封面只显示播放图标", () => {
   const { animationPlan: plan } = uiFixture();
   const [first, second] = plan.shotPlan;
   first.beats[0].visibleAction = "<input autofocus>";
+  first.storyPurpose = "";
   const states = { [second.shotId]: { status: "ready", result: { outputUrl: "/sample.mp4" } } };
   const html = storyboardCanvasHtml(plan, first.shotId, id => states[id], escape);
   assert.deepEqual([...html.matchAll(/data-sc-shot="([^"]+)"/g)].map(m => m[1]), plan.shotPlan.map(s => s.shotId));
@@ -17,7 +18,10 @@ test("文字分镜按签发顺序上画布；只有选中镜头展开参考图�
   assert.match(html, /class="sc-inspector"[^>]*>\s*<div class="sc-refs">/);
   assert.match(html, /data-sc-framing/);
   assert.ok(html.indexOf('class="sc-refs"') < html.indexOf("data-sc-editor"));
-  assert.match(html, /&lt;input autofocus>/);
+  assert.match(html, /title="&lt;input autofocus> · \d+ 秒"/);
+  const cover = html.match(/<span class="sc-cover">([\s\S]*?)<\/button>/)[1];
+  assert.match(cover, /class="sc-video-play-icon"/);
+  assert.equal(cover.replace(/<[^>]+>/g, "").trim(), "");
   assert.doesNotMatch(html, /<input autofocus>|data-generate-shot-video/);
   assert.match(html, /src="\/sample\.mp4#t=0\.1"/);
 });
@@ -52,7 +56,7 @@ test("并排比较保留真实候选索引与服务器历史恢复限制，合�
   assert.deepEqual(comparisonSamples({ ...item, status: "running" }, null), []);
 });
 
-test("单镜用图替换本次请求对应的角色和场景，保留共用图，勾选项控制实际送出的图片", async () => {
+test("单镜用图替换本次请求对应的角色和场景，保留共用图，连线控制实际送出的图片", async () => {
   const app = await loadAppUi({ story: true, plan: true });
   const plan = app.state.animationPlans.V2, shot = plan.shotPlan[0];
   const role = plan.characterReferencePrompts.find(r => shot.beats.some(b => b.characters.includes(r.characterName)));
@@ -74,9 +78,12 @@ test("单镜用图替换本次请求对应的角色和场景，保留共用图�
   );
   assert.deepEqual(Array.from(app.allReferenceAssetDescriptors(shot.shotId), asset => asset.imageRole), ["character", "location", "view"]);
   generation.referenceAssets.splice(2);
-  generation.includeCharacterReferences = false;
+  const nodes = new Map(canvasDefaultNodes(plan, shot, generation.referenceAssets).map(n => [n.id, n]));
+  app.setCanvasNodesForTest(nodes);
+  const roleNode = [...nodes.values()].find(n => n.slot?.name === role.characterName);
+  roleNode.targets.delete(shot.shotId);
   assert.deepEqual([...imageUrls()], [image("ZA==")]);
-  generation.includeCharacterReferences = true;
+  roleNode.targets.add(shot.shotId);
   generation.referenceAssets = [];
   assert.deepEqual([...imageUrls()], [image("YQ=="), image("Yg==")]);
   assert.equal(JSON.stringify(plan), before);
@@ -149,13 +156,27 @@ test("角色卡保留绑定角色名，换图只更新图片和文件来源", as
   assert.equal(whale.slot.fileName,"共用图.png");
 });
 
-test("运行中的视频节点显示骨架，空闲及失败的节点可以继续查看内容", () => {
+test("生成中的视频封面只显示圆环，失败节点仍标明原因", () => {
   const {animationPlan:plan} = uiFixture();
   const html = storyboardCanvasHtml(plan,plan.shotPlan[0].shotId,
-    id => ({status:id === plan.shotPlan[0].shotId ? "running" : "error"}),escape);
-  assert.equal((html.match(/class="sc-node-skeleton"/g) || []).length,1);
+    id => id === plan.shotPlan[0].shotId ? {status:"running"} : {status:"error",message:"生成请求超时"},escape);
+  const cover = html.match(/<span class="sc-cover">([\s\S]*?)<\/button>/)[1];
+  assert.match(cover, /class="sc-video-spinner"/);
+  assert.doesNotMatch(cover, /sc-node-skeleton|sc-video-play-icon/);
+  assert.equal(cover.replace(/<[^>]+>/g, "").trim(), "");
   assert.equal((html.match(/aria-busy="true"/g) || []).length,1);
-  assert.match(html,/正在生成视频/);
+  assert.match(html,/aria-description="正在生成视频"/);
+  assert.match(html,/生成请求超时/);
+});
+
+test("生成失败时画布只提供该任务所属平台的查询入口", () => {
+  const {animationPlan:plan} = uiFixture();
+  const markup = data => storyboardCanvasHtml(plan, null, () => ({status:"error",taskId:"task-1",...data}), escape);
+  assert.match(markup({provider:"Lovart",remoteProjectId:"project-1"}), /www\.lovart\.ai\/canvas\?projectId=project-1/);
+  assert.match(markup({provider:"Lovart",remoteProjectId:"project-1"}), /data-provider="Lovart"/);
+  assert.doesNotMatch(markup({provider:"Lovart"}), /data-sc-recover=/);
+  assert.match(markup({provider:"LibTV"}), /data-task-id="task-1"/);
+  assert.doesNotMatch(markup({provider:"Veo"}), /data-sc-recover=/);
 });
 
 test("空白选中态随画布恢复，旧草稿仍打开原镜头", async () => {
@@ -174,16 +195,137 @@ test("空白选中态随画布恢复，旧草稿仍打开原镜头", async () =>
   assert.equal(restore(snapshot).shotId,"A01");
 });
 
+test("画布视频底部参数随草稿保存与恢复，并兼容从旧草稿当前镜迁移", async () => {
+  const { captureCanvas, restoreCanvas, mergeCanvasVideoParameters } = await import("../public/storyboard-canvas-draft.js");
+  const plan = { shotPlan: [{ shotId: "A01" }, { shotId: "A02" }] };
+  const merged = mergeCanvasVideoParameters(
+    { outputAspectRatio: "16:9", count: 1, resolutions: { "Seedance:m1": "480p" } },
+    { outputAspectRatio: "9:16", count: 3, resolutions: { "Seedance:m2": "720p" } }
+  );
+  assert.deepEqual(merged, {
+    outputAspectRatio: "9:16",
+    count: 3,
+    resolutions: { "Seedance:m1": "480p", "Seedance:m2": "720p" }
+  });
+
+  const view = { shotId: "A01", x: 0, y: 0, scale: 1, videoParameters: merged };
+  const snapshot = captureCanvas(view, new Map());
+  assert.deepEqual(snapshot.videoParameters, merged);
+  const restored = {};
+  restoreCanvas(restored, snapshot, plan, new Map(), () => []);
+  assert.deepEqual(restored.videoParameters, merged);
+
+  // 旧草稿没有顶层 videoParameters 时，从保存时所在镜头的草稿迁移
+  const legacySnapshot = captureCanvas({ shotId: "A01", x: 0, y: 0, scale: 1 }, new Map([
+    ["k1", { shotId: "A01", text: "第一镜", count: 2, outputAspectRatio: "9:16", resolutions: { "Seedance:m1": "480p" } }],
+    ["k2", { shotId: "A02", text: "第二镜", count: 1, resolutions: {} }]
+  ]));
+  delete legacySnapshot.videoParameters;
+  const legacyRestored = {};
+  restoreCanvas(legacyRestored, legacySnapshot, plan, new Map(), () => []);
+  assert.deepEqual(legacyRestored.videoParameters, {
+    outputAspectRatio: "9:16",
+    count: 2,
+    resolutions: { "Seedance:m1": "480p" }
+  });
+});
+
+test("画布视频节点底部修改画幅、分辨率和生成数量后，切换后续及已访问镜头均保持同一套设置", async () => {
+  const app = await loadAppUi({ story: true, plan: true });
+  const plan = app.state.animationPlans.V2;
+  assert.ok(plan.shotPlan.length >= 3, "fixture 需要至少 3 个镜头");
+  const [first, second, third] = plan.shotPlan;
+  app.state.production.artifacts["animationPlan:V2"] = {
+    artifactId: "animationPlan:V2", status: "current", revision: "animationPlan-V2-r1",
+    contentDigest: "c".repeat(64), mediaNamespace: "project/run/animationPlan-V2-r1"
+  };
+  app.state.providers = {
+    Seedance: {
+      configured: true,
+      resolutionDefaults: { "doubao-seedance-2-0-260128": { value: "720p" } }
+    }
+  };
+  app.state.modelStages = {
+    ...(app.state.modelStages || {}),
+    shotVideo: { provider: "Seedance", model: "doubao-seedance-2-0-260128" },
+    animationPlan: { provider: "MiMo", model: "mimo-v2.5" }
+  };
+  app.elements.shotVideoCount.options = [
+    { value: "1", textContent: "1 条" },
+    { value: "2", textContent: "2 条" },
+    { value: "3", textContent: "3 条" },
+    { value: "4", textContent: "4 条" }
+  ];
+  app.setCanvasNodesForTest(new Map(), {
+    showShot() {},
+    refreshMaterials() {},
+    update() {},
+    inspector() {},
+    root: { scrollIntoView() {}, querySelector() { return null; } },
+    imagePending: () => false
+  });
+  app.canvasViewForTest().variantId = "V2";
+
+  // 先打开 A01 和 A02，让 A02 已有过一次默认草稿
+  await app.openShotVideoGenerator(first.shotId, { passive: true, locate: false });
+  await app.openShotVideoGenerator(second.shotId, { passive: true, locate: false });
+  await app.openShotVideoGenerator(first.shotId, { passive: true, locate: false });
+
+  // 在 A01 修改画幅、分辨率、生成数量
+  app.applyCanvasVideoRatio("9:16");
+  app.elements.shotVideoResolution.value = "480p";
+  app.handleShotVideoResolutionChange();
+  app.elements.shotVideoCount.value = "2";
+  app.handleShotVideoCountChange();
+
+  assert.equal(app.state.shotVideoGeneration.outputAspectRatio, "9:16");
+  assert.equal(app.shotVideoResolutionState().selected, "480p");
+  assert.equal(app.state.shotVideoGeneration.count, 2);
+
+  // 切到之前已访问过的 A02 以及尚未打开的 A03：均继承 9:16 / 480p / 2 条
+  for (const shot of [second, third]) {
+    await app.openShotVideoGenerator(shot.shotId, { passive: true, locate: false });
+    assert.equal(app.state.shotVideoGeneration.outputAspectRatio, "9:16", `${shot.shotId} 应沿用画幅 9:16`);
+    assert.equal(app.shotVideoResolutionState().selected, "480p", `${shot.shotId} 应沿用分辨率 480p`);
+    assert.deepEqual({ ...app.shotVideoResolutionRequestFields() }, { resolution: "480p" });
+    assert.equal(app.state.shotVideoGeneration.count, 2, `${shot.shotId} 应沿用生成数量 2`);
+    assert.equal(app.elements.shotVideoCount.value, "2");
+    assert.match(app.document.querySelector("#shotVideoCanvasParameters").innerHTML, /9:16.*480P.*2 条/u);
+  }
+
+  // 在 A02 改回 16:9、默认 720p、3 条 -> 切回 A01 和 A03 也同步更新
+  await app.openShotVideoGenerator(second.shotId, { passive: true, locate: false });
+  app.applyCanvasVideoRatio("16:9");
+  app.elements.shotVideoResolution.value = "720p";
+  app.handleShotVideoResolutionChange();
+  app.elements.shotVideoCount.value = "3";
+  app.handleShotVideoCountChange();
+
+  for (const shot of [first, third]) {
+    await app.openShotVideoGenerator(shot.shotId, { passive: true, locate: false });
+    assert.equal(app.state.shotVideoGeneration.outputAspectRatio, "16:9");
+    assert.equal(app.shotVideoResolutionState().selected, "720p");
+    assert.deepEqual({ ...app.shotVideoResolutionRequestFields() }, {});
+    assert.equal(app.state.shotVideoGeneration.count, 3);
+    assert.equal(app.elements.shotVideoCount.value, "3");
+  }
+});
+
 test("整理预览期间自动保存的仍是用户布局和原始视口", async () => {
   const {captureCanvas}=await import("../public/storyboard-canvas-draft.js");
   const node={id:"n",home:"A01",type:"text",custom:true,label:"备注",text:"等她坐下",targets:new Set(["A01"]),dx:32,dy:90};
   const view={shotId:"A01",nodes:new Map([["n",node]]),offsets:new Map([["A01",{x:2,y:4}]]),groups:[["A01","n"]],
-    layoutPreview:{x:103,y:-52,scale:1.5},x:-1000,y:200,scale:.09};
+    layoutPreview:{x:103,y:-52,scale:1.5,shots:new Map([["A01",{x:-2,y:-4}]]),nodes:new Map([["n",{x:200,y:-500}]])},x:-1000,y:200,scale:.09};
   const saved=captureCanvas(view,new Map());
   assert.deepEqual([saved.x,saved.y,saved.scale],[103,-52,1.5]);
   assert.deepEqual(saved.offsets,[["A01",{x:2,y:4}]]);
   assert.deepEqual(saved.groups,[["A01","n"]]);
   assert.equal(saved.nodes[0].dx,32);
+  node.dx += 20;
+  node.text = "挪到窗边";
+  const edited = captureCanvas(view, new Map());
+  assert.deepEqual([edited.nodes[0].dx, edited.nodes[0].dy, edited.nodes[0].text], [52, 90, "挪到窗边"]);
+  assert.equal(edited.layoutPreview, undefined);
 });
 
 test("删除默认素材后重开画布，原槽位和提示词继续从镜头输入中排除", async () => {
@@ -230,6 +372,33 @@ test("旧版画布按原来的镜头顺序和拖动偏移还原节点中心", as
   const nodes = new Map([["t",{id:"t",home:"A01",dy:13}],["i",{id:"i",home:"A01",dx:8}]]);
   const positions = compactCanvasCenters(shots,nodes,new Map([["A01",{x:60,y:15}]]));
   assert.deepEqual([...positions.values()],[{x:453,y:79},{x:105,y:6},{x:113,y:135},{x:969,y:64}]);
+});
+
+test("整理画布时全景原图和取景图独占镜头上方，宽图和换行后的机位图均留在本镜范围内", async () => {
+  const {packInputs, packPanoramaShelf} = await import("../public/storyboard-canvas-geometry.js");
+  const shot = {width:620, height:1200};
+  const regular = [{id:"text", width:350, height:350}, {id:"character", width:350, height:800}];
+  const special = [
+    {id:"panorama", width:1750, height:350},
+    {id:"view1", width:620, height:350}, {id:"view2", width:620, height:350}
+  ];
+  const size = ({width,height}) => ({width,height});
+  const ordinary = packInputs(regular, size);
+  assert.deepEqual(packPanoramaShelf(regular, [], size, shot), ordinary);
+  for (const inputs of [regular, []]) {
+    const {boxes, laneWidth} = packPanoramaShelf(inputs, special, size, shot);
+    for (const n of inputs) assert.deepEqual(boxes.get(n.id), ordinary.boxes.get(n.id));
+    const top = Math.min(-shot.height / 2, ...inputs.map(n => boxes.get(n.id).y));
+    for (const {id} of special) {
+      const box = boxes.get(id);
+      assert.ok(box.y + box.height < top);
+      assert.ok(box.x >= -laneWidth && box.x + box.width <= shot.width);
+    }
+    const [source, first, second] = special.map(n => boxes.get(n.id));
+    assert.ok(source.y + source.height < first.y);
+    assert.equal(first.y, second.y);
+    assert.ok(first.x + first.width < second.x);
+  }
 });
 
 test("生成某镜头视频期间可切到其他镜头查看与操作，重载产物时保留并发运行态", async () => {
@@ -471,4 +640,51 @@ test("无限画布材料节点按关联镜头粒度锁定，不影响其他镜�
     globalThis.requestAnimationFrame = prevRaf;
     globalThis.cancelAnimationFrame = prevCancelRaf;
   }
+});
+
+test("自动音色按本镜逐条移除，实际送出的音频与列表一致，同角色其他镜头仍可用", async () => {
+  const app = await loadAppUi({ story: true, plan: true });
+  const plan = app.state.animationPlans.V2;
+  const [first, second] = plan.shotPlan;
+  const role = plan.characterReferencePrompts[0];
+  role.referenceImageDataUrl = "data:image/png;base64,YQ==";
+  role.referenceAudioClips = ["YQ==", "Yg=="].map((data, i) => ({
+    label: "样音" + i, dataUrl: "data:audio/wav;base64," + data, durationSeconds: 3, sizeBytes: 1
+  }));
+  for (const shot of [first, second]) {
+    Object.assign(shot.beats[0], { characters: [role.characterName], dialogue: [{ speaker: role.characterName, text: "好" }] });
+  }
+  app.state.shotVideoGeneration.shotId = first.shotId;
+  const before = JSON.stringify(plan);
+  const voices = id => app.allReferenceAssetDescriptors(id).filter(a => a.mediaType === "audio");
+  const [removed, kept] = voices(first.shotId);
+  assert.match(app.renderShotVideoReferenceList(first.shotId), /自动音色/);
+  await app.removeShotVideoReferenceAsset(removed.id);
+  assert.deepEqual(Array.from(voices(first.shotId), v => v.id), [kept.id]);
+  assert.equal(voices(second.shotId).length, 2);
+  const visible = app.renderShotVideoReferenceList(first.shotId);
+  assert.doesNotMatch(visible, /样音0/);
+  assert.match(visible, /样音1/);
+  assert.match(visible, /恢复本镜自动音色/);
+  const sent = await app.collectAllReferenceAssets(first.shotId);
+  assert.deepEqual(Array.from(sent.filter(a => a.mediaType === "audio"), a => a.dataUrl), [kept.dataUrl]);
+  assert.equal(JSON.stringify(plan), before);
+});
+
+test("只有支持参考音频的 H3 型号显示对白设置，切到其他模型时上传音频恢复为普通参考", async () => {
+  const app = await loadAppUi({story:true, plan:true});
+  const shotId = app.fixture.animationPlan.shotPlan[0].shotId;
+  const drive = { id:"upload-wav", source:"dialogue_drive_audio", mediaType:"audio", name:"对白", dataUrl:"data:audio/wav;base64,YQ==", durationSeconds:2 };
+  app.state.shotVideoGeneration.referenceAssets = [drive];
+  for (const [provider, model, enabled] of [
+    ["MiniMax", "MiniMax-H3", true], ["LocalH3", "minimax_h3_standard", true],
+    ["LibTV", "MiniMax-Hailuo-H3", true], ["LibTV", "minimax-h3-hs", true],
+    ["LibTV", "MiniMax-Hailuo-H3-Max", false], ["LibTV", "seedance", false], ["Veo", "veo-3", false]
+  ]) {
+    app.state.modelOverrides = {shotVideo:{provider, model}};
+    app.renderShotVideoH3Controls();
+    assert.equal(app.elements.shotVideoH3Controls.classList.contains("hidden"), !enabled, model);
+    assert.equal(app.allReferenceAssetDescriptors(shotId).find(a => a.id === drive.id).source, enabled ? "dialogue_drive_audio" : "upload");
+  }
+  assert.equal(drive.source, "dialogue_drive_audio");
 });

@@ -8,7 +8,7 @@ import { fullStoryCharacterFacts } from "./full-story-contract.js";
 import { storyCharacterNames, fullStoryCharacterRegistryInput, mergeFullStoryCharacterRegistry, mockFullStoryCharacterRegistry } from "./full-story-character-registry.js";
 import { fullStoryCharacterRegistryPrompt } from "./full-story-character-registry-prompt.js";
 import { STORYBOARD_LOCKED_DIALOGUE_KEPT_CONTENT, isMiniMaxH3PromptTarget, storyboardPrompt, storyboardPromptWithLockedDialogue, storyboardRetryPrompt, storyboardReviewRetryPrompt, storyboardSystem, shotPrompt, shotPromptRetryPrompt } from "./storyboard-prompts.js";
-import { STORY_MODE_FULL_TEXT } from "../public/story-entry.js";
+import { STORY_MODE_FULL_TEXT, normalizeStyleBibleAttachment } from "../public/story-entry.js";
 import { ModelPipelineError } from "./model-errors.js";
 import { storyboardReviewPrompt, validateStoryboardReview } from "./storyboard-review.js";
 import { storyboardRevisionPrompt } from "./storyboard-revision-prompt.js";
@@ -28,7 +28,7 @@ const STORYBOARD_DESIGN_RESPONSE_SCHEMA = { name: STORYBOARD_DESIGN_MODEL_SCHEMA
 const STORYBOARD_REVIEW_CALL_OPTIONS = { claudeResponseSchema: storyboardReviewClaudeResponseSchema(), retryPromptFor: storyboardReviewRetryPrompt };
 
 // storyEntry 只由服务端在剧情入口的 Run 上传入，用来按剧情入口的摘要验角色边界；
-// projected 不因它多出任何键（整份 projected 会原样序列化进分镜提示词）。
+// 只有已签发的系列风格圣经才加入 projected；旧 Run 沿用原来的冻结输入。
 export async function storyboardInput(workflow, input, telemetry = null, onStep = null, { storyEntry = null } = {}) {
   const visualGuardrails = workflow.assertGlobalCharacterBoundary(input, { storyEntry });
   const fullStory = ensureFullStoryMatchesProfile(ensureOutputContract(input.fullStory, "fullStory"), input.creatorProfile, input.creativeBrief, input.variant, visualGuardrails);
@@ -48,12 +48,14 @@ export async function storyboardInput(workflow, input, telemetry = null, onStep 
     } else response = mockFullStoryCharacterRegistry(registryInput);
     characterRegistry = mergeFullStoryCharacterRegistry(fullStory, response, registryInput).characterBible;
   }
+  const styleBible = normalizeStyleBibleAttachment(storyEntry?.storySource?.styleBible);
   const projected = {
     fullStory: structuredClone(fullStory), characterRegistry: structuredClone(characterRegistry), characterSettings: fullStoryCharacterFacts(visualGuardrails),
     targetDurationSeconds: fullStory.targetDurationSeconds, durationWindow: storyDurationWindow(fullStory.targetDurationSeconds),
     targetAspectRatio: requireAnimationPlanAspectRatio(input.targetAspectRatio || "16:9"),
     visualStyle: String(input.creatorProfile?.vertical || ""), characterExpressionRules: String(input.characterExpressionRules || ""),
     backgroundMusicMode: normalizeBackgroundMusicMode(input.backgroundMusicEnabled),
+    ...(styleBible ? { styleBible } : {}),
     // 角色画风只在填了时才进提示词参数，不填时整份 projected（和它序列化进的提示词）与之前逐字相同。
     ...(normalizeCharacterArtStyle(input.artStyle) ? { artStyle: normalizeCharacterArtStyle(input.artStyle) } : {})
   };
@@ -281,17 +283,19 @@ export async function createStoryboardPlan(workflow, input, { storyEntry = null 
   } } };
 }
 
-export function singleShotPromptInput(plan, shotId, target) {
+export function singleShotPromptInput(plan, shotId, target, styleBibleAttachment) {
   ensureStoryboardPlan(plan);
   const index = plan.shotPlan.findIndex(shot => shot.shotId === shotId);
   if (index < 0) throw new InputError("镜头不在当前分镜中");
   const design = storyboardDesignFromPlan(plan);
+  const styleBible = normalizeStyleBibleAttachment(styleBibleAttachment);
   return {
     shot: design.shotPlan[index], previousShot: index > 0 ? design.shotPlan[index - 1] : null, nextShot: design.shotPlan[index + 1] || null,
     visualDesign: design.visualDesign,
     characterReferences: plan.characterReferencePrompts.map(({ characterName, storyRole, identity, appearancePrompt, consistencyTags, forbiddenChanges }) => ({ characterName, storyRole, identity, appearancePrompt, consistencyTags, forbiddenChanges })),
     targetAspectRatio: plan.productionStrategy.targetAspectRatio, visualStyle: plan.productionStrategy.visualStyle,
     characterExpressionRules: plan.productionStrategy.characterExpressionRules, backgroundMusicMode: plan.productionStrategy.backgroundMusicMode, target,
+    ...(styleBible ? { styleBible } : {}),
     // 旧分镜没有画风，单镜提示词的输入与之前逐字相同。
     ...(normalizeCharacterArtStyle(plan.productionStrategy.artStyle) ? { artStyle: normalizeCharacterArtStyle(plan.productionStrategy.artStyle) } : {})
   };
@@ -440,7 +444,7 @@ function demoShotVideoPrompt(projected) {
 
 export async function createSingleShotPrompt(workflow, input) {
   const { plan, shotId, planDigest, target } = input;
-  const projected = singleShotPromptInput(plan, shotId, target);
+  const projected = singleShotPromptInput(plan, shotId, target, input.styleBible);
   const hasShotPromptOverride = Boolean(input?.modelOverrides?.shotVideoPrompt || input?.modelSelection?.shotVideoPrompt);
   const useShotPromptStage = workflow.hasExplicitShotVideoPromptDefault !== false || hasShotPromptOverride;
   const settings = workflow.resolveStage(useShotPromptStage ? "shotVideoPrompt" : "animationPlan", input);

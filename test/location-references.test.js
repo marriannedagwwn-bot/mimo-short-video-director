@@ -1,3 +1,4 @@
+import { canvasDefaultNodes } from "../public/storyboard-canvas.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
@@ -125,22 +126,21 @@ test("权威解析：本镜地点的图通过并按分镜覆写名字；别的�
 
 const character = { mediaType: "image", source: "character_reference", sourceCharacterName: "咕嘎" };
 const location = { mediaType: "image", source: "location_reference", sourceLocationName: "爷爷家小院院子" };
-const frames = Array.from({ length: 5 }, () => ({ mediaType: "image", source: "previous_shot_frame", sourceShotId: "A01" }));
+const tailFrame = { mediaType: "image", source: "previous_shot_frame", sourceShotId: "A01" };
 
-test("素材清单：场景参考图那句；带了场景图时抽帧只承接道具状态与光线", () => {
-  assert.equal(buildReferenceManifestText([character, location, ...frames]),
+test("素材清单：带了场景图时，尾帧承接道具状态与光线", () => {
+  assert.equal(buildReferenceManifestText([character, location, tailFrame]),
     "本次提供的参考素材：参考图1 是「咕嘎」的角色参考图，是该角色长相与服装的唯一依据；"
     + "参考图2 是「爷爷家小院院子」的场景参考图：这个地点固定的房屋、门、墙和树的样子与位置以它为准；镜头角度和景别按本镜的描述，不要照抄它的构图；图里如果有人物，不要带进本镜；"
-    + "参考图3-7 是上一镜 A01 从头到尾的均匀抽帧，其中参考图7是上一镜的最后一帧，本镜必须从它的状态与位置继续，其余几张只说明这一镜经过了什么，不代表本镜的起始位置；"
-    + "这批帧只用于承接道具状态与光线，地点的样子以场景参考图为准；角色的长相与服装一律以角色参考图为准，不要沿用抽帧里的角色外观，不要复制它的构图与动作。");
+    + "参考图3 是上一镜 A01 的尾帧，本镜从这张图中的状态与位置继续；"
+    + "用它承接道具状态与光线，地点的样子以场景参考图为准；角色的长相与服装一律以角色参考图为准，不要沿用尾帧里的角色外观，不要复制它的构图与动作。");
 });
 
-test("素材清单：没带场景图时与之前逐字相同", () => {
-  // A02（run-cf9e4c2c，2026-10-25）实际发出去的那段清单。
-  assert.equal(buildReferenceManifestText([character, ...frames]),
-    "本次提供的参考素材：参考图1 是「咕嘎」的角色参考图，是该角色长相与服装的唯一依据；参考图2-6 是上一镜 A01 从头到尾的均匀抽帧，"
-    + "其中参考图6是上一镜的最后一帧，本镜必须从它的状态与位置继续，其余几张只说明这一镜经过了什么，不代表本镜的起始位置；"
-    + "这批帧只用于承接场景、道具与光线；角色的长相与服装一律以角色参考图为准，不要沿用抽帧里的角色外观，不要复制它的构图与动作。");
+test("素材清单：没带场景图时用尾帧承接场景、道具与光线", () => {
+  assert.equal(buildReferenceManifestText([character, tailFrame]),
+    "本次提供的参考素材：参考图1 是「咕嘎」的角色参考图，是该角色长相与服装的唯一依据；"
+    + "参考图2 是上一镜 A01 的尾帧，本镜从这张图中的状态与位置继续；"
+    + "用它承接场景、道具与光线；角色的长相与服装一律以角色参考图为准，不要沿用尾帧里的角色外观，不要复制它的构图与动作。");
 });
 
 test("生成器：场景参考图的地点名带进素材，清单发给供应商", async (t) => {
@@ -282,7 +282,7 @@ test("页面：这篇已有镜头视频时先确认，取消就不提交；不�
   assert.equal(requests.some((request) => request.url === "/api/production/artifact/commit"), false);
 });
 
-test("页面：镜头视频弹窗按场次附上本镜的场景图，排在角色图之后；取消勾选就不附", async () => {
+test("页面：镜头视频弹窗按场次附上本镜的场景图，排在角色图之后；切断场景连线就不附", async () => {
   const { app } = await locationPage();
   const plan = withLocationReference(app.fixture.animationPlan, ref("出发点", YARD));
   plan.characterReferencePrompts[0].referenceImageDataUrl = png("protagonist");
@@ -292,7 +292,9 @@ test("页面：镜头视频弹窗按场次附上本镜的场景图，排在角�
   assert.ok(a01.includes("location_reference:出发点"), a01.join(","));
   assert.ok(a01.indexOf("location_reference:出发点") > a01.findIndex((row) => row.startsWith("character_reference")));
   assert.equal(sources("A02").some((row) => row.startsWith("location_reference")), false, "A02 的场次不在出发点");
-  app.state.shotVideoGeneration.includeLocationReferences = false;
+  const nodes = canvasDefaultNodes(plan, plan.shotPlan[0]);
+  nodes.find(n => n.slot?.name === "出发点").targets.clear();
+  app.setCanvasNodesForTest(new Map(nodes.map(n => [n.id, n])));
   assert.equal(sources("A01").some((row) => row.startsWith("location_reference")), false);
 });
 
@@ -307,15 +309,16 @@ test("页面：镜头视频弹窗对未绑定人物参考图的出镜角色给�
     { ...plan.shotPlan[0].beats[0], characters: ["小白子", "摊主大叔"] }
   ];
   app.state.animationPlans.V2 = plan;
-  app.state.shotVideoGeneration.includeCharacterReferences = true;
   const warnedHtml = app.renderShotVideoReferenceList("A01");
   assert.match(warnedHtml, /提醒：本镜出场的「摊主大叔」尚未设置人物参考图/u);
   plan.characterReferencePrompts[1].referenceImageDataUrl = png("uncle");
   const cleanHtml = app.renderShotVideoReferenceList("A01");
   assert.doesNotMatch(cleanHtml, /尚未设置人物参考图/u);
   plan.characterReferencePrompts[1].referenceImageDataUrl = "";
-  app.state.shotVideoGeneration.includeCharacterReferences = false;
-  assert.doesNotMatch(app.renderShotVideoReferenceList("A01"), /尚未设置人物参考图/u, "关闭角色参考图时不提醒");
+  const nodes = canvasDefaultNodes(plan, plan.shotPlan[0]);
+  nodes.find(n => n.slot?.name === "摊主大叔").targets.clear();
+  app.setCanvasNodesForTest(new Map(nodes.map(n => [n.id, n])));
+  assert.doesNotMatch(app.renderShotVideoReferenceList("A01"), /尚未设置人物参考图/u, "断开该角色的图片连线后不提醒");
 });
 
 test("页面：视频截帧已经去掉（截到的帧里有人和当时的道具）", async () => {

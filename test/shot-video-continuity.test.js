@@ -86,7 +86,7 @@ test("单镜参考面板连续性提醒覆盖 continuous 漏尾帧、同场跨�
     referenceAssets: []
   });
   assert.equal(readyWarn.length, 3);
-  assert.match(readyWarn[0], /continuous.*尚未勾选上一镜（A02）尾帧/);
+  assert.match(readyWarn[0], /continuous.*尚未接入上一镜（A02）的尾帧.*插入尾帧/);
   assert.match(readyWarn[1], /同场上一镜（A02）使用了「LibTV \/ wanx3\.0」.*「LibTV \/ magi-2」/);
   assert.match(readyWarn[2], /回切主全景或同机位段落/);
 

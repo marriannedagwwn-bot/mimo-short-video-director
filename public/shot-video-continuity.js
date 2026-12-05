@@ -57,7 +57,7 @@ export function shotVideoContinuityWarnings({
     const prevId = String(previousShot?.shotId || "").trim() || "上一镜";
     warnings.push(
       previousAvailable
-        ? `提醒：本镜分镜衔接为 continuous，但尚未勾选上一镜（${prevId}）尾帧参考，直接生成容易出现人物位置或布景跳变；建议勾选上一镜尾帧。`
+        ? `提醒：本镜分镜衔接为 continuous，但尚未接入上一镜（${prevId}）的尾帧，直接生成容易出现人物位置或布景跳变；可点「插入尾帧」。`
         : `提醒：本镜分镜衔接为 continuous，但上一镜（${prevId}）尚无可用成片，无法带入尾帧参考；建议先生成并采纳上一镜后再生成本镜。`
     );
   }

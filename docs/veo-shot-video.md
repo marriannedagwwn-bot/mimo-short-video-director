@@ -16,7 +16,7 @@ Google 已于 2026 年下线 AI Studio（`generativelanguage.googleapis.com`）�
   - 使用参考图或选择 `1080p` 分辨率时，**必须为 `8` 秒**。
 - **参考素材（全能参考）**：
   - 仅支持 `image/jpeg`、`image/png`、`image/webp` 参考图（合计 ≤ 20 MiB）；
-  - 标准/Fast 版最多 3 张（因此请勿同时勾选会占满 5 帧的「用上一镜抽帧」）；Lite 版不支持参考图；
+  - 标准/Fast 版最多 3 张（勾选上一镜尾帧占 1 张）；Lite 版不支持参考图；
   - 暂不支持参考音频与参考视频。
 
 ## `.env` 配置说明

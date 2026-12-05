@@ -54,7 +54,7 @@ function mountPopover(trigger, menu) {
   }
   const observer = new ResizeObserver(position);
   openMenu = { trigger, close };
-  (document.fullscreenElement || document.body).append(menu);
+  (trigger.closest("dialog[open]") || document.fullscreenElement || document.body).append(menu);
   trigger.setAttribute("aria-expanded", "true");
   trigger.setAttribute("aria-controls", menu.id);
   position();
@@ -94,8 +94,8 @@ export function showCanvasModelMenu(trigger, { label, options, select, connect, 
       '<button type="button" role="menuitemradio" aria-checked="' + item.current + '" tabindex="-1" data-choice="' + index + '" title="' + escape(item.model) + '">' +
       '<span class="sc-model-icon">' + item.icon + '</span><span class="sc-model-name">' + escape(item.name) +
       (item.current ? '<small>当前模型</small>' : '') + '</span><span class="sc-model-source">' + escape(item.source) + '</span></button>'
-    ).join("") + (connect && !items.some(item => item.provider === "LibTV")
-      ? '<button type="button" role="menuitem" tabindex="-1" data-connect>连接 LibTV 账户</button>' : '');
+    ).join("") + (connect && !items.some(item => ["LibTV","Lovart"].includes(item.provider))
+      ? '<button type="button" role="menuitem" tabindex="-1" data-connect>连接生成账号</button>' : '');
   }
   render();
   const mounted = mountPopover(trigger, menu);
@@ -109,7 +109,7 @@ export function showCanvasModelMenu(trigger, { label, options, select, connect, 
       await connect(message => { button.textContent = message; });
       if (signal.aborted) return;
       button.disabled = false;
-      if (options().some(item => item.provider === "LibTV")) { render(); position(); focusFirst(); }
+      if (options().some(item => ["LibTV","Lovart"].includes(item.provider))) { render(); position(); focusFirst(); }
       return;
     }
     const item = items[Number(button.dataset.choice)];

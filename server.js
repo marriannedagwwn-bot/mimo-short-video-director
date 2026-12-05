@@ -1,5 +1,6 @@
 import {beatForCamera} from "./public/shot-camera.js";
 import {selectCanvasCameras} from "./src/canvas-camera-selection.js";
+import { normalizeUpscaleOptions, UPSCALE_RESOLUTIONS, UPSCALE_PRESETS } from "./src/canvas-upscale.js";
 import { promptImageRoles, promptImagesDigest } from "./public/shot-prompt-images.js";
 import { DirectorPlanLibrary, planSeries } from "./src/director-plan-library.js";
 import http from "node:http";
@@ -26,10 +27,12 @@ import { GeminiClient, GEMINI_FILE_API_MAX_BYTES, GEMINI_INLINE_VIDEO_BYTES } fr
 import { DeepSeekClient } from "./src/deepseek-client.js";
 import { ClaudeClient } from "./src/claude-client.js";
 import { JimengImageClient, JimengImageConfigError, JimengImageProviderError, buildCharacterReferenceImagePrompt } from "./src/jimeng-client.js";
+import {createLocalFluxClient} from "./src/local-flux-image.js";
 import { GeminiImageClient, GeminiImageConfigError, GeminiImageProviderError } from "./src/gemini-image-client.js";
 import { isMediaOutputAspectRatio } from "./public/animation-plan-settings.js";
-import { IMAGE_GENERATION_PROVIDERS, GEMINI_IMAGE_SUPPORTED_ASPECT_RATIOS, CANVAS_IMAGE_RATIOS, canvasGeminiImageSizes, geminiImageAspectRatioFromSize, jimengCanvasDimensions, normalizeImageGenerationProvider } from "./public/gemini-image-models.js";
-import { finishLibTvLogin, libTvCatalog, libTvImageFormats, libTvVideoResolutions, localLibTvRequest, startLibTvLogin } from "./src/libtv-connection.js";
+import { LOCAL_FLUX_MODEL, IMAGE_GENERATION_PROVIDERS, GEMINI_IMAGE_SUPPORTED_ASPECT_RATIOS, CANVAS_IMAGE_RATIOS, canvasGeminiImageSizes, geminiImageAspectRatioFromSize, jimengCanvasDimensions, normalizeImageGenerationProvider } from "./public/gemini-image-models.js";
+import { lovartImageClient, lovartQuotes, decideLovartQuote, recoverLovartShotVideo } from "./src/lovart-media.js";
+import { authorizeLovartGeneration, lovartConnection, canvasAccountStatus, connectLovartAccount, disconnectCanvasAccount, finishLibTvLogin, libTvCatalog, libTvImageFormats, libTvVideoResolutions, localLibTvRequest, startLibTvLogin, switchCanvasAccount } from "./src/libtv-connection.js";
 import { libTvImageClient, recoverLibTvShotVideo } from "./src/libtv-media.js";
 import { WorkflowService } from "./src/workflow.js";
 import { DirectorPlanGeminiSessions } from "./src/director-plan-gemini-session.js";
@@ -52,9 +55,12 @@ import {
 } from "./public/storyboard-plan.js";
 import { CHARACTER_BOUNDARY_WARNING_PREFIX, characterPromptBoundaryMismatch, characterReferenceBoundaryMismatch, ensureCharacterPromptMatchesBoundary, ensureStoryCandidateContract, ensureStoryEntryCandidateContract, ensureThemeVariantsMatchProfile, extractFixedCharacterName, InputError, OutputContractError, requireAnimationPlanAspectRatio } from "./src/validation.js";
 import { ONE_SENTENCE_EDIT_TARGETS, chosenRoleImageCount, oneSentenceEditDependents, oneSentenceEditInvalidation } from "./src/one-sentence-edit.js";
-import { generateShotVideo, PREVIOUS_SHOT_REFERENCE_FRAME_COUNT, shotVideoGenerationPromptText, ShotVideoConfigError } from "./src/shot-video-generator.js";
+import { PREVIOUS_SHOT_REFERENCE_FRAME_COUNT } from "./public/shot-video-continuity.js";
+import { matchesTailDenoiseSource } from "./public/tail-denoise.js";
+import { editTailFrame } from "./src/tail-frame-denoise.js";
+import { generateShotVideo, shotVideoGenerationPromptText, ShotVideoConfigError } from "./src/shot-video-generator.js";
 import { synthesizeShotDialogueAudio, ttsProviderCatalog } from "./src/shot-dialogue-tts.js";
-import { resolveAuthoritativeShotVideoInput, resolveAuthoritativeShotVideoReferenceAssets, resolvePreviousShotFrameReference, resolveTrustedGeneratedVideoPath, shotVideoCharacterBoundaryWarning } from "./src/shot-video-continuity.js";
+import { registeredUploadAudioCharacter, resolveAuthoritativeShotVideoInput, resolveAuthoritativeShotVideoReferenceAssets, resolvePreviousShotFrameReference, resolveTrustedGeneratedVideoPath, shotVideoCharacterBoundaryWarning, shotVideoWorkerReferenceAsset } from "./src/shot-video-continuity.js";
 import {
   isShotVideoGenerationModeSupported,
   isShotVideoModelAllowed,
@@ -244,8 +250,9 @@ const deepseekClient = config.deepseek.enabled ? new DeepSeekClient(config.deeps
 const claudeClient = config.claude.enabled ? new ClaudeClient(config.claude) : null;
 const jimengClient = config.jimeng.enabled ? new JimengImageClient(config.jimeng) : null;
 const geminiImageClient = config.geminiImage.enabled ? new GeminiImageClient(config.geminiImage) : null;
+const localFluxClient = createLocalFluxClient();
 const defaultImageProvider = resolveDefaultImageProvider(config);
-const defaultImageModel = defaultImageProvider === "LibTV" ? "lib-image-2" : defaultImageProvider === "GeminiImage" ? config.geminiImage.model : config.jimeng.model;
+const defaultImageModel = defaultImageProvider === "Lovart" ? "" : defaultImageProvider === "LocalFlux" ? LOCAL_FLUX_MODEL : defaultImageProvider === "LibTV" ? "lib-image-2" : defaultImageProvider === "GeminiImage" ? config.geminiImage.model : config.jimeng.model;
 const envStageDefaults = buildStageDefaults(config, { mimoClient, qwenClient });
 const clients = {
   MiMo: mimoClient, Qwen: qwenClient, DeepSeek: deepseekClient, Claude: claudeClient,
@@ -495,6 +502,8 @@ const routes = {
   // 不签发任何东西、不执行任何东西；执行只在用户点卡片上的「确认执行」之后，由页面调原有按钮。
   "/api/director-agent/turn": (body) => workflow.createDirectorAgentTurn(body),
   // 故事规划助手（2026-11-29）：渐进剧作共创与成稿，同步运行并统计用量，不签发 Artifact。
+  "/api/director-agent/plan/topics": (body) => workflow.createDirectorPlanTopics(body),
+  "/api/director-agent/plan/library/meme-research": (body) => workflow.researchDirectorPlanMeme(body),
   "/api/director-agent/plan/turn": (body, { originalVideos, planSession } = {}) => workflow.createDirectorPlanTurn(body, originalVideos, planSession),
   "/api/director-agent/plan/draft": (body, { originalVideos, planSession } = {}) => workflow.createDirectorPlanDraft(body, originalVideos, planSession),
   // 一句话修改（2026-10-11）：按用户在导演助手里说的原话写修改稿。**只出修改稿，不签发任何东西**；
@@ -553,27 +562,25 @@ const routes = {
         details: [{ requested: body.aspectRatio, currentPlan: productionMedia.planAspectRatio }]
       });
     }
-    const trustedPreviousShotReference = productionMedia
-      ? await resolvePreviousShotFrameReference({
-        continuityReferenceMode: request.continuityReferenceMode,
-        generationMode: request.generationMode,
-        currentShotId: request.shot.shotId,
-        planArtifactId: productionMedia.planArtifactId,
-        planEntry: productionMedia.planEntry,
-        latestArtifacts: productionMedia.latestArtifacts,
-        videoOutputRoot: productionMedia.videoOutputRoot,
-        videoPublicBasePath: productionMedia.videoPublicBasePath,
-        filenamePrefix: productionMedia.filenamePrefix
-      })
-      : null;
+    const trustedPreviousShotReference = await previousVideoForMedia(productionMedia, request.shot.shotId, request);
+    if (body.tailDenoiseRevision !== undefined) {
+      const entry = currentTailDenoise(productionMedia.latestArtifacts, productionMedia.planArtifactId, request.shot.shotId, body.tailDenoiseRevision);
+      const clean = entry.content;
+      if (!matchesTailDenoiseSource(clean, trustedPreviousShotReference?.sourceArtifact)
+          || clean.selectedIndex !== trustedPreviousShotReference.selectedIndex || typeof clean.filename !== "string" || path.basename(clean.filename) !== clean.filename
+          || clean.url !== productionMedia.imagePublicBasePath + "/" + clean.filename) throw staleTailDenoise();
+      trustedPreviousShotReference.denoised = {...clean, path:path.join(productionMedia.imageOutputRoot, clean.filename)};
+    }
     const generated = await generateShotVideo({
       ...request,
+      referenceAssets: request.referenceAssets.map(shotVideoWorkerReferenceAsset),
       visualGuardrails,
       aspectRatio: body.outputAspectRatio === undefined ? productionMedia.planAspectRatio : requiredVideoOutputRatio(body.outputAspectRatio, setting),
       videoProvider: setting.provider,
       videoModel: setting.model,
       ...(productionMedia ? {
         libTvRunId: productionMedia.runId,
+        ...(setting.provider === "Lovart" ? {runId:productionMedia.runId, accountVersion:body.accountVersion} : {}),
         outputRoot: productionMedia.videoOutputRoot,
         publicBasePath: productionMedia.videoPublicBasePath,
         filenamePrefix: productionMedia.filenamePrefix,
@@ -583,17 +590,10 @@ const routes = {
       assertProductionContextCurrent: async () => {
         const currentMedia = await resolveProductionMediaContext(body, { required: true });
         if (!trustedPreviousShotReference) return;
-        const currentPrevious = await resolvePreviousShotFrameReference({
-          continuityReferenceMode: request.continuityReferenceMode,
-          generationMode: request.generationMode,
-          currentShotId: request.shot.shotId,
-          planArtifactId: currentMedia.planArtifactId,
-          planEntry: currentMedia.planEntry,
-          latestArtifacts: currentMedia.latestArtifacts,
-          videoOutputRoot: currentMedia.videoOutputRoot,
-          videoPublicBasePath: currentMedia.videoPublicBasePath,
-          filenamePrefix: currentMedia.filenamePrefix
-        });
+        if (body.tailDenoiseRevision !== undefined) {
+          currentTailDenoise(currentMedia.latestArtifacts, currentMedia.planArtifactId, request.shot.shotId, body.tailDenoiseRevision);
+        }
+        const currentPrevious = await previousVideoForMedia(currentMedia, request.shot.shotId, request);
         if (
           currentPrevious?.sourceArtifact?.artifactId !== trustedPreviousShotReference.sourceArtifact?.artifactId
           || currentPrevious?.sourceArtifact?.revision !== trustedPreviousShotReference.sourceArtifact?.revision
@@ -767,7 +767,8 @@ function taskDefinitionForRequest(body = {}) {
   if (kind === "characterReferenceRefine") return characterReferenceRefineTaskDefinition({ projectId, runId, input });
   if (kind === "characterReferenceImages") return characterReferenceImagesTaskDefinition({ projectId, runId, input });
   if (kind === "locationReferenceImages") return locationReferenceImagesTaskDefinition({ projectId, runId, input });
-  if (kind === "canvasPanorama") return canvasPanoramaTaskDefinition({projectId,runId,input});
+  if (kind === "canvasPanorama" || kind === "canvasCameraImage") return canvasImageTaskDefinition({projectId,runId,kind,input});
+  if (kind === "tailDenoise") return tailDenoiseTaskDefinition({ projectId, runId, input });
   if (kind === "shotVideo") return shotVideoTaskDefinition({ projectId, runId, input });
   // 旧的 shotVideoBatch / shotFrameImage / animationPromptRewrite 已于 2026-10-11 随旧 2.0/3.0 分镜删除：
   // 建新任务一律落到下面的 TASK_KIND_UNSUPPORTED；Task Store 不校验 kind，旧任务记录照常读出。
@@ -1623,6 +1624,7 @@ function characterReferenceImagesTaskDefinition({ projectId, runId, input }) {
             selectedVariant: requireCurrentArtifact(run, `variant:${variantId}`).content
           }),
           productionContext: productionContextForLineage(projectId, runId, planEntry.lineage),
+          ...(imageSetting.provider === "Lovart" ? {accountVersion:input.accountVersion} : {}),
           imageProvider: imageSetting.provider,
           imageModel: imageSetting.model,
           artifactId,
@@ -1633,6 +1635,7 @@ function characterReferenceImagesTaskDefinition({ projectId, runId, input }) {
           count,
           promptDigest: contentDigest(prompt),
           referenceImageDigest: contentDigest(String(input.referenceImageDataUrl || "")),
+          ...(imageSetting.provider === "Lovart" ? {accountVersion:input.accountVersion} : {}),
           provider: imageSetting.provider,
           model: imageSetting.model
         },
@@ -1709,6 +1712,7 @@ function locationReferenceImagesTaskDefinition({ projectId, runId, input }) {
           size,
           ...sizeOverride,
           productionContext: productionContextForLineage(projectId, runId, planEntry.lineage),
+          ...(imageSetting.provider === "Lovart" ? {accountVersion:input.accountVersion} : {}),
           imageProvider: imageSetting.provider,
           imageModel: imageSetting.model,
           artifactId
@@ -1718,6 +1722,7 @@ function locationReferenceImagesTaskDefinition({ projectId, runId, input }) {
           promptDigest: contentDigest(prompt),
           size,
           ...sizeOverride,
+          ...(imageSetting.provider === "Lovart" ? {accountVersion:input.accountVersion} : {}),
           provider: imageSetting.provider,
           model: imageSetting.model,
           ...(referenceSource ? { referenceImageDigest: contentDigest(referenceImageDataUrl) } : {})
@@ -1764,6 +1769,14 @@ function resolveImageGenerationSetting(body = {}) {
     throw new JimengImageConfigError(`不支持的图片生成供应商「${requestedProvider}」，只支持 ${IMAGE_GENERATION_PROVIDERS.join("、")}。`);
   }
   const overrideModel = String(rawOverride?.model || "").trim();
+  if (provider === "LocalFlux") {
+    if (overrideModel && overrideModel !== LOCAL_FLUX_MODEL) throw new InputError("本地 FLUX 型号无效。");
+    return {provider, model:LOCAL_FLUX_MODEL, maxImages:4};
+  }
+  if (provider === "Lovart") {
+    if (!/^generate_image_[a-z0-9_]{1,120}$/.test(overrideModel)) throw new InputError("请选择 Lovart 图片模型。");
+    return {provider, model:overrideModel, maxImages:4};
+  }
   if (provider === "LibTV") return { provider, model: overrideModel || "lib-image-2", maxImages: 4 };
   if (provider === "GeminiImage") {
     return {
@@ -1786,6 +1799,8 @@ function canvasImageOutput(input, setting, defaultPixels) {
   if (ratio !== undefined && !(setting.provider === "LibTV" ? isMediaOutputAspectRatio(ratio) : ratios.includes(ratio))) {
     throw new ProductionStateError("图片输出画幅无效。", {code:"IMAGE_RATIO_INVALID", httpStatus:400});
   }
+  if (setting.provider === "Lovart" && tier !== undefined) throw new InputError("Lovart 使用所选模型的默认分辨率。");
+  if (setting.provider === "LocalFlux" && tier !== undefined) throw new InputError("本地 FLUX 使用固定机位分辨率。");
   if (setting.provider === "Jimeng") {
     const size = jimengCanvasDimensions(ratio || geminiImageAspectRatioFromSize(defaultPixels), tier ?? "2K");
     if (size) return {size};
@@ -1797,7 +1812,9 @@ function canvasImageOutput(input, setting, defaultPixels) {
 }
 
 function requireConfiguredImageClient(provider = defaultImageProvider) {
+  if (provider === "LocalFlux") return localFluxClient;
   if (provider === "LibTV") return libTvImageClient;
+  if (provider === "Lovart") return lovartImageClient;
   if (provider === "GeminiImage") {
     if (!geminiImageClient) {
       throw new GeminiImageConfigError("未配置 Google 生图服务（GEMINI_API_KEY）。请在 .env 中设置 GEMINI_API_KEY。");
@@ -1927,6 +1944,7 @@ async function executeLocationReferenceImagesTask(input, context) {
 
 // 流式/并发出图：收图 → 落盘 → 心跳。角色参考图与场景参考图共用，支持 Jimeng 与 GeminiImage。
 async function streamImageGenerationIntoTask({ client, imageProvider, input, context, productionMedia, request, fileLabel, outputFormat = "", resultFields, codes }) {
+  if (imageProvider === "Lovart") Object.assign(request, {runId:productionMedia.runId, label:fileLabel, accountVersion:input.accountVersion});
   if (imageProvider === "LibTV") request.libTvRunId = productionMedia.runId;
   const ready = [];
   const failed = [];
@@ -2023,8 +2041,11 @@ function shotVideoPromptTaskDefinition({ projectId, runId, input }) {
       if (!isStoryboardPlan(entry.content)) throw new InputError("只有新版自主分镜需要单独生成镜头提示词");
       const shot = entry.content.shotPlan.find(s=>s.shotId===shotId);
       if (referenceImages.some(i=>i.cameraBeat !== undefined && (i.role!=="view" || !beatForCamera(shot,i.cameraBeat)))) throw new InputError("机位图的时间段与当前分镜不符。");
+      // The current Plan already depends on the immutable storySource. Never take its bible from the shot request.
+      const styleBible = isStoryEntryRun(run) ? trustedStoryEntryContext(run).storySource.styleBible : undefined;
       // 本地 H3 与云端 H3 共用一份单镜提示词：目标统一记成云端 H3（shotPromptTarget，页面同一份判定）。
       return { plan: structuredClone(entry.content), shotId, planDigest: entry.lineage.contentDigest,
+        ...(styleBible ? { styleBible } : {}),
         ...(referenceImages.length ? { referenceImages, referenceImagesDigest: await promptImagesDigest(referenceImages) } : {}),
         target: shotPromptTarget(target), modelOverrides: input.modelOverrides };
     },
@@ -2038,41 +2059,122 @@ function requiredVideoOutputRatio(ratio, setting) {
   return requireAnimationPlanAspectRatio(ratio, "outputAspectRatio");
 }
 
-function canvasPanoramaTaskDefinition({projectId,runId,input}) {
+function previousVideoForMedia(media, shotId, request) {
+  return resolvePreviousShotFrameReference({
+    ...media, currentShotId:shotId, generationMode:request.generationMode, continuityReferenceMode:request.continuityReferenceMode
+  });
+}
+
+function staleTailDenoise() {
+  return new ProductionStateError("尾帧降噪图已失效，请重新处理上一镜尾帧。", {code:"TAIL_DENOISE_STALE", httpStatus:409});
+}
+
+function currentTailDenoise(artifacts, planId, shotId, revision) {
+  const entry = artifacts[`tailDenoise:${planId.slice("animationPlan:".length)}:${shotId}`];
+  if (!revision || entry?.lineage.status !== "current" || entry.lineage.revision !== revision) throw staleTailDenoise();
+  return entry;
+}
+
+function canvasImageTaskDefinition({projectId,runId,kind,input}) {
   const variantId = safeIdentifier(input.variantId,"variantId");
-  const nodeId = safeIdentifier(input.nodeId,"nodeId");
+  const camera = kind === "canvasCameraImage";
+  if (camera && (typeof input.nodeId !== "string" || !input.nodeId || input.nodeId.length > 600)) throw new InputError("机位来源节点无效。");
+  const nodeId = camera ? contentDigest(input.nodeId).slice(0,24) : safeIdentifier(input.nodeId,"nodeId");
   const planId = "animationPlan:" + variantId;
-  const artifactId = `canvasPanorama:${variantId}:${nodeId}`;
+  const shotId = camera ? safeIdentifier(input.shotId, "shotId") : null;
+  if (camera && (!Number.isFinite(input.startSeconds) || input.startSeconds < 0 ||
+      typeof input.requirement !== "string" || input.requirement.length > 500)) throw new InputError("机位时段或取景要求无效。");
+  const artifactId = camera ? `${kind}:${variantId}:${nodeId}:${shotId}:${input.startSeconds}` : `${kind}:${variantId}:${nodeId}`;
   const setting = resolveImageGenerationSetting(input);
   const reference = input.referenceImageDataUrl;
   if (typeof reference !== "string" || !/^data:image\/(?:png|jpeg|webp);base64,[a-zA-Z0-9+/]+={0,2}$/.test(reference)) {
-    throw new InputError("全景生成需要一张 PNG、JPEG 或 WebP 参考图。");
+    throw new InputError("生成需要一张 PNG、JPEG 或 WebP 参考图。");
   }
-  const prompt = "根据参考图，从同一固定相机位置补全镜头外的环境，生成可用于球形查看器的完整等距柱状投影（equirectangular）纹理。横轴覆盖 360°，纵轴从天顶到地底覆盖 180°，地平线居中。保留正前方中央的原场景、主体位置、画风、光线和材质，合理延伸左右和身后空间。两端无缝相接，极点具有正确投影变形。让纹理铺满整张图，不加边框、文字、拼贴、球体外观或重复主体。";
+  const panoramaPrompt = "根据参考图，从同一固定相机位置补全镜头外的环境，生成可用于球形查看器的完整等距柱状投影（equirectangular）纹理。横轴覆盖 360°，纵轴从天顶到地底覆盖 180°，地平线居中。保留正前方中央的原场景、主体位置、画风、光线和材质，合理延伸左右和身后空间。两端无缝相接，极点具有正确投影变形。让纹理铺满整张图，不加边框、文字、拼贴、球体外观或重复主体。";
   return {
-    projectId,runId,kind:"canvasPanorama",pool:"media",targetArtifactIds:[artifactId],dependencyIds:[planId],
+    projectId,runId,kind,pool:"media",targetArtifactIds:[artifactId],dependencyIds:[planId],
     modelSnapshot:{imageGeneration:setting},
     prepare:async ({run}) => {
       const entry = requireCurrentArtifact(run,planId);
       assertSupportedAnimationPlan(entry.content);
       assertCompatibleProductionContext(input.productionContext,{projectId,runId,entry});
-      return {input:{productionContext:productionContextForLineage(projectId,runId,entry.lineage),imageModel:setting.model,count:1},
-        idempotencyInput:{reference:contentDigest(reference),model:setting.model,provider:setting.provider}};
+      let prompt = panoramaPrompt;
+      let size = setting.provider === "LocalFlux" ? "2:1" : setting.provider === "Jimeng" ? "3072x1536" : "16:9";
+      if (camera) {
+        const shot = entry.content.shotPlan.find(row => row.shotId === shotId);
+        const beat = shot?.beats.find(row => row.startSeconds === input.startSeconds);
+        if (!beat) throw new InputError("机位时段与当前分镜不符。");
+        const ratio = input.outputAspectRatio;
+        size = canvasImageOutput({outputAspectRatio:ratio},setting,"").size;
+        if (!size) throw new InputError("机位重绘需要指定画幅。");
+        prompt = ["以参考图为该分镜的取景底图，绘制一张独立的场景机位参考图。保留环境布局、物件位置、光线和原图画风，留出演员表演空间。不要画文字、编号、人物或拼图。",
+          beat.framing, beat.camera, input.requirement].filter(Boolean).join("\n");
+      }
+      return {input:{...(setting.provider === "Lovart" ? {accountVersion:input.accountVersion} : {}),productionContext:productionContextForLineage(projectId,runId,entry.lineage),imageModel:setting.model,count:1,prompt,size},
+        idempotencyInput:{reference:contentDigest(reference),model:setting.model,provider:setting.provider,...(setting.provider === "Lovart" ? {accountVersion:input.accountVersion} : {}),...(camera ? {prompt,size} : {})}};
     },
     execute:async (trusted,context) => {
       const media = await resolveProductionMediaContext(trusted,{required:true});
       const {ready,usage} = await streamImageGenerationIntoTask({
         client:requireConfiguredImageClient(setting.provider),imageProvider:setting.provider,input:trusted,context,productionMedia:media,
-        request:{model:setting.model,count:1,referenceImageDataUrl:reference,prompt,size:setting.provider === "Jimeng" ? "3072x1536" : "16:9"},
-        fileLabel:"panorama",codes:{empty:"PANORAMA_EMPTY",streamFailed:"PANORAMA_FAILED"}
+        request:{model:setting.model,count:1,referenceImageDataUrl:reference,prompt:trusted.prompt,size:trusted.size,
+          ...(camera ? {requireReferenceEdit:true} : {})},
+        fileLabel:camera ? "camera" : "panorama",codes:camera ? {empty:"CAMERA_IMAGE_EMPTY",streamFailed:"CAMERA_IMAGE_FAILED"} : {empty:"PANORAMA_EMPTY",streamFailed:"PANORAMA_FAILED"}
       });
       await context.assertFrozenContextCurrent();
-      const committed = await context.commitArtifact({artifactId,artifactType:"canvasPanorama",content:{results:ready}});
+      const committed = await context.commitArtifact({artifactId,artifactType:kind,content:{results:ready}});
       return {usage,progress:{results:ready,readyCount:ready.length,expectedCount:1},resultArtifactRefs:[lineageRef(committed.lineage)]};
     }
   };
 }
 
+function tailDenoiseTaskDefinition({ projectId, runId, input }) {
+  const variantId = safeIdentifier(input.variantId, "variantId");
+  const shotId = safeIdentifier(input.shotId, "shotId");
+  const planId = "animationPlan:" + variantId;
+  const setting = resolveImageGenerationSetting(input);
+  const artifactId = `tailDenoise:${variantId}:${shotId}`;
+  return artifactRouteTaskDefinition({
+    projectId, runId, kind: "tailDenoise", pool: "media", artifactId,
+    artifactType: "tailDenoise", dependencyIds: [], modelStages: [], rawInput: input,
+    modelSnapshot: { imageGeneration: { provider: setting.provider, model: setting.model } },
+    prepareInput(run) {
+      const plan = requireCurrentArtifact(run, planId);
+      assertSupportedAnimationPlan(plan.content);
+      assertCompatibleProductionContext(input.productionContext, { projectId, runId, entry: plan });
+      const shots = plan.content.shotPlan;
+      const index = shots.findIndex(shot => shot.shotId === shotId);
+      if (index < 1) throw new InputError("当前镜头没有可用的上一镜。");
+      const source = requireCurrentArtifact(run, shotVideoArtifactIdFor(variantId, shots[index - 1].shotId));
+      if (source.lineage.revision !== input.sourceRevision) throw staleTailDenoise();
+      const existing = run.latestArtifacts[artifactId];
+      if (existing?.lineage.status === "current" && matchesTailDenoiseSource(existing.content, source.lineage)
+          && existing.content.provider === setting.provider && existing.content.model === setting.model) {
+        throw new ProductionStateError("这张尾帧已有当前模型的降噪图。", {
+          code: "TAIL_DENOISE_ALREADY_READY", httpStatus: 409
+        });
+      }
+      return {
+        productionContext: productionContextForLineage(projectId, runId, plan.lineage),
+        dependencies: [lineageRef(plan.lineage), lineageRef(source.lineage)]
+      };
+    },
+    resolveDependencies: trusted => trusted.dependencies,
+    async invoke(trusted) {
+      const media = await resolveProductionMediaContext(trusted, { required: true });
+      const reference = await previousVideoForMedia(media, shotId, {
+        generationMode: "all_reference", continuityReferenceMode: "previous_shot_frames"
+      });
+      if (reference.sourceArtifact.revision !== input.sourceRevision) throw staleTailDenoise();
+      const context = currentDurableTaskContext();
+      return editTailFrame({
+        reference, client: requireConfiguredImageClient(setting.provider), setting, runId, accountVersion:input.accountVersion,
+        assertCurrent: () => context.assertFrozenContextCurrent(),
+        persist: event => persistGeneratedImage(event, { characterName: shotId + "-tail-denoise" }, media)
+      });
+    }
+  });
+}
 
 function shotVideoTaskDefinition({ projectId, runId, input }) {
   const variantId = safeIdentifier(input.variantId || input.selectedVariantId, "variantId");
@@ -2141,6 +2243,9 @@ function shotVideoTaskDefinition({ projectId, runId, input }) {
       ]);
       assertCompatibleProductionContext(input.productionContext, { projectId, runId, entry: planEntry });
       const planShots = planEntry.content?.shotPlan || [];
+      if (Array.isArray(input.referenceAssets)) {
+        input.referenceAssets.forEach((asset, index) => registeredUploadAudioCharacter(asset, index, planEntry.content));
+      }
       if (setting.provider === "Veo") {
         const targetShot = planShots.find((shot) => String(shot?.shotId || "") === shotId);
         if (targetShot) {
@@ -2160,6 +2265,10 @@ function shotVideoTaskDefinition({ projectId, runId, input }) {
         }
       }
       const dependencies = [lineageRef(planEntry.lineage)];
+      if (input.tailDenoiseRevision !== undefined) {
+        if (input.continuityReferenceMode !== "previous_shot_frames") throw staleTailDenoise();
+        dependencies.push(lineageRef(currentTailDenoise(run.latestArtifacts, planArtifactId, shotId, input.tailDenoiseRevision).lineage));
+      }
       if (input.continuityReferenceMode === "previous_shot_frames") {
         const index = planShots.findIndex((shot) => String(shot.shotId) === shotId);
         if (index > 0) {
@@ -2588,11 +2697,40 @@ function taskTerminalError(task) {
 const server = http.createServer(async (request, response) => {
   try {
     const url = new URL(request.url, `http://${request.headers.host || "localhost"}`);
+    if (url.pathname === "/api/canvas-account" || url.pathname.startsWith("/api/canvas-account/")) {
+      if (!localLibTvRequest(request)) return json(response, 403, {error:"请在本机分镜画布管理账号。"});
+      response.setHeader("Cache-Control", "no-store");
+      if (request.method === "GET" && url.pathname === "/api/canvas-account") return json(response, 200, await canvasAccountStatus());
+      if (request.method === "POST" && url.pathname === "/api/canvas-account/lovart") {
+        return json(response, 200, await connectLovartAccount(await readJson(request, {limit:2048})));
+      }
+      if (request.method === "POST" && url.pathname === "/api/canvas-account/lovart/authorize") {
+        return json(response, 200, await authorizeLovartGeneration(await readJson(request, {limit:2048})));
+      }
+      if (request.method === "GET" && url.pathname === "/api/canvas-account/lovart/quotes") {
+        const version = url.searchParams.get("version");
+        await lovartConnection(version);
+        return json(response, 200, {quotes:lovartQuotes(version, url.searchParams.get("runId"))});
+      }
+      if (request.method === "POST" && url.pathname === "/api/canvas-account/lovart/quote") {
+        decideLovartQuote(await readJson(request, {limit:1024}));
+        return json(response, 200, {ok:true});
+      }
+      if (request.method === "POST" && url.pathname === "/api/canvas-account/switch") {
+        return json(response, 200, await switchCanvasAccount(await readJson(request, {limit:1024})));
+      }
+      if (request.method === "POST" && url.pathname === "/api/canvas-account/logout") {
+        const {version, provider} = await readJson(request, {limit:1024});
+        return json(response, 200, await disconnectCanvasAccount(version, provider));
+      }
+      return json(response, 404, {error:"接口不存在"});
+    }
     if (url.pathname.startsWith("/api/libtv/")) {
       if (!localLibTvRequest(request)) return json(response, 403, { error: "请在本机打开导演项目连接 LibTV。" });
       response.setHeader("Cache-Control", "no-store");
       if (url.pathname === "/api/libtv/connect" && request.method === "POST") {
-        return json(response, 200, { url: await startLibTvLogin(request.socket.localPort) });
+        const {version} = await readJson(request, {limit:1024});
+        return json(response, 200, { url: await startLibTvLogin(request.socket.localPort, version) });
       }
       if (url.pathname === "/api/libtv/status" && request.method === "GET") return json(response, 200, await libTvCatalog());
       if (url.pathname === "/api/libtv/image-formats" && request.method === "GET") {
@@ -2806,7 +2944,7 @@ const server = http.createServer(async (request, response) => {
     if (request.method === "POST" && url.pathname === "/api/generate-character-reference-images") {
       return streamCharacterReferenceImages(request, response);
     }
-    if (request.method === "POST" && url.pathname.startsWith("/api/production/")) {
+    if (request.method === "POST" && (url.pathname.startsWith("/api/production/") || url.pathname === "/api/production-runs/story")) {
       const body = await readJson(request, { limit: 70 * 1024 * 1024 });
       const result = await handleProductionStateRequest(url.pathname, body, request);
       return json(response, 200, { ok: true, mode: workflow.mode, result });
@@ -2870,6 +3008,9 @@ const server = http.createServer(async (request, response) => {
     }
     if (url.pathname === "/api/director-agent/plan/series/profile" && request.method === "POST") {
       return json(response, 200, { ok: true, ...directorPlanLibrary.setProfile(await readJson(request)) });
+    }
+    if (url.pathname === "/api/director-agent/plan/series/style-bible" && request.method === "POST") {
+      return json(response, 200, { ok: true, ...directorPlanLibrary.setStyleBible(await readJson(request)) });
     }
     if (url.pathname === "/api/director-agent/plan/library/items" && request.method === "GET") {
       const series = planSeries(url.searchParams.get("series"));
@@ -3332,7 +3473,12 @@ async function healthByProvider(clients, config, localAccountAccess = false) {
   const videoCatalog = shotVideoProviderCatalog();
   if (localAccountAccess) {
     try {
-      const catalog = await libTvCatalog();
+      const account = await canvasAccountStatus();
+      if (account.provider === "Lovart") {
+        const info = account.lovartCatalog || {connected:false};
+        Object.assign(videoCatalog.Lovart, info, {version:account.version, configured:!!account.generationAuthorized, reachable:info.connected, modelAvailable:info.connected});
+      }
+      const catalog = account.catalog || {connected:false,images:[],videos:[]};
       Object.assign(videoCatalog.LibTV, catalog, { configured: catalog.connected, reachable: catalog.connected, modelAvailable: catalog.connected });
     } catch (error) { videoCatalog.LibTV.reason = error.message; }
   }
@@ -3386,6 +3532,7 @@ async function healthByProvider(clients, config, localAccountAccess = false) {
   ]);
   return {
     ...Object.fromEntries(entries),
+    LocalFlux: {...await localFluxClient.checkHealth(), defaultModel:LOCAL_FLUX_MODEL, modelIds:[LOCAL_FLUX_MODEL], maxImages:4, roleImageSize:"768x1024"},
     Jimeng: {
       configured: config.jimeng.enabled,
       roleImageSize: config.jimeng.size,
@@ -3474,11 +3621,16 @@ async function readJson(request, options = {}) {
   const route = request.url?.split("?")[0];
   const task = route === "/api/tasks/create";
   const input = (task ? body?.input : body) || {};
+  const kind = task ? String(body?.kind || "").trim() : "";
   let mediaProvider;
-  if (route === "/api/generate-shot-video" || (task && body?.kind === "shotVideo")) {
+  if (route === "/api/generate-shot-video" || kind === "shotVideo") {
     mediaProvider = input.modelOverrides?.shotVideo?.provider || input.videoProvider || shotVideoDefaultSetting().provider;
-  } else if (route === "/api/generate-character-reference-images" || (task && ["characterReferenceImages", "locationReferenceImages", "canvasPanorama"].includes(body?.kind))) {
+  } else if (route === "/api/generate-character-reference-images" || (task && ["characterReferenceImages", "locationReferenceImages", "tailDenoise", "canvasPanorama", "canvasCameraImage"].includes(kind))) {
     mediaProvider = input.modelOverrides?.imageGeneration?.provider || defaultImageProvider;
+  }
+  if (String(mediaProvider || "").trim().toLowerCase() === "lovart") {
+    if (!localLibTvRequest(request)) throw new ProductionStateError("请在本机使用已授权的 Lovart 账号。", {httpStatus:403});
+    await lovartConnection(input.accountVersion);
   }
   if (String(mediaProvider || "").trim().toLowerCase() === "libtv" && !localLibTvRequest(request)) {
     throw new ProductionStateError("请在本机使用已授权的 LibTV 账户。", { code: "LIBTV_LOCAL_ONLY", httpStatus: 403 });
@@ -3532,7 +3684,7 @@ async function handleProductionStateRequest(pathname, body = {}, request = null)
     if (workspace) await attachBrowserWorkspaceRun(workspace, run, body.workspacePageId);
     return run;
   }
-  if (pathname === "/api/production/run/story/start") {
+  if (pathname === "/api/production/run/story/start" || pathname === "/api/production-runs/story") {
     return startStoryEntryRun(body);
   }
   if (pathname === "/api/production/story-entry/dialogue-check") {
@@ -3544,11 +3696,15 @@ async function handleProductionStateRequest(pathname, body = {}, request = null)
   if (pathname === "/api/production/shot-video/restore") {
     return restoreShotVideo(body);
   }
-  if (pathname === "/api/production/shot-video/libtv-recover") {
+  if (pathname === "/api/production/shot-video/adopt-upscaled") {
+    return adoptUpscaledShotVideo(body);
+  }
+  if (pathname === "/api/production/shot-video/libtv-recover" || pathname === "/api/production/shot-video/lovart-recover") {
+    const provider = pathname.endsWith("/lovart-recover") ? "Lovart" : "LibTV";
     if (request && !localLibTvRequest(request)) {
-      throw new ProductionStateError("请在本机使用已授权的 LibTV 账户。", { code: "LIBTV_LOCAL_ONLY", httpStatus: 403 });
+      throw new ProductionStateError(`请在本机使用已授权的 ${provider} 账户。`, { code: `${provider.toUpperCase()}_LOCAL_ONLY`, httpStatus: 403 });
     }
-    return recoverLibTvShotVideoRoute(body);
+    return recoverProviderShotVideoRoute(body, provider);
   }
   if (pathname === "/api/production/one-sentence-edit/adopt") {
     return adoptOneSentenceEdit(body);
@@ -3847,12 +4003,117 @@ async function restoreShotVideo(body = {}) {
   }
 }
 
-async function recoverLibTvShotVideoRoute(body = {}) {
+async function adoptUpscaledShotVideo(body = {}) {
+  const { projectId, runId, variantId, planLineage } = await shotVideoHistoryContext(body);
+  const shotId = safeIdentifier(body.shotId, "shotId");
+  if (!planLineage || planLineage.status !== "current") {
+    throw new ProductionStateError("当前分镜已经失效，无法应用超清视频。", {
+      code: "SHOT_VIDEO_UPSCALE_PLAN_STALE",
+      httpStatus: 409
+    });
+  }
+  const options = normalizeUpscaleOptions(body);
+  const artifactId = shotVideoArtifactIdFor(variantId, shotId);
+  const run = await productionStateStore.loadRun({ projectId, runId, includeContent: true });
+  const currentEntry = run.latestArtifacts?.[artifactId];
+  if (!currentEntry || currentEntry.lineage?.status !== "current" || currentEntry.content?.status !== "ready") {
+    throw new ProductionStateError("当前镜头还没有可替换的视频版本。", {
+      code: "SHOT_VIDEO_UPSCALE_SOURCE_MISSING",
+      httpStatus: 409
+    });
+  }
+  const productionMedia = await resolveProductionMediaContext({
+    productionContext: productionContextForLineage(projectId, runId, planLineage)
+  }, { required: true });
+  const outputUrl = String(body.outputUrl || "").trim();
+  const resolvedPath = await resolveTrustedGeneratedVideoPath({
+    outputUrl,
+    videoOutputRoot: productionMedia.videoOutputRoot,
+    videoPublicBasePath: productionMedia.videoPublicBasePath,
+    expectedFilenamePrefix: productionMedia.filenamePrefix
+  });
+  const info = await probeMediaFile(resolvedPath);
+  if (!info.hasVideo || !(info.duration > 0)) {
+    throw new ProductionStateError("超清视频文件不可播放。", {
+      code: "SHOT_VIDEO_UPSCALE_UNPLAYABLE",
+      httpStatus: 422
+    });
+  }
+  const previousContent = structuredClone(currentEntry.content);
+  const prevResult = previousContent.result || {};
+  const existingVideos = Array.isArray(prevResult.videos) && prevResult.videos.length
+    ? prevResult.videos
+    : prevResult.outputUrl ? [prevResult] : [];
+  const sourceCandidate = existingVideos[Number(previousContent.selectedIndex) || 0] || existingVideos[0] || {};
+  const resolutionLabel = UPSCALE_RESOLUTIONS[options.resolution].label;
+  const generatedAt = new Date().toISOString();
+  const newIndex = existingVideos.length;
+  const upscaledCandidate = {
+    candidateIndex: newIndex,
+    plannedDurationSeconds: Number(sourceCandidate.plannedDurationSeconds) || 0,
+    measuredDurationSeconds: info.duration,
+    resolution: resolutionLabel,
+    aspectRatio: sourceCandidate.aspectRatio || productionMedia.planAspectRatio || "16:9",
+    measuredWidth: info.width,
+    measuredHeight: info.height,
+    provider: "LocalUpscale",
+    model: `本地超清（${UPSCALE_PRESETS[options.preset].label}）`,
+    taskId: `${shotId}-VIDEO-UPSCALE`,
+    outputUrl,
+    outputPath: resolvedPath,
+    upscale: {
+      engine: options.engine,
+      resolution: options.resolution,
+      preset: options.preset,
+      sourceUrl: sourceCandidate.outputUrl || sourceCandidate.url || ""
+    },
+    generatedAt
+  };
+  const videos = [...existingVideos, upscaledCandidate];
+  const content = {
+    ...previousContent,
+    status: "ready",
+    selectedIndex: newIndex,
+    result: {
+      ...prevResult,
+      resolution: resolutionLabel,
+      outputUrl,
+      outputPath: resolvedPath,
+      count: videos.length,
+      actualCount: videos.length,
+      videos,
+      selectedIndex: newIndex,
+      generatedAt
+    }
+  };
+  const dependencies = currentEntry.lineage.dependencies?.length
+    ? currentEntry.lineage.dependencies
+    : [lineageRef(planLineage)];
+  const committed = await productionStateStore.commitArtifact({
+    projectId,
+    runId,
+    artifactId,
+    artifactType: "shotVideo",
+    content,
+    dependencies,
+    expectedCurrentRevision: body.expectedCurrentRevision ?? currentEntry.lineage.revision,
+    requestId: body.requestId || `upscale-adopt-${randomUUID()}`
+  });
+  return {
+    ...committed,
+    content,
+    ok: true,
+    shotId,
+    variantId
+  };
+}
+
+async function recoverProviderShotVideoRoute(body, provider) {
   const { projectId, runId, variantId, planLineage } = await shotVideoHistoryContext(body);
   const shotId = safeIdentifier(body.shotId, "shotId");
   if (!planLineage || planLineage.status !== "current") {
     throw new ProductionStateError("当前分镜已经失效或尚未生成，无法重新获取镜头视频。", {
-      code: "LIBTV_RECOVER_PLAN_MISSING",
+      code: `${provider.toUpperCase()}_RECOVER_PLAN_MISSING`,
       httpStatus: 409
     });
   }
@@ -3868,14 +4129,15 @@ async function recoverLibTvShotVideoRoute(body = {}) {
       t?.kind === "shotVideo"
       && Array.isArray(t.targetArtifactIds)
       && t.targetArtifactIds.includes(artifactId)
-      && t.modelSnapshot?.shotVideo?.provider === "LibTV"
     )
     .sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
 
   const targetTask = candidateTasks[0];
-  if (!targetTask) {
-    throw new ProductionStateError(`没有找到 ${shotId} 的 LibTV 生成任务记录，无法重新获取。`, {
-      code: "LIBTV_RECOVER_TASK_NOT_FOUND",
+  if (targetTask?.modelSnapshot?.shotVideo?.provider !== provider ||
+      (body.taskId !== undefined && targetTask.taskId !== body.taskId) ||
+      !targetTask.frozenDependencies?.some(ref => ref.artifactId === planLineage.artifactId && ref.contentDigest === planLineage.contentDigest && ref.revision === planLineage.revision)) {
+    throw new ProductionStateError(`没有找到 ${shotId} 的 ${provider} 生成任务记录，无法重新获取。`, {
+      code: `${provider.toUpperCase()}_RECOVER_TASK_NOT_FOUND`,
       httpStatus: 404
     });
   }
@@ -3885,85 +4147,89 @@ async function recoverLibTvShotVideoRoute(body = {}) {
   const stamp = new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 17);
   const candidateNames = new Map();
 
-  const recovered = await recoverLibTvShotVideo({
-    runId,
-    taskId: targetTask.taskId,
-    shotId,
-    candidateCount: 1,
-    outputPathForCandidate: (candidateIndex) => {
-      const filename = `${productionMedia.filenamePrefix}-${safeIdentifier(shotId, "shot")}-${stamp}-${randomUUID()}.mp4`;
-      candidateNames.set(candidateIndex, filename);
-      return path.join(productionMedia.videoOutputRoot, filename);
+  const outputPathForCandidate = candidateIndex => {
+    const filename = `${productionMedia.filenamePrefix}-${safeIdentifier(shotId, "shot")}-${stamp}-${randomUUID()}.mp4`;
+    candidateNames.set(candidateIndex, filename);
+    return path.join(productionMedia.videoOutputRoot, filename);
+  };
+  const modelName = targetTask.modelSnapshot.shotVideo.model;
+  try {
+    const recovered = provider === "Lovart"
+      ? await recoverLovartShotVideo({accountVersion:body.accountVersion, progress:targetTask.progress, model:modelName, outputPathForCandidate})
+      : await recoverLibTvShotVideo({runId, projectId:targetTask.progress?.libTvProjectId, taskId:targetTask.taskId,
+        shotId, candidateCount:1, outputPathForCandidate});
+    const aspectRatio = productionMedia.planAspectRatio || "16:9";
+    const generatedAt = new Date().toISOString();
+    const videos = [];
+
+    for (const item of recovered.videos) {
+      const filename = candidateNames.get(item.candidateIndex);
+      const outputUrl = `${productionMedia.videoPublicBasePath}/${encodeURIComponent(filename)}`;
+      const info = await probeMediaFile(item.outputPath);
+      if (!info.hasVideo || !(info.duration > 0)) throw new ProductionStateError("取回的文件不含可播放的视频。", {httpStatus:422});
+      videos.push({
+        candidateIndex: item.candidateIndex,
+        plannedDurationSeconds: shot?.durationSeconds || 0,
+        measuredDurationSeconds: info.duration,
+        resolution: item.receipt.resolution || (provider === "LibTV" ? "1080p" : ""),
+        aspectRatio,
+        measuredWidth: info.width,
+        measuredHeight: info.height,
+        provider,
+        model: modelName,
+        taskId: `${shotId}-VIDEO-PREVIEW`,
+        outputUrl,
+        outputPath: item.outputPath,
+        receipt: item.receipt,
+        generatedAt
+      });
     }
-  });
 
-  const modelName = targetTask.modelSnapshot?.shotVideo?.model || "magi-2";
-  const aspectRatio = productionMedia.planAspectRatio || "16:9";
-  const generatedAt = new Date().toISOString();
-  const videos = [];
-
-  for (const item of recovered.videos) {
-    const filename = candidateNames.get(item.candidateIndex);
-    const outputUrl = `${productionMedia.videoPublicBasePath}/${encodeURIComponent(filename)}`;
-    const info = await probeMediaFile(item.outputPath);
-    videos.push({
-      candidateIndex: item.candidateIndex,
-      plannedDurationSeconds: shot?.durationSeconds || 0,
-      measuredDurationSeconds: info.duration,
-      resolution: item.receipt.resolution || "1080p",
-      aspectRatio,
-      measuredWidth: info.width,
-      measuredHeight: info.height,
-      provider: "LibTV",
-      model: modelName,
-      taskId: `${shotId}-VIDEO-PREVIEW`,
-      outputUrl,
-      outputPath: item.outputPath,
-      receipt: item.receipt,
-      generatedAt
-    });
-  }
-
-  const primary = videos[0];
-  const content = {
-    status: "ready",
-    result: {
-      taskId: `${shotId}-VIDEO-PREVIEW`,
-      shotId,
-      provider: "LibTV",
-      model: modelName,
-      generationMode: "all_reference",
-      resolution: primary.resolution,
-      continuityReferenceReceipt: null,
-      outputUrl: primary.outputUrl,
-      outputPath: primary.outputPath,
-      count: videos.length,
-      actualCount: videos.length,
-      videos,
-      receipt: primary.receipt,
-      generatedAt,
+    const primary = videos[0];
+    const content = {
+      status: "ready",
+      result: {
+        taskId: `${shotId}-VIDEO-PREVIEW`,
+        shotId,
+        provider,
+        model: modelName,
+        generationMode: "all_reference",
+        resolution: primary.resolution,
+        continuityReferenceReceipt: null,
+        outputUrl: primary.outputUrl,
+        outputPath: primary.outputPath,
+        count: videos.length,
+        actualCount: videos.length,
+        videos,
+        receipt: primary.receipt,
+        generatedAt,
+        selectedIndex: 0
+      },
       selectedIndex: 0
-    },
-    selectedIndex: 0
-  };
+    };
 
-  const committed = await productionStateStore.commitArtifact({
-    projectId,
-    runId,
-    artifactId,
-    artifactType: "shotVideo",
-    content,
-    dependencies: [lineageRef(productionMedia.planEntry.lineage)],
-    requestId: `libtv-recover-${randomUUID()}`
-  });
+    const committed = await productionStateStore.commitArtifact({
+      projectId,
+      runId,
+      artifactId,
+      artifactType: "shotVideo",
+      content,
+      dependencies: [lineageRef(productionMedia.planEntry.lineage)],
+      expectedCurrentRevision: targetTask.targetExpectedRevisions?.[artifactId] ?? null,
+      requestId: `${provider.toLowerCase()}-recover-${targetTask.taskId}`
+    });
 
-  return {
-    ...committed,
-    content,
-    ok: true,
-    shotId,
-    variantId
-  };
+    return {
+      ...committed,
+      content,
+      ok: true,
+      shotId,
+      variantId
+    };
+  } catch (error) {
+    await Promise.allSettled([...candidateNames.values()].map(name => fs.unlink(path.join(productionMedia.videoOutputRoot, name))));
+    throw error;
+  }
 }
 
 async function storyEntryDialogueCheck(body = {}) {
@@ -4015,8 +4281,14 @@ function assertSupportedAnimationPlan(plan) {
 function assertBrowserCommittableArtifact(body = {}) {
   const artifactId = normalizeArtifactId(body.artifactId);
   const artifactType = String(body.artifactType || "").trim();
+  if (artifactId.startsWith("canvasCameraImage:") || artifactType === "canvasCameraImage") {
+    throw new ProductionStateError("机位重绘结果由画布图片任务写入。", {code:"CANVAS_CAMERA_SERVER_ONLY", httpStatus:403});
+  }
   if (artifactId.startsWith("canvasPanorama:") || artifactType === "canvasPanorama") {
     throw new ProductionStateError("全景图结果由画布生图任务写入。", {code:"CANVAS_PANORAMA_SERVER_ONLY", httpStatus:403});
+  }
+  if (artifactId.startsWith("tailDenoise:") || artifactType === "tailDenoise") {
+    throw new ProductionStateError("尾帧降噪结果只能由图片任务写入。", {code:"TAIL_DENOISE_SERVER_ONLY", httpStatus:403});
   }
   if (artifactId.startsWith("shotFrame:") || artifactType === "shotFrame") {
     throw new ProductionStateError("首尾帧出图已于 2026-10-11 删除，不再接受 shotFrame 产物。", {
@@ -4742,6 +5014,7 @@ async function streamCharacterReferenceImages(request, response) {
     }
     await client.generateImagesStream({
       ...(imageSetting.provider === "LibTV" ? { libTvRunId: productionMedia.runId } : {}),
+      ...(imageSetting.provider === "Lovart" ? {runId:productionMedia.runId, accountVersion:body.accountVersion} : {}),
       referenceImageDataUrl: body.referenceImageDataUrl,
       characterReference: body.characterReference,
       count,

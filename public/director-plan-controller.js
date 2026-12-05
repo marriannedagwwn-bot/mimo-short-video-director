@@ -3,6 +3,8 @@
 import {
   DIRECTOR_PLAN_LIMITS,
   DIRECTOR_PLAN_MEDIA_LIMITS,
+  DIRECTOR_PLAN_TOPICS_LIMITS,
+  buildPlanStateFromTopic,
   createEmptyDirectorPlanState
 } from "./director-plan-state.js";
 import { formatStageUsageSuffix } from "./token-usage-format.js";
@@ -299,6 +301,95 @@ export function createDirectorPlanController({ maxMessages = 120 } = {}) {
         text: `故事规划这一轮没有完成：${error?.message || "未知原因"}。你可以修改刚才的话再试。`,
         meta: usageText(usage, "失败前")
       });
+    },
+
+    beginTopics({ direction = "", count = DIRECTOR_PLAN_TOPICS_LIMITS.defaultCount, excludeTitles = [] } = {}, creatorContext = {}) {
+      if (pendingKind) return null;
+      const cleanDirection = String(direction || "").trim();
+      const normalizedCount = Number.isInteger(Number(count))
+        ? Math.min(DIRECTOR_PLAN_TOPICS_LIMITS.maxCount, Math.max(DIRECTOR_PLAN_TOPICS_LIMITS.minCount, Number(count)))
+        : DIRECTOR_PLAN_TOPICS_LIMITS.defaultCount;
+      const cleanExcludes = (Array.isArray(excludeTitles) ? excludeTitles : [])
+        .map((t) => String(t || "").trim())
+        .filter(Boolean)
+        .slice(0, DIRECTOR_PLAN_TOPICS_LIMITS.maxExcludeTitles);
+      const userNote = cleanDirection
+        ? `AI 帮我想 ${normalizedCount} 个新选题（方向：${truncate(cleanDirection, 120)}）`
+        : cleanExcludes.length
+          ? `换一批不同风格的 ${normalizedCount} 个新选题`
+          : `AI 帮我想 ${normalizedCount} 个高反差选题`;
+      push({ role: "user", text: userNote });
+      pendingKind = "topics";
+      viewMode = "plan";
+      return {
+        creatorContext,
+        ...(cleanDirection ? { direction: truncate(cleanDirection, DIRECTOR_PLAN_TOPICS_LIMITS.directionChars) } : {}),
+        count: normalizedCount,
+        ...(cleanExcludes.length ? { excludeTitles: cleanExcludes } : {})
+      };
+    },
+
+    finishTopics({ topics = [], styleBible = null, librarySummary = null, usage = null } = {}) {
+      pendingKind = "";
+      accumulateUsage(usage);
+      const cleanTopics = Array.isArray(topics) ? topics : [];
+      return push({
+        role: "agent",
+        text: cleanTopics.length
+          ? `已结合当前角色与${styleBible?.title ? `《${styleBible.title}》` : "系列设定"}构思 ${cleanTopics.length} 个选题。挑一个接着细聊，或直接出完整分场剧本：`
+          : "这一轮没有生成可用选题。",
+        topics: cleanTopics,
+        pickedTopicId: "",
+        styleBible: styleBible || null,
+        librarySummary: librarySummary || null,
+        meta: usageText(usage, "选题")
+      });
+    },
+
+    failTopics(error, usage = null) {
+      pendingKind = "";
+      accumulateUsage(usage);
+      return push({
+        role: "error",
+        text: `AI 生成选题失败：${error?.message || "未知原因"}。你可以补充一点方向再试。`,
+        meta: usageText(usage, "失败前")
+      });
+    },
+
+    findTopic(messageId, topicId) {
+      const msg = messages.find((item) => item.id === messageId);
+      if (!msg?.topics?.length) return null;
+      return msg.topics.find((item) => item.id === topicId) || null;
+    },
+
+    markTopicPicked(messageId, topicId) {
+      const msg = messages.find((item) => item.id === messageId);
+      if (msg && Array.isArray(msg.topics)) {
+        msg.pickedTopicId = topicId;
+      }
+    },
+
+    adoptTopicToPlan(topic, options) {
+      closePendingQuestionCard("superseded", "已改用新选定的选题");
+      planState = buildPlanStateFromTopic(topic, options);
+      draft = null;
+      viewMode = "plan";
+      return planState;
+    },
+
+    allProposedTopicTitles() {
+      const seen = new Set();
+      const titles = [];
+      for (const msg of messages) {
+        for (const topic of msg.topics || []) {
+          const t = String(topic?.title || "").trim();
+          if (!t || seen.has(t)) continue;
+          seen.add(t);
+          titles.push(t);
+          if (titles.length >= DIRECTOR_PLAN_TOPICS_LIMITS.maxExcludeTitles) return titles;
+        }
+      }
+      return titles;
     },
 
     beginDraft({ draftFormat = "sceneScript", revisionInstruction = "" } = {}, creatorContext = {}) {

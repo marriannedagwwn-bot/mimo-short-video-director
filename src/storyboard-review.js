@@ -1,7 +1,9 @@
 import { catalog } from "./storyboard-editorial-utils.js";
+import { styleBiblePromptInput } from "./director-plan-style-bibles.js";
 import { OutputContractError } from "./validation.js";
 
 export function storyboardReviewPrompt({input, plan}) {
+  input = styleBiblePromptInput(input, "storyboardGuide");
   const annotate = (value, prefix) => {
     const entries = new Map(catalog(value, prefix).map(row => [JSON.stringify(row.path), row]));
     const visit = (v, path) => {
@@ -19,7 +21,7 @@ export function storyboardReviewPrompt({input, plan}) {
 同场或相邻片段之间，核对关键道具外观/满空/摆放姿态、光源与门窗的开关状态，以及回切同机位或切近景/特写时的人物左中右站位、朝向与背景主光方位是否前后矛盾或提前触发后续状态。发现明确冲突时，指出对应片段、beat 与冲突依据。
 每条问题引用带id的字符串原文，quote必须是该id.text中的逐字连续摘句。id只是定位，不是评分。不要把模型adaptations里的原文回忆当作Full Story事实。证据不足时保留为guidance，不装成确定性结论。只报必要问题，不为填表凑数量；相同根因合并成一条，最多8条。
 只输出严格JSON：{"strengths":["值得保住的已有具体设计"],"guidance":["不需改正文的引导说明"],"items":[{"ref":"I1","reportedProblem":"明确问题及理由","originalEvidence":[{"id":"P001","quote":"逐字摘句"}],"guidance":"修稿关注点、需保留内容；由修稿者自行选择具体改法，不强制照办"}]}。items可以为空；ref依次I1、I2。不得输出修订正文、自评分或放行结论。所有文字用中文写，quote 照原文逐字复制。
-完整剧情、角色事实及制作参数：${JSON.stringify(annotate(input,"U"))}
+${input.styleBible ? "对照 storyboardGuide 查看关键表演与节拍是否拍得清楚，保留已成立的镜头。\n" : ""}完整剧情、角色事实及制作参数：${JSON.stringify(annotate(input,"U"))}
 当前完整分镜：${JSON.stringify(annotate(plan,"P"))}`;
 }
 
@@ -47,6 +49,7 @@ function keyProblems(value, expected, scope) {
 }
 
 export function validateStoryboardReview(value, {input, plan}) {
+  input = styleBiblePromptInput(input, "storyboardGuide");
   // 诊断带 code + RFC 6901 指针，形状与 storyboard-contract.js 一致：没有结构化 details
   // 就等于重试时只能说「你错了」而说不出错在哪，第二次只会重复第一次。
   // 2026-10-21：一次报出全部问题，reason 写明哪个字段错成了什么样，指针精确到出错的字段。

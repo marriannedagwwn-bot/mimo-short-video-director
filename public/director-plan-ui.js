@@ -27,17 +27,33 @@ export function renderDirectorPlanUniverseBar(el, creatorContext) {
   el.innerHTML = `<span class="dp-universe-badge">已承接主页设定</span><div class="dp-universe-items">${items}</div>`;
 }
 
-export function renderDirectorPlanMessages(el, controller, { scrollToEnd = false } = {}) {
+export function renderDirectorPlanMessages(el, controller, { scrollToEnd = false, styleBibleInfo = null } = {}) {
   if (!el) return;
   const messages = controller.messages;
   if (!messages.length && !controller.pendingKind) {
     const starterA = "放学下暴雨，小满想把怕生的小橘猫带去门卫室避雨，想要一点反差萌。";
     const starterB = "想要一个轻松反转的生活片段，最后大家一起笑出来。";
+    let bibleBanner = "";
+    if (styleBibleInfo?.enabled) {
+      bibleBanner = styleBibleInfo.disabledForEpisode
+        ? `<div class="dp-empty-bible is-paused">已为本集临时关闭圣经「${escapeHtml(styleBibleInfo.title)}」（点下方「圣经」按钮可重新打开）</div>`
+        : `<div class="dp-empty-bible is-on">✓ 已启用风格圣经：《${escapeHtml(styleBibleInfo.title)}》· 选题、对话与成稿均按此生成</div>`;
+    } else if (styleBibleInfo?.savedTitle) {
+      bibleBanner = `<div class="dp-empty-bible">本系列已保存圣经《${escapeHtml(styleBibleInfo.savedTitle)}》（当前已停用，点「资料库 → 风格圣经」可启用）</div>`;
+    } else {
+      bibleBanner = `<div class="dp-empty-bible">尚未配置风格圣经 · <button type="button" class="text-button dp-empty-bible-btn" data-dp-quick-bible>一键启用「45 集高反差轻喜剧圣经（盲评 9.1 分）」</button></div>`;
+    }
     el.innerHTML = `<div class="dp-empty">
       <p class="dp-empty-eyebrow">PROGRESSIVE STORY PLANNER</p>
-      <h3>从一个模糊念头开始，把故事<em>聊成型</em>。</h3>
-      <p>已承接主页固定角色与画风设定，不再重复提问。每轮只问 1–3 个最影响剧情走向的关键分叉；若「固定角色」或「垂直赛道」还留空，出成稿时会自动提炼一份供微调。</p>
+      <h3>让 AI 先帮你想好选题，<em>挑中直接出完整剧本</em>。</h3>
+      <p>已承接主页固定角色与画风设定。你可以直接让 AI 带着《风格圣经》与系列资料库一次想 4 个选题，也可以自己抛个念头逐步聊成型。</p>
+      ${bibleBanner}
       <div class="dp-starter-list">
+        <button type="button" class="dp-starter-card is-accent" data-dp-suggest-topics>
+          <span class="dp-starter-tag is-accent">推荐 · 一键出题</span>
+          <span class="dp-starter-text">AI 帮我想 4 个高反差选题（挑中可细聊或直接出完整分场剧本）</span>
+          <span class="dp-starter-arrow" aria-hidden="true">→</span>
+        </button>
         <button type="button" class="dp-starter-card" data-dp-starter="${escapeHtml(starterA)}">
           <span class="dp-starter-tag">雨天偶遇</span>
           <span class="dp-starter-text">放学下暴雨，小满想把怕生的小橘猫带去门卫室避雨</span>
@@ -53,9 +69,12 @@ export function renderDirectorPlanMessages(el, controller, { scrollToEnd = false
     return;
   }
   const active = controller.activeQuestions;
-  const items = messages.map((msg) => messageHtml(msg, active)).join("");
+  const busy = Boolean(controller.pendingKind);
+  const items = messages.map((msg) => messageHtml(msg, active, busy)).join("");
   const waiting = controller.pendingKind === "turn"
     ? `<div class="dp-msg dp-msg-agent dp-msg-waiting"><span class="dp-msg-who">故事规划助手</span><p class="dp-msg-body">正在顺着你的想法推演下一轮分叉…</p></div>`
+    : controller.pendingKind === "topics"
+      ? `<div class="dp-msg dp-msg-agent dp-msg-waiting"><span class="dp-msg-who">故事规划助手</span><p class="dp-msg-body">正在结合人物设定、系列资料与风格圣经构思一批选题…</p></div>`
     : controller.pendingKind === "draft"
       ? `<div class="dp-msg dp-msg-agent dp-msg-waiting"><span class="dp-msg-who">故事规划助手</span><p class="dp-msg-body">正在按已确认策划单写出完整故事成稿…</p></div>`
       : "";
@@ -109,7 +128,7 @@ export function libraryRefsHtml(refs, memeCandidateCount) {
   return `<details class="dp-library-refs"><summary>本次参考 · ${summaryText || `${refs.length} 条系列资料`}</summary><ul>${rows}</ul></details>`;
 }
 
-function messageHtml(msg, activeQuestions) {
+function messageHtml(msg, activeQuestions, busy = false) {
   const who = msg.role === "user" ? "" : msg.role === "error" ? "故事规划助手 · 出错了" : "故事规划助手";
   const whoHtml = who ? `<span class="dp-msg-who">${escapeHtml(who)}</span>` : "";
   const body = msg.text ? `<p class="dp-msg-body">${escapeHtml(msg.text)}</p>` : "";
@@ -117,7 +136,39 @@ function messageHtml(msg, activeQuestions) {
   const attachments = files.length ? `<p class="dp-msg-attachments">${files.join("　")}</p>` : "";
   const meta = msg.meta ? `<p class="dp-msg-meta">${escapeHtml(msg.meta)}</p>` : "";
   const qCard = msg.questions?.length ? questionCardHtml(msg, activeQuestions) : "";
-  return `<div class="dp-msg dp-msg-${escapeHtml(msg.role)}">${whoHtml}${body}${attachments}${qCard}${libraryRefsHtml(msg.libraryRefs, msg.memeCandidateCount)}${meta}</div>`;
+  const topicsCard = msg.topics?.length ? topicsCardHtml(msg, busy) : "";
+  const bibleBadge = msg.styleBible?.title ? `<small class="dp-library-bible-badge">已按《${escapeHtml(msg.styleBible.title)}》构思</small>` : "";
+  return `<div class="dp-msg dp-msg-${escapeHtml(msg.role)}">${whoHtml}${body}${attachments}${topicsCard}${qCard}${libraryRefsHtml(msg.libraryRefs, msg.memeCandidateCount)}${bibleBadge}${meta}</div>`;
+}
+
+function topicsCardHtml(msg, busy = false) {
+  const cards = (msg.topics || []).map((topic) => {
+    const picked = msg.pickedTopicId === topic.id;
+    const modeLabel = topic.narrativeMode === "slice_of_life" ? "生活片段" : "剧情冲突";
+    return `<article class="dp-topic-card${picked ? " is-picked" : ""}">
+      <div class="dp-topic-head">
+        <span class="dp-topic-num">${escapeHtml(topic.id)}</span>
+        <strong>${escapeHtml(topic.title)}</strong>
+        <div class="dp-topic-pills">
+          <span class="dp-topic-pill">${modeLabel}</span>
+          <span class="dp-topic-pill">约 ${Number(topic.estimatedSeconds) || 75} 秒</span>
+          ${picked ? `<span class="dp-topic-pill is-picked">已选中</span>` : ""}
+        </div>
+      </div>
+      <p class="dp-topic-tagline">${escapeHtml(topic.tagline)}</p>
+      <p class="dp-topic-cast"><b>出镜角色：</b>${escapeHtml((topic.cast || []).join("、"))}</p>
+      <ul class="dp-topic-beats">
+        <li><b>前5秒钩子：</b>${escapeHtml(topic.openingHook)}</li>
+        <li><b>中段升级：</b>${escapeHtml(topic.coreConflict)}</li>
+        <li><b>结尾回旋镖：</b>${escapeHtml(topic.endingTwist)}</li>
+      </ul>
+      <div class="dp-topic-actions">
+        <button type="button" class="outline-button" data-dp-pick-topic-plan="${escapeHtml(msg.id)}:${escapeHtml(topic.id)}"${busy ? " disabled" : ""}>选这个，接着细聊</button>
+        <button type="button" class="primary-button dp-topic-draft-btn" data-dp-pick-topic-draft="${escapeHtml(msg.id)}:${escapeHtml(topic.id)}"${busy ? " disabled" : ""}>选这个，直接出完整剧本 →</button>
+      </div>
+    </article>`;
+  }).join("");
+  return `<div class="dp-topics-list">${cards}</div><div class="dp-topics-footer"><button type="button" class="outline-button dp-more-topics-btn" data-dp-more-topics${busy ? " disabled" : ""}>换一批选题</button></div>`;
 }
 
 function questionCardHtml(msg, activeQuestions) {
@@ -435,6 +486,7 @@ export function renderDirectorPlanDraftView(el, controller, creatorContext) {
         ${sidePill}
       </div>
       <div class="dp-sheet-scroll">
+        ${draft.styleBible?.title ? `<div class="dp-library-bible-badge is-draft">✓ 本稿已按圣经《${escapeHtml(draft.styleBible.title)}》生成</div>` : ""}
         ${libraryRefsHtml(draft.libraryRefs, draft.memeCandidateCount)}
         ${suggestedUniverseHtml}
         <section class="dp-sheet-sec">

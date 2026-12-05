@@ -74,29 +74,47 @@ import { DIRECTOR_AGENT_STAGE, ensureDirectorAgentTurnContract, normalizeDirecto
 import { DIRECTOR_AGENT_SYSTEM_PROMPT, directorAgentRetryPrompt, directorAgentTurnPrompt } from "./director-agent-prompts.js";
 import { DIRECTOR_AGENT_TURN_MODEL_SCHEMA_NAME, directorAgentTurnModelSchema } from "./contracts/director-agent-turn-model-schema.js";
 import { memeInstructions, memeLinks, turnMemePassages, usedMemeRefs, withMemeUses } from "./director-plan-memes.js";
+import {
+  DIRECTOR_PLAN_MEME_RESEARCH_SCHEMA_NAME,
+  MEME_RESEARCH_SYSTEM_PROMPT,
+  directorPlanMemeResearchModelSchema,
+  directorPlanMemeResearchPrompt,
+  directorPlanMemeResearchRetryPrompt,
+  ensureMemeResearchContract,
+  mockMemeResearch,
+  normalizeMemeResearchRequest
+} from "./director-plan-meme-research.js";
 import { authorTexts, planSeries, libraryInstructions, librarySuggestionsSchema, normalizeLibraryControl, validateSuggestions } from "./director-plan-library.js";
 import { turnAllowsModifyingExistingConfirmed } from "../public/director-plan-state.js";
 import {
   STORY_PLANNER_STAGE,
   buildDirectorPlanProviderFrames,
   ensureDirectorPlanDraftContract,
+  ensureDirectorPlanTopicsContract,
   ensureDirectorPlanTurnContract,
   mockDirectorPlanDraft,
+  mockDirectorPlanTopics,
   mockDirectorPlanTurn,
   normalizeDirectorPlanDraftRequest,
+  normalizeDirectorPlanTopicsRequest,
   normalizeDirectorPlanTurnRequest
 } from "./director-plan.js";
 import {
   DIRECTOR_PLAN_SYSTEM_PROMPT,
+  DIRECTOR_PLAN_TOPICS_SYSTEM_PROMPT,
   directorPlanDraftPrompt,
   directorPlanDraftRetryPrompt,
+  directorPlanTopicsPrompt,
+  directorPlanTopicsRetryPrompt,
   directorPlanTurnPrompt,
   directorPlanTurnRetryPrompt
 } from "./director-plan-prompts.js";
 import {
   DIRECTOR_PLAN_DRAFT_MODEL_SCHEMA_NAME,
+  DIRECTOR_PLAN_TOPICS_MODEL_SCHEMA_NAME,
   DIRECTOR_PLAN_TURN_MODEL_SCHEMA_NAME,
   directorPlanDraftModelSchema,
+  directorPlanTopicsModelSchema,
   directorPlanTurnModelSchema
 } from "./contracts/director-plan-model-schema.js";
 import { isZhipuGlm53Model } from "./qwen-client.js";
@@ -685,7 +703,7 @@ export class WorkflowService {
     };
   }
 
-  async _runStoryPlannerJson({ input, prompt, systemPrompt = DIRECTOR_PLAN_SYSTEM_PROMPT, retryPromptBuilder, responseSchema, validate, mockResult, media = [], planSession }) {
+  async _runStoryPlannerJson({ input, prompt, systemPrompt = DIRECTOR_PLAN_SYSTEM_PROMPT, retryPromptBuilder, responseSchema, validate, mockResult, media = [], planSession, capThinkingLevel = "", googleSearch = false, onGrounding = null }) {
     if (!this.hasLiveClient) {
       return {
         data: validate(mockResult()),
@@ -699,6 +717,11 @@ export class WorkflowService {
     }
     const settings = this.resolveStage(STORY_PLANNER_STAGE, input);
     this.assertStageClient(settings, stageLabel(STORY_PLANNER_STAGE));
+    const effectiveThinkingLevel = (
+      capThinkingLevel === "medium"
+      && settings.provider === "Gemini"
+      && ["high", "xhigh"].includes(settings.thinkingLevel)
+    ) ? "medium" : settings.thinkingLevel;
     let frames = [];
     if (Array.isArray(media) && media.length > 0) {
       if (settings.provider === "DeepSeek" || (settings.provider === "Qwen" && isKnownQwenTextOnlyModel(settings.model))) {
@@ -712,6 +735,7 @@ export class WorkflowService {
     const rejections = [];
     const outputLogWriter = this.stageModelOutputLogWriters?.get(STORY_PLANNER_STAGE) || null;
     const recordAttempt = outputLogWriter?.enabled ? (attempt) => outputLogWriter.recordAttempt(attempt) : null;
+    const useGeminiSearch = Boolean(googleSearch && settings.provider === "Gemini");
     const run = (parts, cachedContent) => this.modelCallCoordinator.runJson({
       client: settings.client,
       request: {
@@ -722,7 +746,8 @@ export class WorkflowService {
         model: settings.model,
         maxCompletionTokens: settings.maxCompletionTokens,
         requestTimeoutMs: settings.requestTimeoutMs,
-        ...(settings.thinkingLevel ? { thinkingLevel: settings.thinkingLevel } : {}),
+        ...(effectiveThinkingLevel ? { thinkingLevel: effectiveThinkingLevel } : {}),
+        ...(useGeminiSearch ? { googleSearch: true, ...(onGrounding ? { onGrounding } : {}) } : {}),
         responseSchema
       },
       provider: settings.provider || "",
@@ -787,7 +812,7 @@ export class WorkflowService {
     const { series, libraryControl, ...request } = input || {};
     const control = normalizeLibraryControl(libraryControl);
     const turn = normalizeDirectorPlanTurnRequest(request, originalVideos);
-    const context = this.storyLibraryContext(series, turn, request, control);
+    const context = this.storyLibraryContext(series, turn, request, control, { mode: "turn" });
     const allowModifyExisting = turnAllowsModifyingExistingConfirmed(turn.userInput);
     const schema = withMemeUses(directorPlanTurnModelSchema(), context?.memeCandidates);
     const links = context ? await memeLinks(authorTexts(turn)) : [];
@@ -801,7 +826,9 @@ export class WorkflowService {
     }
     const { data, metadata } = await this._runStoryPlannerJson({
       input: request, media: [...turn.media, ...(context?.media || [])], planSession,
-      systemPrompt: context ? DIRECTOR_PLAN_SYSTEM_PROMPT + libraryInstructions + memeInstructions : DIRECTOR_PLAN_SYSTEM_PROMPT,
+      systemPrompt: context
+        ? DIRECTOR_PLAN_SYSTEM_PROMPT + libraryInstructions + (control.disableMemes ? "" : memeInstructions)
+        : DIRECTOR_PLAN_SYSTEM_PROMPT,
       prompt, retryPromptBuilder: directorPlanTurnRetryPrompt,
       responseSchema: { name: DIRECTOR_PLAN_TURN_MODEL_SCHEMA_NAME, schema },
       validate: candidate => {
@@ -817,16 +844,133 @@ export class WorkflowService {
     if (!context) return { planTurn: data, metadata };
     const { suggestions, ...planTurn } = data;
     const libraryOffers = suggestions.map(item => this.directorPlanLibrary.offer(context.series, item, turn, context.catalog));
-    return { planTurn: { ...planTurn, libraryOffers, memeCandidateCount: context.memeCandidates.length }, metadata };
+    return {
+      planTurn: {
+        ...planTurn,
+        libraryOffers,
+        memeCandidateCount: context.memeCandidates.length,
+        ...(context.styleBible ? { styleBible: context.styleBible } : {})
+      },
+      metadata
+    };
   }
 
-  storyLibraryContext(series, input, request, control) {
+  storyLibraryContext(series, input, request, control, { mode = "draft" } = {}) {
     if (series === undefined) return null;
     const name = planSeries(series);
     if (!this.directorPlanLibrary || !this.hasLiveClient) return null;
     const { provider, model } = this.resolveStage(STORY_PLANNER_STAGE, request);
     const visual = provider !== "DeepSeek" && !(provider === "Qwen" && isKnownQwenTextOnlyModel(model));
-    return { series: name, ...this.directorPlanLibrary.context(name, input, visual, control) };
+    return { series: name, ...this.directorPlanLibrary.context(name, input, visual, { ...control, mode }) };
+  }
+
+  /**
+   * 故事规划助手 · AI 批量构思选题（接入系列风格圣经与系列资料库）。
+   */
+  async createDirectorPlanTopics(input) {
+    const { series, libraryControl, ...request } = input || {};
+    const control = normalizeLibraryControl(libraryControl);
+    const topicsInput = normalizeDirectorPlanTopicsRequest(request);
+    let topicsCtx = null;
+    if (series !== undefined) {
+      const name = planSeries(series);
+      if (this.directorPlanLibrary && this.hasLiveClient) {
+        topicsCtx = this.directorPlanLibrary.topicsContext(name, control);
+      }
+    }
+    const prompt = directorPlanTopicsPrompt(topicsInput) + (topicsCtx?.prompt || "");
+    const { data, metadata } = await this._runStoryPlannerJson({
+      input: request,
+      systemPrompt: DIRECTOR_PLAN_TOPICS_SYSTEM_PROMPT,
+      prompt,
+      retryPromptBuilder: directorPlanTopicsRetryPrompt,
+      responseSchema: {
+        name: DIRECTOR_PLAN_TOPICS_MODEL_SCHEMA_NAME,
+        schema: directorPlanTopicsModelSchema()
+      },
+      validate: (candidate) => ensureDirectorPlanTopicsContract(candidate, {
+        excludeTitles: topicsInput.excludeTitles,
+        expectedCount: topicsInput.count
+      }),
+      mockResult: () => mockDirectorPlanTopics(topicsInput)
+    });
+    return {
+      topics: data.topics,
+      ...(topicsCtx?.styleBible ? { styleBible: topicsCtx.styleBible } : {}),
+      ...(topicsCtx?.counts ? { librarySummary: topicsCtx.counts } : {}),
+      metadata
+    };
+  }
+
+  /**
+   * 系列梗工坊 · AI 查梗溯源与变体生成（按需独立调用，仅 Gemini 启用 Google Search Grounding）。
+   */
+  async researchDirectorPlanMeme(input) {
+    const req = normalizeMemeResearchRequest(input);
+    const { series, ...request } = input || {};
+    const seriesName = series !== undefined && series !== "" ? planSeries(series) : "";
+    const seriesCtx = seriesName && this.directorPlanLibrary
+      ? this.directorPlanLibrary.memeResearchContext(seriesName)
+      : null;
+    const resolved = this.hasLiveClient ? this.resolveStage(STORY_PLANNER_STAGE, request) : null;
+    const webSearchEnabled = Boolean(this.hasLiveClient && resolved?.provider === "Gemini");
+    const collectedQueries = new Set();
+    const collectedSources = new Map();
+    const onGrounding = (info) => {
+      for (const q of info?.webSearchQueries || []) {
+        const text = String(q || "").trim();
+        if (text) collectedQueries.add(text);
+      }
+      for (const src of info?.sources || []) {
+        const uri = String(src?.uri || "").trim();
+        if (!uri || collectedSources.has(uri)) continue;
+        collectedSources.set(uri, { title: String(src?.title || "").trim() || uri, uri });
+      }
+    };
+    const prompt = directorPlanMemeResearchPrompt({
+      ...req,
+      seriesContextPrompt: seriesCtx?.prompt || "",
+      webSearchEnabled
+    });
+    const { data, metadata } = await this._runStoryPlannerJson({
+      input: request,
+      systemPrompt: MEME_RESEARCH_SYSTEM_PROMPT,
+      prompt,
+      retryPromptBuilder: directorPlanMemeResearchRetryPrompt,
+      responseSchema: {
+        name: DIRECTOR_PLAN_MEME_RESEARCH_SCHEMA_NAME,
+        schema: directorPlanMemeResearchModelSchema()
+      },
+      validate: (candidate) => ensureMemeResearchContract(candidate),
+      mockResult: () => mockMemeResearch(req),
+      capThinkingLevel: "medium",
+      googleSearch: webSearchEnabled,
+      onGrounding
+    });
+    const queries = [...collectedQueries];
+    const sources = [...collectedSources.values()];
+    const grounded = Boolean(webSearchEnabled && (queries.length || sources.length));
+    let notice = "";
+    if (!this.hasLiveClient) {
+      notice = "当前处于演示模式，未联网查证出处。";
+    } else if (!webSearchEnabled) {
+      notice = `当前故事规划模型（${resolved?.provider || "未知"}）不支持联网搜索，出处与原义基于模型已有知识生成，请人工核对。`;
+    } else if (!grounded) {
+      notice = "已启用 Google 联网搜索，但本轮未返回网页引用，建议核对出处。";
+    }
+    return {
+      research: data,
+      grounding: {
+        searched: webSearchEnabled,
+        grounded,
+        queries,
+        sources,
+        ...(notice ? { notice } : {})
+      },
+      ...(seriesName ? { series: seriesName } : {}),
+      ...(seriesCtx?.counts ? { librarySummary: seriesCtx.counts } : {}),
+      metadata
+    };
   }
 
   /**
@@ -850,7 +994,12 @@ export class WorkflowService {
         const { memeUses, ...base } = candidate || {};
         const result = ensureDirectorPlanDraftContract(base, options);
         const uses = usedMemeRefs(memeUses, context.memeCandidates, [result.storyText]);
-        return { ...result, libraryRefs: [...context.refs, ...uses], memeCandidateCount: context.memeCandidates.length };
+        return {
+          ...result,
+          libraryRefs: [...context.refs, ...uses],
+          memeCandidateCount: context.memeCandidates.length,
+          ...(context.styleBible ? { styleBible: context.styleBible } : {})
+        };
       },
       mockResult: () => mockDirectorPlanDraft(draftInput)
     });

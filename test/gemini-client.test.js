@@ -560,3 +560,57 @@ test("显式缓存保存原视频与系统指令，聊天只发动态输入，�
   assert.equal(requests[2].cachedContent, undefined);
   assert.equal(requests[2].contents[0].parts[1].fileData.fileUri, video.fileUri);
 });
+
+test("Gemini googleSearch 按需开启并跨 SSE 分块汇总 groundingMetadata，未开启时不发 tools", async t => {
+  const bodies = [];
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    bodies.push(JSON.parse(init.body));
+    const sse = [
+      data({
+        candidates: [{
+          content: { parts: [{ text: "{\"subject\":\"寿来\"," }] },
+          groundingMetadata: {
+            webSearchQueries: ["寿来 梗 出处"],
+            groundingChunks: [{ web: { uri: "https://example.com/shoulai", title: "寿来出处词条" } }]
+          }
+        }]
+      }),
+      data({
+        candidates: [{
+          content: { parts: [{ text: "\"origin\":\"出处\"}" }] },
+          finishReason: "STOP",
+          groundingMetadata: {
+            webSearchQueries: ["寿来 谐音 变体"],
+            groundingChunks: [
+              { web: { uri: "https://example.com/shoulai", title: "寿来出处词条" } },
+              { web: { uri: "https://example.com/variant", title: "二创变体合集" } }
+            ]
+          }
+        }],
+        usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 20, totalTokenCount: 120 }
+      })
+    ].join("");
+    return new Response(sse);
+  });
+
+  const g4 = new GeminiClient({ model: "gemini-4-argon", apiKey: "test-key", maxCompletionTokens: 16384, thinkingLevel: "medium" });
+  let captured = null;
+  const withSearch = await g4.requestCompletion({
+    prompt: "查梗：寿来",
+    googleSearch: true,
+    onGrounding: (info) => { captured = info; }
+  });
+  assert.deepEqual(bodies[0].tools, [{ googleSearch: {} }]);
+  assert.deepEqual(withSearch.grounding, {
+    webSearchQueries: ["寿来 梗 出处", "寿来 谐音 变体"],
+    sources: [
+      { title: "寿来出处词条", uri: "https://example.com/shoulai" },
+      { title: "二创变体合集", uri: "https://example.com/variant" }
+    ]
+  });
+  assert.deepEqual(captured, withSearch.grounding);
+
+  const withoutSearch = await g4.requestCompletion({ prompt: "普通请求" });
+  assert.equal(bodies[1].tools, undefined);
+  assert.ok(withoutSearch.content.includes("寿来"));
+});

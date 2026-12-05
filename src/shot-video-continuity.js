@@ -129,6 +129,18 @@ function shotShowsCharacter(shot, characterName) {
     .some((value) => String(value || "").includes(characterName));
 }
 
+export function registeredUploadAudioCharacter(asset, index, plan) {
+  if (asset?.audioRole === undefined || (String(asset.source || "").trim() || "upload") !== "upload") return null;
+  const character = Array.isArray(plan.characterReferencePrompts) && plan.characterReferencePrompts.find(reference =>
+    typeof reference?.characterName === "string" && reference.characterName && reference.characterName === asset.subjectName);
+  if (asset.mediaType !== "audio" || !/^data:audio\/[a-z0-9.+-]+;base64,/iu.test(String(asset.dataUrl || "").trim())
+    || asset.audioRole !== "character" || !character) {
+    throw new ProductionStateError(`referenceAssets[${index}] 的音色用途无效，角色须对应当前分镜中的登记名。`,
+      { code: "SHOT_VIDEO_AUDIO_BINDING_INVALID", httpStatus: 400 });
+  }
+  return character.characterName;
+}
+
 export function resolveAuthoritativeShotVideoReferenceAssets(referenceAssets, plan = {}, shot = {}) {
   const assets = Array.isArray(referenceAssets) ? referenceAssets : [];
   const characterReferences = Array.isArray(plan.characterReferencePrompts)
@@ -159,6 +171,11 @@ export function resolveAuthoritativeShotVideoReferenceAssets(referenceAssets, pl
       );
     }
     const dataUrl = String(asset?.dataUrl || "").trim();
+    const audioCharacter = registeredUploadAudioCharacter(asset, index, plan);
+    if (audioCharacter) {
+      return { ...structuredClone(asset), source, mediaType: "audio", audioRole: "character",
+        subjectName: audioCharacter, sourceCharacterName: audioCharacter };
+    }
     if (source === "upload" && asset.imageRole !== undefined) {
       const role = asset.imageRole;
       if (asset.cameraBeat !== undefined && (role !== "view" || !beatForCamera(plan.shotPlan?.find(s=>s.shotId===shot.shotId),asset.cameraBeat))) {
@@ -167,12 +184,14 @@ export function resolveAuthoritativeShotVideoReferenceAssets(referenceAssets, pl
       const character = role === "character" && characterReferences.find(r => r.characterName === asset.subjectName);
       const location = role === "location" && plan.visualDesign?.locations?.find(r => r.name === asset.subjectName);
       if (asset.mediaType !== "image" || !dataUrl.startsWith("data:image/")
-        || !["character","location","panorama","view","image"].includes(role)
+        || !["character","location","panorama","view","continuity","image"].includes(role)
         || (role === "character" && !character) || (role === "location" && !location)) {
         throw new ProductionStateError(`referenceAssets[${index}] 的图片用途无效，角色与地点须对应当前分镜中的登记名。`,
           { code: "SHOT_VIDEO_IMAGE_BINDING_INVALID", httpStatus: 400 });
       }
-      return { ...asset, source, sourceCharacterName: character?.characterName || "", sourceLocationName: location?.name || "" };
+      const sourceShotId = role === "continuity" ? String(asset.tailFrameSource?.shotId || asset.sourceShotId || "").trim() : "";
+      return { ...asset, source, sourceCharacterName: character?.characterName || "", sourceLocationName: location?.name || "",
+        ...(sourceShotId ? { sourceShotId } : {}) };
     }
     if (source === DIALOGUE_DRIVE_AUDIO_SOURCE) {
       const declaredType = String(asset?.mediaType || "audio").trim().toLowerCase();
@@ -453,6 +472,7 @@ function manifestSafeTerm(value, maxLength) {
 }
 
 function manifestSource(artifact) {
+  if (artifact.source === "upload" && artifact.mediaType === "audio" && artifact.audioRole === "character") return "character_audio_reference";
   if (artifact.source === "upload" && artifact.mediaType === "image") {
     if (artifact.imageRole === "character") return "character_reference";
     if (artifact.imageRole === "location") return "location_reference";
@@ -460,10 +480,17 @@ function manifestSource(artifact) {
   return artifact.source;
 }
 
+// The worker's file manifest carries source and the validated character name, but drops audioRole.
+export function shotVideoWorkerReferenceAsset(asset) {
+  if (asset.mediaType !== "audio") return asset;
+  const source = manifestSource(asset);
+  return source === asset.source ? asset : { ...asset, source };
+}
+
 function manifestGroupKey(artifact = {}) {
   return [
     String(artifact.mediaType || ""),
-    String(artifact.source || ""),
+    String(manifestSource(artifact) || ""),
     manifestSafeTerm(artifact.sourceCharacterName, 40),
     manifestSafeTerm(artifact.sourceLocationName, 40),
     manifestSafeTerm(artifact.sourceShotId, 16)
@@ -473,43 +500,34 @@ function manifestGroupKey(artifact = {}) {
 function manifestClause(artifact, label, {
   hasCharacterReference = false,
   hasLocationReference = false,
-  endLabel = "",
   hasView = false,
+  provider,
   googleOrdered = false
 } = {}) {
   const source = manifestSource(artifact);
   const gap = googleOrdered ? "" : " ";
   if (source === "upload" && artifact.imageRole === "view") return `${label}${gap}是用户选定的取景图${artifact.cameraBeat ? "，仅用于第"+rangeLabel(artifact.cameraBeat)+"这一段" : ""}：匹配图中的机位高度、朝向和透视构图，保留建筑边界、离地高度及前后遮挡`;
   if (source === "upload" && artifact.imageRole === "panorama") return `${label}${gap}是场景全景展开图，用于对照房间布局与物件方位，成片使用正常透视`;
+  if (source === "upload" && artifact.imageRole === "continuity") {
+    const shotId = manifestSafeTerm(artifact.sourceShotId || artifact.tailFrameSource?.shotId, 16);
+    const title = shotId ? `上一镜 ${shotId} 的尾帧` : "上一镜尾帧";
+    const appearanceRule = hasCharacterReference ? "；角色的长相与服装一律以角色参考图为准，不要沿用尾帧里的角色外观" : "";
+    const locationRule = hasView ? "；机位和可见建筑以该段取景图为准" : hasLocationReference ? "；地点外观以场景参考图为准" : "";
+    return `${label}${gap}是${title}，本镜开场及本场中这些人物或道具首次接续出现时，严格承接该图中人物的画面位置、姿态、朝向与道具状态起步${locationRule}${appearanceRule}；再按本镜提示词推进动作与构图，按本镜画风与光线重新描绘表面质感，忽略尾帧中的压缩斑块与噪纹`;
+  }
   if ([PREVIOUS_SHOT_FRAME_SOURCE, SHOT_VIDEO_CONTINUITY_PREVIOUS_SHOT_FRAMES].includes(source)) {
     const shotId = manifestSafeTerm(artifact.sourceShotId, 16) || "上一镜";
-    // 五张帧里只有最后一张是「上一镜结束时的状态」，另外四张是过程。抽帧按
-    // t = 时长×i/4 均匀采样（首帧、末帧与中间三等分点），所以这一批的最后一张
-    // 就是末帧——这是确定性事实，不是推断。
-    //
-    // 不点名会出事：清单原来把五张当成一个整体介绍，模型没有理由认为第五张比
-    // 第一张更重要。实测 A02 的奔跑段直接复用了参考图3（A01 的**起点**构图，
-    // 大树在左、晾衣绳在右），于是角色在空间上倒退了整整一镜——A01 结束时她
-    // 已经贴到房子边上，A02 却把她送回大树下重跑一遍。
-    const continuationRule = endLabel
-      ? `其中${endLabel}是上一镜的最后一帧，本镜必须从它的状态与位置继续，其余几张只说明这一镜经过了什么，不代表本镜的起始位置`
-      : "它是上一镜的最后一帧，本镜必须从它的状态与位置继续";
-    // 抽帧**不承接角色外观与服装**。它承接的是场景侧的状态。
-    //
-    // 原措辞让它「承接角色外观、服装、道具与场景状态」，而角色参考图那句同时写着
-    // 「锁定该角色的长相与服装」——两句都声称管服装，清单自己把冲突制度化了。
-    // 实测代价：A01 把校服画成了米色无袖（本身就违背角色参考图），抽帧把这个错误
-    // 当成事实传给 A02，于是 A02 在 8 秒内两次换装（3.4 秒黑色校服、7.9 秒米色）。
-    // 上一镜是**待核实的产出**，角色参考图才是签发权威，两者冲突时没有理由让前者赢。
     const appearanceRule = hasCharacterReference
-      ? "；角色的长相与服装一律以角色参考图为准，不要沿用抽帧里的角色外观"
+      ? "；角色的长相与服装一律以角色参考图为准，不要沿用尾帧里的角色外观"
       : "";
-    // 带了场景参考图时，地点的样子归场景图管，抽帧只承接道具此刻的状态与光线——
-    // 两样素材都声称管场景，就是当年抽帧与角色图都声称管服装的那种冲突。没带就逐字不变。
+    if (provider === "LibTV") {
+      const locationRule = hasView ? "；机位和可见建筑以该段取景图为准" : hasLocationReference ? "；地点外观以场景参考图为准" : "";
+      return `${label}${gap}是上一镜 ${shotId} 的尾帧，只参考开场时人物的相对位置、姿态和道具状态${locationRule}${appearanceRule}；按本镜描述安排构图和动作，按本镜画风与光线重新描绘表面质感，忽略尾帧中的压缩斑块与噪纹`;
+    }
     const sceneRule = hasLocationReference
-      ? "这批帧只用于承接道具状态与光线，地点的样子以场景参考图为准"
-      : "这批帧只用于承接场景、道具与光线";
-    return `${label}${gap}是上一镜 ${shotId} 从头到尾的均匀抽帧，${continuationRule}；${sceneRule}${appearanceRule}，不要复制它的构图与动作`;
+      ? "用它承接道具状态与光线，地点的样子以场景参考图为准"
+      : "用它承接场景、道具与光线";
+    return `${label}${gap}是上一镜 ${shotId} 的尾帧，本镜从这张图中的状态与位置继续；${sceneRule}${appearanceRule}，不要复制它的构图与动作`;
   }
   // 场景参考图（2026-10-25）管的是地点固定的样子与位置；镜头角度归本镜描述，图里的人不进本镜
   // （图常常是从别的镜头截的，里面有人）。道具会随剧情变（布盖上了、伞拿走了），所以只说固定的房屋、门、墙和树。
@@ -568,20 +586,23 @@ function h3ReferenceTag(mediaType, first, last) {
 
 function h3ManifestClause(artifact, label, {
   hasCharacterReference = false,
-  hasLocationReference = false, hasView = false,
-  endLabel = ""
+  hasLocationReference = false, hasView = false
 } = {}) {
   const source = manifestSource(artifact);
   if (source === "upload" && artifact.imageRole === "view") return `${label} is the selected camera view${artifact.cameraBeat ? ` for seconds ${artifact.cameraBeat.startSeconds}–${artifact.cameraBeat.endSeconds} only` : ""}; match its camera height, direction, perspective, framing and visible architectural boundaries above the floor`;
   if (source === "upload" && artifact.imageRole === "panorama") return `${label} is an unwrapped panorama for room layout and object positions; render with normal perspective`;
+  if (source === "upload" && artifact.imageRole === "continuity") {
+    const shotId = manifestSafeTerm(artifact.sourceShotId || artifact.tailFrameSource?.shotId, 16);
+    const title = shotId ? `the final frame of previous shot ${shotId}` : "the previous shot's final frame";
+    const locationScope = hasView ? "; camera framing and architecture follow the selected view" : hasLocationReference ? "; location appearance follows the environment reference" : "";
+    const appearanceScope = hasCharacterReference ? "; character appearance follows the character reference" : "";
+    return `${label} is ${title}; start second 0 and the first beat where those characters or props reappear in the same space strictly from its character positions, poses, facing directions, and prop states${locationScope}${appearanceScope}, then continue into this shot's actions and framing`;
+  }
   if ([PREVIOUS_SHOT_FRAME_SOURCE, SHOT_VIDEO_CONTINUITY_PREVIOUS_SHOT_FRAMES].includes(source)) {
     const shotId = manifestSafeTerm(artifact.sourceShotId, 16) || "previous shot";
-    const continuation = endLabel
-      ? `evenly sampled frames from previous shot ${shotId} (${endLabel} is the final frame anchor to continue position and state)`
-      : `the final frame anchor from previous shot ${shotId} to continue position and state`;
     const sceneScope = hasLocationReference ? "lighting and prop continuity" : "scene, prop, and lighting continuity";
-    const appearanceScope = hasCharacterReference ? "; character appearance follows the character reference rather than sampled frames" : "";
-    return `${label} provides ${continuation} for ${sceneScope}${appearanceScope}, without copying its framing`;
+    const appearanceScope = hasCharacterReference ? "; character appearance follows the character reference" : "";
+    return `${label} is the final frame of previous shot ${shotId}; continue from its position and state for ${sceneScope}${appearanceScope}, without copying its framing`;
   }
   if (source === "location_reference") {
     const name = manifestSafeTerm(artifact.sourceLocationName, 40);
@@ -639,28 +660,22 @@ export function buildReferenceManifestText(inputArtifacts = [], options = {}) {
     if (!run) return;
     if (h3Target) {
       const label = h3ReferenceTag(run.mediaType, run.first, run.last);
-      const endLabel = run.first === run.last ? "" : h3ReferenceTag(run.mediaType, run.last, run.last);
       if (run.mediaType === "audio" && String(run.artifact?.source || "") === DIALOGUE_DRIVE_AUDIO_SOURCE) {
         h3DriveAudioTags.push(label);
       }
       clauses.push(h3ManifestClause(run.artifact, label, {
         hasCharacterReference,
-        hasLocationReference, hasView,
-        endLabel
+        hasLocationReference, hasView
       }));
     } else {
       const word = REFERENCE_MEDIA_WORDS[run.mediaType];
       const label = googleOrdered
         ? googleOrderedReferenceLabel(run.mediaType, run.first, run.last)
         : (run.first === run.last ? `${word}${run.first}` : `${word}${run.first}-${run.last}`);
-      // 抽帧成组时点名末帧的编号；单张时它自己就是末帧，由 manifestClause 处理。
-      const endLabel = run.first === run.last
-        ? ""
-        : (googleOrdered ? googleOrderedReferenceLabel(run.mediaType, run.last, run.last) : `${word}${run.last}`);
       clauses.push(manifestClause(run.artifact, label, {
         hasCharacterReference,
         hasLocationReference, hasView,
-        endLabel,
+        provider: options?.provider,
         googleOrdered
       }));
     }

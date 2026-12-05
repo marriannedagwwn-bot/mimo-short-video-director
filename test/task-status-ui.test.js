@@ -75,6 +75,21 @@ test("旧失败任务不带 providerError 时轮询与终态文案逐字不变",
   assert.equal(taskStatusView(task).message, "旧错误原文");
 });
 
+test("Lovart 工作区拒绝指定模型时，轮询和历史节点显示同一原因", async () => {
+  const id = "generate_video_x";
+  const videos = [{ id, name: "MAGI-2" }];
+  const message = 'Lovart 报告模型或参考素材被拒绝：Model tool_hint "generate_video_x" is not available in this workspace. Choose another model, or leave tool_hint unset to use the default model.';
+  const task = uiTask("shotVideo", "failed", { modelSnapshot: { shotVideo: { provider: "Lovart", model: id } }, error: { message } });
+  const app = await loadAppUi({ story: true, plan: true });
+  app.state.providers.Lovart = { videos };
+  const reason = taskStatusView(task, { lovartVideos: videos }).message;
+  assert.match(reason, /当前 Lovart 工作区无法使用 MAGI-2/);
+  await assert.rejects(app.waitForDurableTask(task), error => error.message === reason);
+  assert.match(taskStatusView(task).message, /generate_video_x/);
+  task.error.message = "Lovart 报告模型或参考素材被拒绝：上传失败";
+  assert.equal(taskStatusView(task, { lovartVideos: videos }).message, task.error.message);
+});
+
 for (const existing of [false, true]) for (const status of ["queued", "running"]) {
   test(`Full Story refresh and repeat render preserve ${status}; existing story=${existing}`, async () => {
     const app = await loadAppUi({ story: existing });

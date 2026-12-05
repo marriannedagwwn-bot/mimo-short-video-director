@@ -22,7 +22,11 @@ export const STORY_ENTRY_VARIANT_ID = "V1";
 // 与 src/validation.js requireText 的默认上限同一个数。
 export const STORY_ENTRY_PROFILE_FIELD_MAX_CHARS = 12000;
 
-const STORY_SOURCE_KEYS = new Set(["schemaVersion", "storyMode", "storyText"]);
+export const STYLE_BIBLE_ID_MAX_CHARS = 80;
+export const STYLE_BIBLE_TITLE_MAX_CHARS = 80;
+export const STYLE_BIBLE_CONTENT_MAX_CHARS = 12000;
+
+const STORY_SOURCE_KEYS = new Set(["schemaVersion", "storyMode", "storyText", "styleBible"]);
 const CREATOR_PROFILE_KEYS = new Set(["fixedCharacter", "vertical", "constraints"]);
 
 export class StoryEntryInputError extends Error {
@@ -45,6 +49,29 @@ export function normalizeStoryText(text) {
   return String(text ?? "").replace(/\r\n?/gu, "\n").trim();
 }
 
+export function normalizeStyleBibleAttachment(raw) {
+  if (raw === undefined || raw === null) return null;
+  const proto = Object.getPrototypeOf(raw);
+  if (typeof raw !== "object" || Array.isArray(raw) || (proto !== null && proto !== Object.prototype)) {
+    throw new StoryEntryInputError("storySource.styleBible 必须是普通对象。");
+  }
+  if (raw.enabled === false) return null;
+  if (raw.enabled !== undefined && typeof raw.enabled !== "boolean") {
+    throw new StoryEntryInputError("styleBible.enabled 必须是布尔值。");
+  }
+  const attachment = {};
+  for (const [key, max] of [["presetId", STYLE_BIBLE_ID_MAX_CHARS], ["title", STYLE_BIBLE_TITLE_MAX_CHARS], ["content", STYLE_BIBLE_CONTENT_MAX_CHARS]]) {
+    const value = raw[key];
+    if (value === undefined) continue;
+    if (typeof value !== "string" || value.length > max) {
+      throw new StoryEntryInputError(`styleBible.${key} 必须是不超过 ${max} 字符的字符串。`);
+    }
+    if (value.trim()) attachment[key] = value.trim();
+  }
+  if (!attachment.presetId && !attachment.content) throw new StoryEntryInputError("styleBible 至少需要非空的 presetId 或 content。");
+  return attachment;
+}
+
 export function normalizeStorySource(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new StoryEntryInputError("storySource 必须是对象。");
@@ -64,16 +91,17 @@ export function normalizeStorySource(value) {
     throw new StoryEntryInputError("storySource.storyText 必须是字符串。");
   }
   const storyText = normalizeStoryText(value.storyText);
+  const styleBible = normalizeStyleBibleAttachment(value.styleBible);
   if (storyMode === STORY_MODE_CHARACTER_ONLY) {
     if (storyText) throw new StoryEntryInputError("「只给角色设定」不接受故事正文；要用自己的故事请选「粘贴完整故事」。");
-    return { schemaVersion: STORY_SOURCE_SCHEMA_VERSION, storyMode };
+    return { schemaVersion: STORY_SOURCE_SCHEMA_VERSION, storyMode, ...(styleBible ? { styleBible } : {}) };
   }
   if (!storyText) throw new StoryEntryInputError("请粘贴完整故事正文。");
   const length = storyTextLength(storyText);
   if (length > STORY_SOURCE_TEXT_MAX_CHARS) {
     throw new StoryEntryInputError(`故事正文最多 ${STORY_SOURCE_TEXT_MAX_CHARS} 字，当前 ${length} 字。`);
   }
-  return { schemaVersion: STORY_SOURCE_SCHEMA_VERSION, storyMode, storyText };
+  return { schemaVersion: STORY_SOURCE_SCHEMA_VERSION, storyMode, storyText, ...(styleBible ? { styleBible } : {}) };
 }
 
 // creatorProfile 恰好三个字段，与浏览器 profile() 同形；多一个键就拒绝，

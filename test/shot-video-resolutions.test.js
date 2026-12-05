@@ -85,7 +85,7 @@ test("没选分辨率时的默认值与来源：环境变量、代码默认、�
   assert.equal(shotVideoRuntimeConfig("Seedance", {}).resolution, "720p");
   assert.equal(shotVideoRuntimeConfig("MiniMax", {}).resolution, "2K");
   // 已删除的供应商没有运行配置：明确报错，不回落成任何一家的默认值。
-  assert.throws(() => shotVideoRuntimeConfig("Kling", {}, "kling-v3"), /不支持镜头视频供应商「Kling」：只支持 Seedance、MiniMax、LocalH3（本地 H3）、Meta AI、Gemini Omni、Veo 或 LibTV/u);
+  assert.throws(() => shotVideoRuntimeConfig("Kling", {}, "kling-v3"), /不支持镜头视频供应商「Kling」：只支持 Seedance、MiniMax、LocalH3（本地 H3）、Meta AI、Gemini Omni、Veo、LibTV 或 Lovart/u);
 });
 
 test("/api/health 用的供应商目录给出每个模型的默认分辨率", () => {
@@ -95,7 +95,7 @@ test("/api/health 用的供应商目录给出每个模型的默认分辨率", ()
   assert.deepEqual(catalog.MiniMax.resolutionDefaults["MiniMax-H3"], { value: "768P", source: "env", error: "" });
   assert.deepEqual(catalog.GeminiOmni.resolutionDefaults["gemini-omni-1.2-flash"], { value: "720p", source: "code_default", error: "" });
   assert.deepEqual(catalog.Veo.resolutionDefaults["veo-3.1-generate-001"], { value: "720p", source: "code_default", error: "" });
-  assert.deepEqual(Object.keys(catalog), ["Seedance", "MiniMax", "LocalH3", "MetaAI", "GeminiOmni", "Veo", "LibTV"], "目录里是 Seedance、MiniMax、本地 H3、MetaAI、GeminiOmni、Veo 与 LibTV");
+  assert.deepEqual(Object.keys(catalog), ["Seedance", "MiniMax", "LocalH3", "MetaAI", "GeminiOmni", "Veo", "LibTV", "Lovart"], "目录里是 Seedance、MiniMax、本地 H3、MetaAI、GeminiOmni、Veo、LibTV 与 Lovart");
 });
 
 test("校验一次请求：合法就用；不在清单、模型没有这个参数、默认值配错，各自报错（400）", () => {

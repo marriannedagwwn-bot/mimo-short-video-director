@@ -107,20 +107,10 @@ test("geminiOmniReferenceIssue：正例、边界与音频/视频/格式/数量/�
     { mediaType: "image", mimeType: "image/webp", sizeBytes: 100 }
   ]), "");
 
-  // 正好 6 张（1 张角色图 + 5 帧上一镜）允许；7 张拒绝。
-  assert.equal(geminiOmniReferenceIssue([
-    { mediaType: "image", mimeType: "image/png", referenceCount: 5 },
-    { mediaType: "image", mimeType: "image/png" }
-  ]), "");
-  assert.match(geminiOmniReferenceIssue([
-    { mediaType: "image", mimeType: "image/png", referenceCount: 5 },
-    { mediaType: "image", mimeType: "image/png" },
-    { mediaType: "image", mimeType: "image/png" }
-  ]), /最多支持 6 张参考图，当前共 7 张/u);
-  assert.match(geminiOmniReferenceIssue([
-    { mediaType: "image", dataUrl: pngUrl },
-    { mediaType: "image", dataUrl: pngUrl }
-  ], { extraImageCount: 5 }), /最多支持 6 张参考图，当前共 7 张/u);
+  // 五张图片加一张尾帧正好满额。
+  const photos = Array.from({ length: 5 }, () => ({ mediaType: "image", mimeType: "image/png" }));
+  assert.equal(geminiOmniReferenceIssue(photos, { extraImageCount: 1 }), "");
+  assert.match(geminiOmniReferenceIssue([...photos, photos[0]], { extraImageCount: 1 }), /最多支持 6 张参考图，当前共 7 张/u);
 
   // 音频 / 视频 / GIF 拒绝
   assert.match(geminiOmniReferenceIssue([{ mediaType: "audio", mimeType: "audio/mp3" }]), /暂不支持参考音频/u);
@@ -495,7 +485,7 @@ test("前端 UI：模型设置支持 Google Gemini Omni，弹窗分辨率与参�
   assert.match(app.elements.shotVideoResolution.innerHTML, /<option value="1080p">/u);
   assert.doesNotMatch(app.elements.shotVideoResolution.innerHTML, /4k/iu);
 
-  // 打开预览并校验浏览器端超限拦截（7 张图 = 上一镜 5 帧 + 2 张上传）
+  // 打开预览并校验浏览器端超限拦截（7 张上传图）
   const plan = app.state.animationPlans.V2;
   const planDigest = "e".repeat(64);
   app.state.production.artifacts["animationPlan:V2"] = {

@@ -9,7 +9,7 @@ const LABELS = Object.freeze({
   directorPipeline: "AI 导演", variants: "主题变体", fullStory: "完整剧情",
   animationPlan: "动画生产包",
   characterReferenceRefine: "人物参考精修", characterReferenceImages: "角色参考图",
-  locationReferenceImages: "场景参考图", canvasPanorama: "720° 全景图",
+  locationReferenceImages: "场景参考图", canvasPanorama: "720° 全景图", canvasCameraImage: "机位图重绘", tailDenoise: "尾帧降噪",
   shotVideo: "镜头视频",
   // AI 导演第一步（2026-10-24）：本机去配乐与转写，不调模型。
   sourceTranscript: "去配乐与转写"
@@ -21,8 +21,15 @@ const TERMINAL_LABELS = Object.freeze({
 
 export function isActiveTask(task) { return ACTIVE.has(task?.status); }
 
-export function taskErrorMessage(task, fallback = "") {
+export function taskErrorMessage(task, fallback = "", lovartVideos = []) {
   const detail = task?.error?.message || fallback;
+  if (task?.modelSnapshot?.shotVideo?.provider === "Lovart") {
+    const unavailable = /Model tool_hint "([a-z0-9_]+)" is not available in this workspace\./i.exec(detail);
+    if (unavailable) {
+      const model = lovartVideos.find(row => row.id === unavailable[1])?.name || unavailable[1];
+      return `当前 Lovart 工作区无法使用 ${model}。请在视频节点的模型菜单中选择其他模型。`;
+    }
+  }
   const message = detail === "LibTV 尚未确认生成任务。" ? "上次提交时，LibTV 未返回生成任务编号。" : detail;
   const explained = providerErrorText(task?.error?.providerError);
   return explained ? `${message}：${explained}` : message;
@@ -52,7 +59,7 @@ export function latestTaskForTarget(snapshots, { kinds, artifactId, rootOnly = f
 }
 
 // kindLabel 让页面按入口换叫法（剧情入口的 animationPlan 叫「分镜」等）；不传时沿用 LABELS。
-export function taskStatusView(task, { modelLabel = "", kindLabel = "" } = {}) {
+export function taskStatusView(task, { modelLabel = "", kindLabel = "", lovartVideos } = {}) {
   if (!task) return null;
   const label = kindLabel || LABELS[task.kind] || "任务";
   const model = modelLabel ? ` · ${modelLabel}` : "";
@@ -83,7 +90,7 @@ export function taskStatusView(task, { modelLabel = "", kindLabel = "" } = {}) {
       message = count ? `${label}已返回 ${ready}/${count} 张${model}…` : message;
     }
   } else {
-    message = taskErrorMessage(task, `${label}任务${TERMINAL_LABELS[task.status] || "状态未知"}${model}`);
+    message = taskErrorMessage(task, `${label}任务${TERMINAL_LABELS[task.status] || "状态未知"}${model}`, lovartVideos);
   }
   return {
     busy, buttonLabel, message,

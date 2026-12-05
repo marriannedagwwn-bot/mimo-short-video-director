@@ -7,12 +7,14 @@ import {
   DirectorPlanPatchError,
   applyDirectorPlanPatch,
   normalizeDirectorPlanDraftInput,
+  normalizeDirectorPlanTopicsInput,
   normalizeDirectorPlanTurnInput,
   turnAllowsModifyingExistingConfirmed
 } from "../public/director-plan-state.js";
 import { STORY_SOURCE_TEXT_MAX_CHARS, normalizeStoryText, storyTextLength } from "../public/story-entry.js";
 import {
   validateDirectorPlanDraftStrict,
+  validateDirectorPlanTopicsStrict,
   validateDirectorPlanTurnStrict
 } from "./contracts/contract-validator.js";
 import { InputError, OutputContractError, extractFixedCharacterName, normalizeDialogueChars } from "./validation.js";
@@ -31,6 +33,15 @@ export function normalizeDirectorPlanTurnRequest(input, originalVideos) {
 export function normalizeDirectorPlanDraftRequest(input, originalVideos) {
   try {
     return normalizeDirectorPlanDraftInput(input, originalVideos);
+  } catch (error) {
+    if (error instanceof DirectorPlanInputError) throw new InputError(error.message, error.details);
+    throw error;
+  }
+}
+
+export function normalizeDirectorPlanTopicsRequest(input) {
+  try {
+    return normalizeDirectorPlanTopicsInput(input);
   } catch (error) {
     if (error instanceof DirectorPlanInputError) throw new InputError(error.message, error.details);
     throw error;
@@ -183,6 +194,58 @@ export function ensureDirectorPlanDraftContract(candidate, { creatorContext = {}
     aiFilledDetails: (candidate.aiFilledDetails || []).map((item) => item.trim()).filter(Boolean),
     notes: (candidate.notes || []).map((item) => item.trim()).filter(Boolean)
   };
+}
+
+export function ensureDirectorPlanTopicsContract(candidate, { excludeTitles = [], expectedCount = null } = {}) {
+  const checked = validateDirectorPlanTopicsStrict(candidate);
+  if (!checked.ok) {
+    throw new OutputContractError("故事规划选题列表不符合格式", checked.diagnostics);
+  }
+  const details = [];
+  const push = (code, path, reason) => details.push({ code, path, reason });
+  const list = candidate.topics || [];
+  if (Number.isInteger(expectedCount) && expectedCount > 0 && list.length !== expectedCount) {
+    push("DIRECTOR_PLAN_TOPICS_COUNT_MISMATCH", "/topics", `需要恰好 ${expectedCount} 条选题，当前返回了 ${list.length} 条`);
+  }
+  const excludedSet = new Set(excludeTitles.map((t) => normalizeTitleKey(t)).filter(Boolean));
+  const seenTitles = new Set();
+  const normalized = list.map((topic, index) => {
+    const title = topic.title.trim();
+    const key = normalizeTitleKey(title);
+    if (!key) {
+      push("DIRECTOR_PLAN_TOPIC_TITLE_EMPTY", `/topics/${index}/title`, "选题标题不能为空");
+    } else if (excludedSet.has(key)) {
+      push("DIRECTOR_PLAN_TOPIC_DUPLICATES_EXCLUDED", `/topics/${index}/title`, `选题标题「${title}」与已出过的标题重复，请换全新创意`);
+    } else if (seenTitles.has(key)) {
+      push("DIRECTOR_PLAN_TOPIC_DUPLICATE_TITLE", `/topics/${index}/title`, `同一批选题标题重复：「${title}」`);
+    }
+    if (key) seenTitles.add(key);
+
+    const cast = [...new Set((topic.cast || []).map((name) => name.trim()).filter(Boolean))];
+    if (!cast.length) {
+      push("DIRECTOR_PLAN_TOPIC_CAST_EMPTY", `/topics/${index}/cast`, "出镜角色不能为空");
+    }
+    return {
+      id: `T${index + 1}`,
+      title,
+      tagline: topic.tagline.trim(),
+      openingHook: topic.openingHook.trim(),
+      coreConflict: topic.coreConflict.trim(),
+      endingTwist: topic.endingTwist.trim(),
+      cast,
+      estimatedSeconds: Math.round(topic.estimatedSeconds),
+      narrativeMode: topic.narrativeMode
+    };
+  });
+
+  if (details.length) {
+    throw new OutputContractError("故事规划选题列表没有通过校验", details);
+  }
+  return { topics: normalized };
+}
+
+function normalizeTitleKey(value = "") {
+  return String(value || "").trim().toLowerCase().replace(/[\s，,。！？!?:：；;「」『』“”"《》()（）\-—…]+/gu, "");
 }
 
 export function buildDirectorPlanProviderFrames(media = [], { provider = "" } = {}) {
@@ -401,4 +464,108 @@ export function mockDirectorPlanDraft(input) {
 function truncate(text, max) {
   const value = String(text || "").trim();
   return value.length > max ? `${value.slice(0, Math.max(0, max - 1))}…` : value;
+}
+
+export function mockDirectorPlanTopics({ creatorContext = {}, direction = "", count = 4, excludeTitles = [] } = {}) {
+  const fixedName = extractFixedCharacterName(creatorContext.fixedCharacter) || "小满";
+  const partner = "搭档";
+  const target = Number(creatorContext.targetDurationSeconds);
+  const baseSec = Number.isFinite(target) && target > 0 ? Math.max(25, Math.min(180, Math.round(target))) : 75;
+  const focusHint = direction ? `（围绕「${truncate(direction, 18)}」）` : "";
+  const templates = [
+    {
+      title: `${fixedName}：我只是严格按规矩办事！`,
+      tagline: `严禁出门后${fixedName}一本正经翻窗溜出去，靠字面漏洞让看守方当场cpu过载`,
+      openingHook: `前 4 秒特写${fixedName}正襟危坐点头答应绝不出门，门一锁立刻搬起椅子朝后窗翻出去`,
+      coreConflict: `每次被抓住都用字面话术反将一军，第三回合自信立 Flag 以为神不知鬼不觉`,
+      endingTwist: `刚得意拍拍手，门后温和声音轻咳一声，前场贴的便利贴精准飞回脸上定格`,
+      cast: [fixedName, partner],
+      estimatedSeconds: baseSec,
+      narrativeMode: "dramatic"
+    },
+    {
+      title: `${fixedName}的秘密体检报告绝对不能看！`,
+      tagline: `嘴硬坚称毫无压力却被客观仪器数字逐层打脸的反差闹剧`,
+      openingHook: `静音 1 秒后电子屏幕刺眼亮出爆表红字，${fixedName}面无表情按住屏幕说「只是光线问题」`,
+      coreConflict: `一边强装镇定转移注意力，一边靠小动作疯狂遮掩，被旁观者一句轻飘飘的反问连环拆穿`,
+      endingTwist: `以为总算糊弄过去，随身小物件突然掉出真实票据，全员石化变成空白圆圈眼`,
+      cast: [fixedName, partner],
+      estimatedSeconds: Math.min(300, baseSec + 10),
+      narrativeMode: "dramatic"
+    },
+    {
+      title: `当${fixedName}试图悄悄抄一次温馨作业`,
+      tagline: `偷学隔壁组正常又温情的日常相处方式，落地后全面画风跑偏`,
+      openingHook: `先拍 5 秒隔壁组如沐春风的暖心示范，画面一黑切回${fixedName}眼神清澈地准备照做`,
+      coreConflict: `每抄一个暖心步骤就因为理解太直球或动作太夸张把好意变成误会`,
+      endingTwist: `当事人在误会峰顶反倒意外被某个小细节戳中笑点，留下一个哑口无言的冷笑彩蛋`,
+      cast: [fixedName, partner],
+      estimatedSeconds: baseSec,
+      narrativeMode: "slice_of_life"
+    },
+    {
+      title: `谁往${fixedName}的桌角塞了一颗怪糖果？`,
+      tagline: `一颗兜兜转转进了垃圾桶的倒霉物品触发全屋互相甩锅密室排查`,
+      openingHook: `高冷长辈咬下一口食物瞬间表情皱成一团，缓缓放下杯子冷声问「谁做的」`,
+      coreConflict: `嫌疑人依次互相指证，每个人越解释越把更大的违纪秘密当场说漏嘴`,
+      endingTwist: `黑屏两秒切回十分钟前监控倒放，真正始作俑者正蹲在角落无辜舔嘴`,
+      cast: [fixedName, partner],
+      estimatedSeconds: Math.max(30, baseSec - 5),
+      narrativeMode: "dramatic"
+    },
+    {
+      title: `${fixedName}：其实我早就料到会这样`,
+      tagline: `装成一切尽在掌握的高手却接连撞上小型生活意外的冷幽默片段`,
+      openingHook: `帅气推门摆出稳重姿势，脚下恰好踩中滚过来的小道具却硬撑没倒`,
+      coreConflict: `嘴上用低沉短句强行解释为「计划内测试」，动作却被越滚越大的连锁反应逼进墙角`,
+      endingTwist: `折腾一圈回到原点，面不改色复读开场同一句台词收尾`,
+      cast: [fixedName, partner],
+      estimatedSeconds: baseSec,
+      narrativeMode: "slice_of_life"
+    },
+    {
+      title: `半夜三点的紧急代号到底是什么？`,
+      tagline: `一个离谱谐音口令引发的跨房间传话冤案，把小事脑补成惊天危机`,
+      openingHook: `深夜手电筒从下往上照脸，主角眼神严肃压低嗓音问「你带够东西了吗」`,
+      coreConflict: `中间传话人诚实转述却漏掉主语，接棒的人越想越恐怖纷纷拿出奇怪装备严阵以待`,
+      endingTwist: `灯一开原来只是帮着拿一块忘记放进冰箱的点心，众人抱着奇怪装备集体沉默`,
+      cast: [fixedName, partner],
+      estimatedSeconds: baseSec,
+      narrativeMode: "dramatic"
+    }
+  ];
+  const excluded = new Set(excludeTitles.map((t) => normalizeTitleKey(t)).filter(Boolean));
+  const picked = [];
+  const remaining = [];
+  for (const tpl of templates) {
+    if (picked.length >= count) break;
+    const candidateTitle = focusHint && picked.length === 0 ? truncate(`${tpl.title}${focusHint}`, 60) : tpl.title;
+    if (excluded.has(normalizeTitleKey(candidateTitle)) || excluded.has(normalizeTitleKey(tpl.title))) {
+      remaining.push(tpl);
+      continue;
+    }
+    excluded.add(normalizeTitleKey(candidateTitle));
+    picked.push({
+      id: `T${picked.length + 1}`,
+      ...tpl,
+      title: candidateTitle,
+      tagline: direction && picked.length === 0 ? truncate(`${tpl.tagline}；${direction}`, 160) : tpl.tagline
+    });
+  }
+  let suffixIndex = 1;
+  for (const tpl of remaining) {
+    if (picked.length >= count) break;
+    let title = truncate(`${tpl.title}·新篇${suffixIndex++}`, 60);
+    while (excluded.has(normalizeTitleKey(title))) {
+      title = truncate(`${tpl.title}·新篇${suffixIndex++}`, 60);
+    }
+    excluded.add(normalizeTitleKey(title));
+    picked.push({
+      id: `T${picked.length + 1}`,
+      ...tpl,
+      title,
+      tagline: direction && picked.length === 0 ? truncate(`${tpl.tagline}；${direction}`, 160) : tpl.tagline
+    });
+  }
+  return { topics: picked };
 }

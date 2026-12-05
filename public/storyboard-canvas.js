@@ -1,6 +1,6 @@
 import {openCameraDialog} from "./canvas-camera-dialog.js";
 import { mediaToolbarHtml, mountMediaToolbar } from "./storyboard-media-toolbar.js";
-import { canvasNavigationHtml, mountCanvasNavigation, dockNodeEditor } from "./storyboard-canvas-navigation.js";
+import { canvasBackground, canvasNavigationHtml, mountCanvasNavigation, dockNodeEditor } from "./storyboard-canvas-navigation.js";
 import { compactCanvasCenters, mediaNodeSize } from "./storyboard-canvas-geometry.js";
 import { mountCanvasGroups } from "./storyboard-canvas-groups.js";
 import { createWireRenderer } from "./storyboard-canvas-wires.js";
@@ -8,9 +8,10 @@ import { bindShotPlayer, playShotPreview, shotPlayerControls } from "./storyboar
 // The canvas projects the signed Plan and current media in their original order.
 // Editable material nodes and links belong to this revision’s canvas view.
 import { shotRelatedCharacterReferences } from "./shot-reference-images.js";
+import { characterReferenceAudioClips } from "./character-reference-audio.js";
 import { planLocationReferences, shotLocationNames } from "./location-references.js";
 import { selectedShotVideoCandidate } from "./shot-video-continuity.js";
-import { mountMaterialNodes, materialNodesForShot, materialTitle, nodeSkeleton } from "./storyboard-material-nodes.js";
+import { mountMaterialNodes, materialNodesForShot, materialTitle } from "./storyboard-material-nodes.js";
 import { mountCanvasNodeDrop } from "./storyboard-node-drop.js";
 import { beatRow } from "./storyboard-render.js";
 import { mountTimelineEditor } from "./timeline-editor.js";
@@ -43,14 +44,25 @@ function shotTitle(shot) {
 
 function references(plan, shot, overrides = []) {
   const roles = shotRelatedCharacterReferences(shot, plan.characterReferencePrompts);
-  return [...roles.map(role => ({
-    name: role.characterName, image: role.referenceImageDataUrl, fileName: role.referenceImageName, type: "角色",
-    index: plan.characterReferencePrompts.indexOf(role)
-  })), ...shotLocationNames(plan, shot).map(name => {
+  return [...roles.map(role => {
+    const planClips = characterReferenceAudioClips(role);
+    const audioOverride = overrides.find(a =>
+      a.mediaType === "audio"
+      && (a.slotType === "角色音色" || a.audioRole === "character")
+      && (a.slotName === role.characterName || a.subjectName === role.characterName)
+    );
+    return {
+      name: role.characterName, image: role.referenceImageDataUrl, fileName: role.referenceImageName, type: "角色",
+      index: plan.characterReferencePrompts.indexOf(role),
+      audioLabel: audioOverride ? "本镜指定音色" : "分镜共用样音",
+      audioCount: audioOverride ? 1 : planClips.length,
+      audioName: audioOverride?.name || planClips[0]?.label || ""
+    };
+  }), ...shotLocationNames(plan, shot).map(name => {
     const location = planLocationReferences(plan).find(row => row.locationName === name);
     return {name, image:location?.referenceImageDataUrl, fileName:location?.referenceImageName, type:"场景"};
   })].map(ref => {
-    const override = overrides.find(asset => asset.slotType === ref.type && asset.slotName === ref.name);
+    const override = overrides.find(asset => asset.mediaType !== "audio" && asset.slotType === ref.type && asset.slotName === ref.name);
     return { ...ref, image: override?.dataUrl || ref.image, fileName:override?.name || ref.fileName, override };
   });
 }
@@ -89,22 +101,29 @@ function referenceTiles(plan, shot, e, overrides) {
 }
 
 const videoStatusLabels = { running: "生成中", capacity: "排队受限", error: "生成失败" };
+const emptyVideoIcon = `<span class="sc-video-play-icon">${icon("M8 5l11 7-11 7z")}</span>`;
 
 function card(shot, active, item, e) {
   const current = selectedShotVideoCandidate(item);
   const label = shotTitle(shot);
   const stateLabel = videoStatusLabels[item?.status];
-  const cover = current ? clip(e(current.outputUrl) + (active ? "" : "#t=0.1"), (active ? "" : "muted ") + 'tabindex="-1" aria-hidden="true"') : `<span class="sc-script"><small>文字分镜</small><span>${e(shot.beats[0]?.visibleAction || label)}</span></span>`;
   const loading = item?.status === "running";
-  return `<div class="sc-node-preview"><button class="sc-shot" type="button" data-sc-shot="${e(shot.shotId)}" aria-pressed="${active}" aria-busy="${loading}" title="${e(label)} · ${e(shot.durationSeconds)} 秒">
+  const cover = current
+    ? clip(e(current.outputUrl) + (active ? "" : "#t=0.1"), (active ? "" : "muted ") + 'tabindex="-1" aria-hidden="true"')
+    : `<span class="sc-video-placeholder" aria-hidden="true">${loading ? '<span class="sc-video-spinner"></span>' : emptyVideoIcon}</span>`;
+  const title = loading ? item.message || "正在生成视频" : `${label} · ${shot.durationSeconds} 秒`;
+  return `<div class="sc-node-preview"><button class="sc-shot" type="button" data-sc-shot="${e(shot.shotId)}" aria-pressed="${active}" aria-busy="${loading}"${loading ? ' aria-description="正在生成视频"' : ""} title="${e(title)}">
       <span class="sc-video-label">▷ 视频节点 · ${e(shot.shotId)}${stateLabel && !loading ? " · " + stateLabel : ""}</span>
-      <span class="sc-cover">${cover}${loading ? nodeSkeleton("正在生成视频") : ""}</span>
+      <span class="sc-cover">${cover}</span>
     </button>${active && current ? shotPlayerControls() : ""}</div>`;
 }
 
 function recoverButtonHtml(shotId, item, e) {
   if (item?.status !== "error") return "";
-  return `<button type="button" class="sc-recover-btn" data-sc-recover="${e(shotId)}" title="从 LibTV 重新获取该镜头生成状态与视频（不重复生成、不扣积分）">↻ 重新获取结果</button>`;
+  const projectLink = item.provider === "Lovart" && /^[a-zA-Z0-9_-]{1,160}$/.test(item.remoteProjectId || "")
+    ? `<a class="sc-recover-btn" href="https://www.lovart.ai/canvas?projectId=${encodeURIComponent(item.remoteProjectId)}" target="_blank" rel="noopener noreferrer">查看 Lovart 原项目 ↗</a>` : "";
+  if (!item.taskId || !(item.provider === "LibTV" || projectLink)) return projectLink;
+  return `<button type="button" class="sc-recover-btn" data-sc-recover="${e(shotId)}" data-task-id="${e(item.taskId)}" data-provider="${e(item.provider)}" title="从 ${e(item.provider)} 查询本次任务的结果">↻ 重新获取结果</button>${projectLink}`;
 }
 
 function errorCardDetails(shotId, item, e) {
@@ -115,7 +134,7 @@ function errorCardDetails(shotId, item, e) {
 function cardDetails(shotId, item, history, e) {
   const versions = comparisonSamples(item, history);
   const current = selectedShotVideoCandidate(item);
-  const status = videoStatusLabels[item?.status];
+  const status = item?.status !== "running" && videoStatusLabels[item?.status];
   return `${versions.length ? `<div class="sc-takes"><button type="button" data-sc-takes>样片 ${versions.length} 条${current ? ` · 已采用 ${current.selectedIndex + 1}` : ""} ›</button></div>` : ""}
     ${status ? `<small class="sc-task">${e(item.message || status)}${recoverButtonHtml(shotId, item, e)}</small>` : ""}`;
 }
@@ -126,10 +145,10 @@ export function storyboardCanvasHtml(plan, selected, getItem, e) {
     <header class="sc-head">
       <div class="sc-heading"><button class="sc-back" type="button" data-sc-back>← 返回分场</button>
         <div><h1 tabindex="-1">分镜画布</h1><p>${e(plan.title)} · ${shots.length} 镜 · ${shots.reduce((n, s) => n + s.durationSeconds, 0)} 秒</p></div></div>
-      <div class="sc-actions"><button type="button" class="sc-credit-price" data-sc-credits hidden aria-label="刷新 LibTV 积分"></button><span class="sc-save-state" role="status" aria-live="polite"></span><button type="button" data-sc-retry hidden>重试保存</button><button type="button" data-sc-model>模型设置</button><button type="button" data-sc-play>▶ 连播</button></div>
+      <div class="sc-actions"><button type="button" data-sc-credits aria-haspopup="dialog" aria-expanded="false"><span class="sc-account-dot" data-account-dot aria-hidden="true"></span><span data-account-label>连接账号</span><span class="sc-credit-price" data-account-balance hidden></span><i class="sc-model-caret" aria-hidden="true"></i></button><span class="sc-save-state" role="status" aria-live="polite"></span><button type="button" data-sc-retry hidden>重试保存</button><button type="button" data-sc-model>模型设置</button><button type="button" data-sc-play>▶ 连播</button></div>
     </header>
     ${canvasNavigationHtml()}
-    <div class="sc-viewport" tabindex="0" aria-label="镜头画布，可拖动平移，方向键切镜">
+    <div class="sc-viewport" tabindex="0" aria-label="镜头画布，空白处左键拖动框选，中键拖动平移，右键单击整理，方向键切镜">
       <div class="sc-world"><svg class="sc-lines" aria-hidden="true"></svg><svg class="sc-input-lines sc-lines" aria-hidden="true"></svg><div class="sc-materials"></div>${shots.map((s,i) => `<div class="sc-column" data-sc-column="${e(s.shotId)}">${card(s,s.shotId === selected,getItem(s.shotId),e)}
         <button type="button" class="sc-port sc-in" aria-label="给 ${e(s.shotId)} 添加输入" data-input="${e(s.shotId)}"></button>
         <div data-sc-card-details>${s.shotId === selected ? "" : errorCardDetails(s.shotId, getItem(s.shotId), e)}</div></div>${i < shots.length - 1 ? `<div class="sc-link"><button type="button" data-sc-cut="${i}">看衔接</button></div>` : ""}`).join("")}</div>
@@ -154,6 +173,10 @@ export function storyboardCanvasHtml(plan, selected, getItem, e) {
       </div>
     </section>
     </div>
+    <div class="sc-layout-preview" role="group" aria-label="整理画布" hidden>
+      <span role="status">是否保留此次整理结果？</span>
+      <button type="button" data-sc-revert-layout>还原</button><button type="button" data-sc-keep-layout>保留</button>
+    </div>
     <section class="te-workspace" hidden aria-label="剪辑工作台"></section>
     <dialog class="sc-dialog" aria-label="分镜预览"><header><strong></strong><button type="button" data-sc-close aria-label="关闭">×</button></header><div data-sc-body></div></dialog>
     </section>`;
@@ -162,6 +185,7 @@ export function storyboardCanvasHtml(plan, selected, getItem, e) {
 export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, select, renderResult, use, restore, getHistory, reference, getOverrides, requestPreview, materialTools, dropVideoFiles, reportVideoDropError, recoverShotVideo, timelineEditor, changed = () => {} }) {
   const find = s => root.querySelector(s);
   const viewport = find(".sc-viewport"), world = find(".sc-world"), dialog = find("dialog"), timelineHost = find(".te-workspace");
+  const layoutBar = find(".sc-layout-preview");
   const shots = plan.shotPlan;
   const selected = () => shots.find(s => s.shotId === view.shotId);
   const columns = new Map([...world.querySelectorAll("[data-sc-column]")].map(el => [el.dataset.scColumn, el]));
@@ -182,10 +206,15 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
     find("output").textContent = Math.round(view.scale * 100) + "%";
   }
   const offsets = view.offsets ||= new Map();
+  function shotOffset(id) {
+    const offset = offsets.get(id), delta = view.layoutPreview?.shots.get(id);
+    if (!delta) return offset;
+    return {x:(offset?.x || 0) + delta.x, y:(offset?.y || 0) + delta.y};
+  }
   const links = [...world.querySelectorAll(".sc-link")];
   const drawSequenceWires = createWireRenderer(find(".sc-lines"));
   function position(id) {
-    const col = columns.get(id), offset = !view.layoutPreview && offsets.get(id);
+    const col = columns.get(id), offset = shotOffset(id);
     return { x: col.offsetLeft + (offset?.x || 0), y: col.offsetTop + (offset?.y || 0), width: col.offsetWidth, height: col.offsetHeight };
   }
   let loadedLayout;
@@ -231,7 +260,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
   }, true);
   function arrange() {
     for (const [id, col] of columns) {
-      const offset = !view.layoutPreview && offsets.get(id);
+      const offset = shotOffset(id);
       col.style.transform = offset ? `translate(${offset.x}px,${offset.y}px)` : "";
     }
     const selectedVideo = !view.materialId && !view.deselected ? view.shotId : null;
@@ -271,7 +300,10 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
     layoutChanged:()=>{mediaToolbar?.dock();dockVideo();navigation?.update();groups?.draw();},
     resizeLane:(id,width)=>{columns.get(id).style.marginLeft = width+"px";}, ...materialTools});
   mediaToolbar = mountMediaToolbar({root,view,material,position,columns,popup,escape:e,
-    removeSubtitles:materialTools.removeSubtitles,imageTools:materialTools.imageTools,
+    removeSubtitles:materialTools.removeSubtitles,
+    upscaleVideo:materialTools.upscaleVideo,
+    adoptUpscaledVideo:materialTools.adoptUpscaledVideo,
+    imageTools:materialTools.imageTools,
     focus(node) {
       const box=material.box(node);
       view.scale=Math.max(.08,Math.min(view.scale,(viewport.clientWidth-48)/box.width,Math.max(90,viewport.clientHeight*.55)/box.height));
@@ -421,22 +453,40 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
     if (!dialog.open) dialog.showModal();
     setPreview(null);
   }
+  function previewLayout() {
+    if (view.layoutPreview || dialog.open) return;
+    view.layoutPreview = {x:view.x,y:view.y,scale:view.scale, ...material.arrangement()};
+    arrange(); center(true);
+    layoutBar.hidden = false;
+  }
   function endLayoutPreview(keep) {
-    if (!view.layoutPreview) return;
+    const preview = view.layoutPreview;
+    if (!preview) return;
     if (keep) {
-      offsets.clear();
-      material.clearOffsets();
+      // Fold only the automatic movement into the editable layout, including subsequent drags.
+      for (const id of preview.shots.keys()) {
+        const offset = shotOffset(id);
+        if (offset.x || offset.y) offsets.set(id, offset);
+        else offsets.delete(id);
+      }
+      for (const [id, delta] of preview.nodes) {
+        const n = material.nodes.get(id);
+        if (!n || n.removed) continue;
+        n.dx = (n.dx || 0) + delta.x;
+        n.dy = (n.dy || 0) + delta.y;
+      }
     } else {
-      Object.assign(view,view.layoutPreview);
+      Object.assign(view, {x:preview.x, y:preview.y, scale:preview.scale});
     }
     delete view.layoutPreview;
-    dialog.classList.remove("sc-layout-preview");
+    if (layoutBar.contains(document.activeElement)) viewport.focus({preventScroll:true});
+    layoutBar.hidden = true;
     arrange();
     transform();
     if (keep) changed();
   }
   dialog.addEventListener("close", () => {
-    endLayoutPreview(false);
+    if (dialog.open) return;
     find("[data-sc-body]").replaceChildren();
     dialogKind = ""; modalShot = "";
     setPreview(selectedPreview(), false, resumeAfterDialog);
@@ -514,6 +564,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
       <p>${r.override ? e(r.override.name) + " · 仅用于 " + e(view.shotId) : r.image ? "当前使用分镜中已设定的参考图。" : "为这一镜选择参考图。"}</p>
       <footer>${r.override ? '<button type="button" data-sc-ref-action="reset">撤下本镜选图</button>' : ""}
         <button type="button" data-sc-ref-local>选择本镜用图</button><input type="file" accept="image/png,image/jpeg,image/webp" hidden data-sc-file></footer>
+      ${r.type === "角色" ? `<div class="sc-ref-voice-row"><span>${e(r.audioLabel)}：${r.audioCount ? `${e(r.audioName || "已绑定")}（${r.audioCount} 段）` : "未配置"}</span><button type="button" data-sc-ref-action="library-audio">从资料库选音色</button></div>` : ""}
       <details><summary>管理共用参考图</summary><p>用于所有引用「${e(r.name)}」的镜头。</p><footer><button data-sc-ref-action="generate" type="button">生成共用图</button><button data-sc-ref-action="upload" type="button">上传共用图</button></footer></details>`, "ref");
     dialog.dataset.refIndex = String(index);
   }
@@ -579,7 +630,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
       b.disabled = true;
       b.textContent = "↻ 获取中…";
       try {
-        await recoverShotVideo(d.scRecover);
+        await recoverShotVideo(d.scRecover, d.taskId, d.provider);
       } finally {
         if (b.isConnected) {
           b.disabled = false;
@@ -618,13 +669,9 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
       b.setAttribute("aria-label", b.title);
     }
     if (d.scZoom) zoom(d.scZoom === "1" ? 1.2 : 1/1.2);
-    if (d.scArrange !== undefined && !view.layoutPreview) {
-      view.layoutPreview = {x:view.x,y:view.y,scale:view.scale};
-      arrange(); center(true);
-      dialog.classList.add("sc-layout-preview");
-      popup("是否保留此次整理结果？",'<footer><button type="button" data-sc-close>还原</button><button type="button" data-sc-keep-layout>保留</button></footer>',"layout");
-    }
-    if (d.scKeepLayout !== undefined) { endLayoutPreview(true); dialog.close(); }
+    if (d.scArrange !== undefined) previewLayout();
+    if (d.scKeepLayout !== undefined) endLayoutPreview(true);
+    if (d.scRevertLayout !== undefined) endLayoutPreview(false);
     if (d.scFit !== undefined) center(true);
     if (d.scZoom || d.scFit !== undefined) changed();
     if (d.scClose !== undefined) dialog.close();
@@ -698,7 +745,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
       moveTo(b.x+b.width/2,b.y+b.height/2);
     },
     setScale:n=>{zoom(n/view.scale);changed();},zoom:n=>{zoom(n);changed();},fit:()=>{center(true);changed();},
-    help:()=>popup("画布快捷键",'<dl class="sc-key-list"><dt>新建节点</dt><dd>双击空白处</dd><dt>平移</dt><dd>空格 + 拖动 / 鼠标中键</dd><dt>缩放</dt><dd>⌘ / Ctrl + 滚轮或加减号</dd><dt>适合屏幕</dt><dd>⌘ / Ctrl + 0</dd><dt>多选</dt><dd>Shift + 点选或框选</dd><dt>成组 / 解组</dt><dd>⌘ / Ctrl + G / ⇧ G</dd><dt>编辑组内节点</dt><dd>双击节点</dd><dt>复制素材</dt><dd>⌘ / Ctrl + C、V 或 D</dd><dt>删除选中素材节点</dt><dd>Delete / Backspace</dd><dt>划断素材连线</dt><dd>Option / Alt + 右键拖动</dd><dt>取消选中</dt><dd>Esc 或单击空白处</dd></dl>',"help")
+    help:()=>popup("画布快捷键",'<dl class="sc-key-list"><dt>新建节点</dt><dd>双击空白处</dd><dt>平移</dt><dd>空格 + 拖动 / 鼠标中键</dd><dt>缩放</dt><dd>⌘ / Ctrl + 滚轮或加减号</dd><dt>适合屏幕</dt><dd>⌘ / Ctrl + 0</dd><dt>框选节点</dt><dd>空白处左键拖动；按住 Shift 可追加点选或框选</dd><dt>整理画布</dt><dd>右键单击空白处</dd><dt>成组 / 解组</dt><dd>⌘ / Ctrl + G / ⇧ G</dd><dt>编辑组内节点</dt><dd>双击节点</dd><dt>复制素材</dt><dd>⌘ / Ctrl + C、V 或 D</dd><dt>删除选中素材节点</dt><dd>Delete / Backspace</dd><dt>划断素材连线</dt><dd>Option / Alt + 右键拖动</dd><dt>取消选中</dt><dd>Esc 或单击空白处</dd></dl>',"help")
   });
   let suppressClick = false;
   const touches=new Map();
@@ -742,15 +789,25 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
   },true);
   viewport.addEventListener("pointerdown", ev => {
     const pan = ev.button === 1 || navigation.hand() || viewport.classList.contains("sc-space");
-    if (![0,1].includes(ev.button) || !ev.isPrimary) return;
+    if (!ev.isPrimary || drag) return;
+    const background = ev.target.matches(canvasBackground);
+    if (ev.button === 2 && background && !ev.altKey && ev.pointerType === "mouse") {
+      drag = {pointer:ev.pointerId, arrangeClick:true, startX:ev.clientX, startY:ev.clientY};
+      viewport.setPointerCapture(ev.pointerId);
+      return;
+    }
+    if (![0,1].includes(ev.button)) return;
     const shot = ev.target.closest("[data-sc-shot]");
     const source = ev.target.closest("[data-material]");
     if (ev.target.closest(".sc-media-tools,.sc-inspector,.sc-material-editor,.sc-add-menu,.sc-group-actions,.sc-takes,.sc-task,.sc-player") || (!source && !shot && ev.target.closest("button,select") && !pan)) return;
     suppressClick = false;
     const id = !pan && shot?.dataset.scShot, n = !pan && source && material.nodes.get(source.dataset.material);
     const origin = n ? {x:n.dx,y:n.dy} : id ? offsets.get(id) : view;
-    if (pan) ev.preventDefault();
-    drag = {pointer:ev.pointerId, pan, id, n, startX:ev.clientX, startY:ev.clientY, x:origin?.x || 0, y:origin?.y || 0};
+    const marquee = background && !pan && ev.pointerType !== "touch";
+    if (!background && !pan && !id && !n) return;
+    if (pan || marquee) ev.preventDefault();
+    if (marquee) viewport.focus({preventScroll:true});
+    drag = {pointer:ev.pointerId, pan, marquee, extend:ev.shiftKey, id, n, startX:ev.clientX, startY:ev.clientY, x:origin?.x || 0, y:origin?.y || 0};
     drag.copy=Boolean(n && ev.altKey);
     if (id || n) {
       drag.members=groups.dragIds(id || n.id).map(key=>{
@@ -770,7 +827,9 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
       drag.n=duplicate;drag.members=[];drag.x=duplicate.dx || 0;drag.y=duplicate.dy || 0;
     }
     drag.moved = true;
-    if (drag.id || drag.n) {
+    if (drag.arrangeClick) return;
+    if (drag.marquee) groups.previewMarquee(drag, ev);
+    else if (drag.id || drag.n) {
       suppressClick = true;
       if (drag.members?.length) {
         for(const member of drag.members){
@@ -783,7 +842,18 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
     } else { view.x=drag.x+dx; view.y=drag.y+dy; transform(); }
   });
   viewport.addEventListener("pointerup", ev => {
-    if (drag?.pointer !== ev.pointerId || drag.id || drag.n || drag.moved || drag.pan) return;
+    if (drag?.pointer !== ev.pointerId) return;
+    const traveled = drag.moved || Math.hypot(ev.clientX-drag.startX, ev.clientY-drag.startY) >= 5;
+    if (drag.arrangeClick) {
+      if (!traveled && !ev.altKey) previewLayout();
+      return;
+    }
+    if (drag.marquee && traveled) {
+      material.stopPicking();
+      groups.selectMarquee(drag, ev);
+      return;
+    }
+    if (drag.id || drag.n || drag.moved || drag.pan || (drag.marquee && drag.extend)) return;
     material.stopPicking();
     groups.clear();
     if(view.deselected)return;
@@ -792,7 +862,18 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
   });
   viewport.addEventListener("lostpointercapture", ev => {
     if (drag?.pointer !== ev.pointerId) return;
-    if (drag.moved) changed();
+    if (drag.marquee) groups.hideMarquee();
+    else if (drag.moved && !drag.arrangeClick) changed();
+    drag = null;
+  });
+  viewport.addEventListener("contextmenu", ev => {
+    if (ev.target.matches(canvasBackground) && !ev.altKey && ev.pointerType !== "touch") ev.preventDefault();
+  });
+  viewport.addEventListener("keydown", ev => {
+    if (ev.key !== "Escape" || !drag?.marquee) return;
+    ev.preventDefault(); ev.stopPropagation();
+    groups.hideMarquee();
+    viewport.releasePointerCapture(drag.pointer);
     drag = null;
   });
   viewport.addEventListener("wheel", ev => {
@@ -861,6 +942,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, escape: e, se
   editorResize.observe(editor);editorResize.observe(material.panel);
 
   return {root, showShot, inspector, center, setTimelineOpen, refreshTimelineModel: () => timelineInstance?.refreshModelInfo(), dispose: () => {timelineInstance?.dispose(); setPreview(null); endLayoutPreview(false); observer.disconnect(); editorResize.disconnect(); navigation.dispose(); nodeDrop?.dispose(); material.dispose(); window.removeEventListener("keyup",spaceUp);window.removeEventListener("blur",spaceUp);}, refreshImageParameters: material.refreshParameters, refreshMaterials: material.render, refreshJobs: material.refreshJobs, imagePending:material.imagePending,
+    insertShotImage(id, asset) { return material.addImages(id, [asset], position(id), 1, {connectToShot:true}); },
     syncEmptySlots(seedSlots = []) {
       const filled = material.syncEmptySlots(seedSlots);
       if (filled.length) updateReferences();

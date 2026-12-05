@@ -70,10 +70,10 @@ function makeFakeElement(tagName = "div") {
       return false;
     },
     closest(selector) {
-      if (selector === "#shotVideoReferenceDrop") {
+      if (selector === "#shotVideoUploadShortcut") {
         let cur = el;
         while (cur) {
-          if (cur.id === "shotVideoReferenceDrop") return cur;
+          if (cur.id === "shotVideoUploadShortcut") return cur;
           cur = cur.parent;
         }
       }
@@ -236,7 +236,7 @@ test("mountCanvasNodeDrop 按选中节点状态处理拖入高亮、拒绝与清
     const viewport = makeFakeElement("div");
     const imageEl = makeFakeElement("div");
     const refDropZone = makeFakeElement("label");
-    refDropZone.id = "shotVideoReferenceDrop";
+    refDropZone.id = "shotVideoUploadShortcut";
     viewport.append(imageEl, refDropZone);
 
     let activeTarget = { kind: "image", title: "小鲸鱼", element: imageEl, disabledReason: "" };
@@ -313,7 +313,7 @@ test("mountCanvasNodeDrop 按选中节点状态处理拖入高亮、拒绝与清
     assert.equal(rejects.length, 2);
     assert.match(rejects[1].message, /正在生成中/);
 
-    // 5. #shotVideoReferenceDrop 区域交由原有逻辑处理
+    // 5. #shotVideoUploadShortcut 区域交由原有逻辑处理
     activeTarget = { kind: "video", title: "视频节点 · A01", element: imageEl, disabledReason: "" };
     const refChild = makeFakeElement("span");
     refDropZone.append(refChild);

@@ -1,6 +1,7 @@
 import {revisionPrompt} from "./storyboard-editorial.js";
+import { styleBiblePromptInput } from "./director-plan-style-bibles.js";
 export function storyboardRevisionPrompt(context) {
-  const old=revisionPrompt(context);
+  const old=revisionPrompt({ ...context, input: styleBiblePromptInput(context.input, "storyboardGuide") });
   const marker='## 先判断问题，再修改';
   if (!old.includes(marker)) throw new Error('Revision prompt anchor changed');
   return old.replace(marker, `${marker}

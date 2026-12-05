@@ -1,4 +1,6 @@
 // View controls operate on the same world coordinates as the nodes and wires.
+export const canvasBackground = ".sc-viewport,.sc-world,.sc-materials,.sc-column,.sc-link";
+
 const paths = {
   list:"m3 8 9-5 9 5-9 5-9-5Zm0 7 9 5 9-5",
   assets:"M3 6h7l2 2h9v12H3V6Z",

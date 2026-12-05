@@ -40,7 +40,7 @@ export function geminiOmniReferenceIssue(assets, { extraImageCount = 0 } = {}) {
       return "Google Gemini Omni（AI Studio 接口）暂不支持参考音频，请取消勾选角色参考声音或移除上传音频，或改用 Seedance / MiniMax 生成这一镜。";
     }
     if (mediaType === "video" || rawMime.startsWith("video/")) {
-      return "Google Gemini Omni 当前接入暂不支持参考视频，请移除参考视频（上一镜连续性请使用「用上一镜抽帧」），或改用 Seedance / MiniMax 生成这一镜。";
+      return "Google Gemini Omni 当前接入暂不支持参考视频，请移除参考视频（上一镜连续性请使用「把上一镜尾帧作为普通参考图」），或改用 Seedance / MiniMax 生成这一镜。";
     }
     if (mediaType && mediaType !== "image") {
       return "Google Gemini Omni 参考图只支持 JPEG、PNG、WebP 格式，请转换不支持的图片后再提交。";
@@ -60,7 +60,7 @@ export function geminiOmniReferenceIssue(assets, { extraImageCount = 0 } = {}) {
 
   totalImages += Math.max(0, Math.round(Number(extraImageCount) || 0));
   if (totalImages > GEMINI_OMNI_MAX_IMAGES) {
-    return `Google Gemini Omni 最多支持 ${GEMINI_OMNI_MAX_IMAGES} 张参考图，当前共 ${totalImages} 张，请减少参考图数量或取消上一镜抽帧。`;
+    return `Google Gemini Omni 最多支持 ${GEMINI_OMNI_MAX_IMAGES} 张参考图，当前共 ${totalImages} 张，请减少参考图数量或取消上一镜尾帧参考。`;
   }
   if (totalBytes > GEMINI_OMNI_MAX_IMAGE_TOTAL_BYTES) {
     return "Google Gemini Omni 参考图合计不得超过 20 MiB，请压缩图片或减少数量后再提交。";

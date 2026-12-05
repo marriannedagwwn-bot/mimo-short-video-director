@@ -60,8 +60,8 @@ export const MINIMAX_H3_ENDPOINT = "https://api.minimaxi.com/v2/video_generation
 
 // 镜头视频供应商包括云端 API、本地 ComfyUI 和用户选定的 Meta AI 标签页。
 // 2026-10-11 删除的可灵与自定义 VideoHTTP 不在其中；本地 H3 不读自由格式的请求体模板，不是 VideoHTTP 的翻版。
-export const SHOT_VIDEO_PROVIDERS = Object.freeze(["Seedance", "MiniMax", "LocalH3", "MetaAI", "GeminiOmni", "Veo", "LibTV"]);
-export const SHOT_VIDEO_PROVIDER_NAMES_TEXT = "Seedance、MiniMax、LocalH3（本地 H3）、Meta AI、Gemini Omni、Veo 或 LibTV";
+export const SHOT_VIDEO_PROVIDERS = Object.freeze(["Seedance", "MiniMax", "LocalH3", "MetaAI", "GeminiOmni", "Veo", "LibTV", "Lovart"]);
+export const SHOT_VIDEO_PROVIDER_NAMES_TEXT = "Seedance、MiniMax、LocalH3（本地 H3）、Meta AI、Gemini Omni、Veo、LibTV 或 Lovart";
 
 // 本地 H3 出片前先调 MiniMax 托管的 Context-IR 改写提示词（与云端 H3 同一个预处理），
 // 默认等它 10 分钟；ComfyUI 出片默认等 30 分钟（A100 40G 上 20 步实测 5 秒约 7 分钟、9 秒约 20 分钟，
@@ -97,6 +97,7 @@ export function isShotVideoGenerationModeSupported(provider, mode) {
 
 export function normalizeShotVideoProvider(value = "") {
   const normalized = String(value || "").trim().toLowerCase();
+  if (normalized === "lovart") return "Lovart";
   if (normalized === "libtv") return "LibTV";
   if (["metaai", "meta ai"].includes(normalized)) return "MetaAI";
   if (["veo", "veo3", "veo-3", "veo-3.1", "veo3.1", "vertex-veo", "vertex_veo", "vertexveo"].includes(normalized)) return "Veo";
@@ -171,6 +172,7 @@ export function resolveShotVideoSetting(input = {}, env = process.env) {
 
 export function shotVideoRuntimeConfig(provider, env = process.env, requestedModel = "") {
   const normalized = normalizeShotVideoProvider(provider);
+  if (normalized === "Lovart") return {provider:normalized, model:clean(requestedModel), endpoint:"https://lgw.lovart.ai/v1/openapi", pollTimeoutMs:1200000};
   if (normalized === "LibTV") return { provider: normalized, model: clean(requestedModel) || "star-video2-mini", endpoint: "https://mcp.liblib.tv/mcp", pollTimeoutMs: 20 * 60000 };
   if (normalized === "MetaAI") {
     return { provider: normalized, model: clean(requestedModel) || META_VIDEO_MODEL, endpoint: META_VIDEO_ENDPOINT, localKeyConfigured: existsSync(META_VIDEO_KEY_FILE), pollTimeoutMs: 17 * 60000 };
@@ -401,6 +403,7 @@ export function resolveShotVideoRequestResolution({
 
 const SHOT_VIDEO_MODELS_BY_PROVIDER = Object.freeze({
   LibTV: [],
+  Lovart: [],
   Seedance: SEEDANCE_VIDEO_MODELS,
   MiniMax: MINIMAX_VIDEO_MODELS,
   MetaAI: [META_VIDEO_MODEL],
@@ -483,6 +486,7 @@ export function isShotVideoModelAllowed(provider, model) {
   const normalized = normalizeShotVideoProvider(provider);
   const modelName = clean(model);
   // 实际模型、模式与参数在派发之前由 LibTV 的 get_model 校验。
+  if (normalized === "Lovart") return /^generate_video_[a-z0-9_]{1,120}$/.test(modelName);
   if (normalized === "LibTV") return Boolean(modelName) && modelName.length <= 150;
   if (normalized === "MetaAI") return modelName === META_VIDEO_MODEL;
   if (normalized === "Veo") return VEO_VIDEO_MODELS.includes(modelName);

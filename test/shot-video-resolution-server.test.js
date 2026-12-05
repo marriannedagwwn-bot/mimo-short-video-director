@@ -48,7 +48,7 @@ test("镜头视频：分辨率不合法时在建任务之前就 400；合法值�
     const removedProvider = await post(runtime, shotInput({ modelOverrides: { shotVideo: { provider: "Kling", model: "kling-v2-1" } }, resolution: "720p" }));
     assert.equal(removedProvider.status, 400);
     assert.equal(removedProvider.json.code, "SHOT_VIDEO_CONFIG_INVALID");
-    assert.match(removedProvider.json.error, /不支持镜头视频供应商“Kling”：只支持 Seedance、MiniMax、LocalH3（本地 H3）、Meta AI、Gemini Omni、Veo 或 LibTV/u);
+    assert.match(removedProvider.json.error, /不支持镜头视频供应商“Kling”：只支持 Seedance、MiniMax、LocalH3（本地 H3）、Meta AI、Gemini Omni、Veo、LibTV 或 Lovart/u);
     // Gemini Omni（2026-11-24）：支持 360p/720p/1080p（拒绝 4k），且暂不支持音频/视频参考及 >6 张图。
     const geminiOmni = { provider: "GeminiOmni", model: "gemini-omni-1.2-flash" };
     const gemini4k = await post(runtime, shotInput({ modelOverrides: { shotVideo: geminiOmni }, resolution: "4k" }));
@@ -60,13 +60,13 @@ test("镜头视频：分辨率不合法时在建任务之前就 400；合法值�
     const geminiTooManyWithContinuity = await post(runtime, shotInput({
       modelOverrides: { shotVideo: geminiOmni },
       continuityReferenceMode: "previous_shot_frames",
-      referenceAssets: [
-        { mediaType: "image", name: "a.png", dataUrl: "data:image/png;base64,AA==" },
-        { mediaType: "image", name: "b.png", dataUrl: "data:image/png;base64,AA==" }
-      ]
+      referenceAssets: Array.from({ length: 6 }, (_, index) => ({
+        mediaType: "image", name: `${index}.png`, dataUrl: "data:image/png;base64,AA=="
+      }))
     }));
     assert.equal(geminiTooManyWithContinuity.status, 400);
     assert.equal(geminiTooManyWithContinuity.json.code, "GEMINI_OMNI_REFERENCE_UNSUPPORTED");
+    assert.match(geminiTooManyWithContinuity.json.error, /当前共 7 张/u);
     // Veo 3.1（Vertex AI）：支持 720p/1080p（拒绝 4k），且拒音频/视频、>3 图与 Lite 带图。
     const veo = { provider: "Veo", model: "veo-3.1-generate-001" };
     const veo4k = await post(runtime, shotInput({ modelOverrides: { shotVideo: veo }, resolution: "4k" }));

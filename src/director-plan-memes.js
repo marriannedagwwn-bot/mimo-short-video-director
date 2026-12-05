@@ -34,15 +34,23 @@ export function memePrompt(candidates, indexIds = new Set()) {
   const cards = candidates.map(({ id, subject, meme, detail, imageSent, imageName, pinned }) => {
     const card = { id, name: subject, scene: meme.scene, useCount: meme.useCount, lastUsed: meme.lastUsedAt };
     if (indexIds.has(id)) return card;
-    return { ...card, pinned, origin: meme.origin, delivery: detail, ...(imageSent ? { image: imageName } : {}) };
+    return {
+      ...card,
+      pinned,
+      origin: meme.origin,
+      ...(meme.meaning ? { meaning: meme.meaning } : {}),
+      ...(meme.pattern ? { pattern: meme.pattern } : {}),
+      ...(Array.isArray(meme.variants) && meme.variants.length ? { variants: meme.variants } : {}),
+      delivery: detail,
+      ...(imageSent ? { image: imageName } : {})
+    };
   });
   return (
-    "\n本系列已保存的梗（写作素材）：\n" +
+    "\n本集作者点名参考的系列梗（写作素材）：\n" +
     JSON.stringify(cards) +
-    "\n带 pinned: true 的梗是作者本集点名想用的，优先自然融入。没有点名时，参考 useCount 和 lastUsed 优先挑新鲜梗，避免连续几集撞梗。" +
-    "\n构思剧情、给走向选项、写成稿或改稿之前，先通览这些梗。即使作者只给了一个念头，也主动想一想哪个梗能帮人物迈出下一步、引出误会或收住结尾。有合适的就直接融进人物的行动或对白，按本集情境改写示例，无需作者点名或确认用梗。\n" +
-    "先想清本集人物要办的一件事，再比较哪一条能让这件事更有意思。一段短戏通常一处就够；有几个都合适时，挑最贴人物的一个，沿着这件事往下写。样例用来理解笑点，另想本集自己的铺垫和结果。演员无需报梗名，也不用给每个出场人物另排一个梗。作者点名多个时按作者要求。\n" +
-    "还没定下来的场面可以从梗获得灵感；已经定下的情节、基调、人物和锁定台词优先。局部改稿只动作者要求的部分。若作者排除了用梗、当前只是在谈资料，或梗会抢戏，就自然略过。\n" +
+    "\n带 pinned: true 的梗是作者本集主动点名想用的素材，请优先自然融入本集情境，按当前人物和动作改写，不必硬念原词或报梗名。" +
+    "\n如果卡片里带有 pattern（变形公式）或 variants（参考变体），既可直接采用最贴合本集的变体，也鼓励沿同一个变形机制（如谐音替字、大词小用、人设错位、暗箱延迟揭底）为本集人物现场衍生更贴戏的新变体；若是双面呼应梗（如「X来/X回」），优先把梗拆进明暗双线或延迟揭底，避免前 10 秒就面对面喊完。" +
+    "\n已经定下的情节、基调、人物和锁定台词优先；局部改稿只动作者要求的部分；若与本场情境实在冲突或作者本轮排除了用梗，可自然略过。\n" +
     "另在顶层返回 memeUses 数组。写完回看本轮回复、选项、策划新增文字或成稿正文，凡实际借用的卡片都列出 id、reason（什么情境使它成立）和 quote（从作品中逐字摘一句）。仅讨论保存、排除或删除某个梗不算采用。没有使用返回 []。"
   );
 }

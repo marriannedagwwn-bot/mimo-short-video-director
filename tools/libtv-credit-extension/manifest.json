@@ -1,14 +1,15 @@
 {
   "manifest_version": 3,
-  "name": "MiMo 导演 · LibTV 积分",
-  "version": "1.0.1",
-  "description": "为本机分镜画布读取已登录 LibTV 的可用积分和生成报价。",
+  "name": "MiMo 导演 · 画布账号与积分",
+  "version": "1.1.0",
+  "description": "为本机分镜画布读取 LibTV 的积分与报价，以及 Lovart 的账号和个人积分。",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApGAFqzl2+2pc3WezzPY5qOHQAeue8bcXoU6t3hXG4a/RjrAaXRqwqml5HulGQ0kF33UBXtl6FbtVVAfzCK/yrMXGZaQINp0NQHIR3xZRQmM2Uxpj5fKgNv8SiZ+J6il0LbBtmyX3/Z2wLaWGuB6UyWk/dO9NhNxzxjEUb2Ap1JyaRcw9Jw82DaRPtqiMSwjq+DAC57EY7RTf4G32+npVcyJ+YOsCx44w/wBrBlTqoMmeQ4ZEoj8fsZpoXjsp7wzpaqd9lGsnoBvLHew0X7DVhkmdfQHbL6zATB3feNuBbVdYdJRvWB7n5qHveAoIzKWxvHJkL+2jccwiXF8PgrwNnwIDAQAB",
   "permissions": [
     "scripting"
   ],
   "host_permissions": [
-    "https://www.liblib.tv/*"
+    "https://www.liblib.tv/*",
+    "https://www.lovart.ai/*"
   ],
   "background": {
     "service_worker": "worker.js",

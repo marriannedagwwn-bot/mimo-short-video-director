@@ -1,5 +1,4 @@
 import { loadCanvasImage } from "./canvas-panorama.js";
-import { isTailDenoiseNode } from "./tail-denoise.js";
 
 export const promptImageRoles = {
   panorama: "720° 场景全景展开图", view: "用户选定的全景取景画面",
@@ -9,7 +8,7 @@ export const promptImageRoles = {
 export function promptImageRole(node) {
   if (node.asset?.projection === "equirectangular") return "panorama";
   if (node.asset?.projection === "perspective" || node.asset?.name === node.home + "-全景视角.png") return "view";
-  if (isTailDenoiseNode(node)) return "continuity";
+  if (node.asset?.tailFrameSource?.shotId) return "continuity";
   return ({"角色":"character", "场景":"location"})[node.slot?.type] || "image";
 }
 

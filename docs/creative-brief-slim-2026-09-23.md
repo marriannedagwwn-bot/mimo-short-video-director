@@ -2,7 +2,7 @@
 
 简报从 14 个字段收成两项：`storyEngine`（原片的驱动结构，含观众对人物关系理解的 before/after）与
 `recastTest`（换一个性格完全不同的角色，逐场问还成立吗）。其余内容由下游直接从原片分析与脚本还原取。
-契约正文见 `AGENTS.md` 的「creative_brief/2.0」一节；本文记审查依据与真实回放。
+契约正文见[创意简报归档](agent-guide/creative-brief.md)中的 `creative_brief/2.0`；本文记审查依据与真实回放。
 
 ## 一、为什么改：审查发现
 
@@ -62,7 +62,7 @@ stage sidecar 的失败记录不写原因，7 次从任务库拿到错误消息�
 
 ## 二、改了什么
 
-见 `AGENTS.md`「creative_brief/2.0」一节。要点：简报只收原片分析与脚本还原、只出两项；顶层多一个键就拒；
+见[创意简报归档](agent-guide/creative-brief.md)中的 `creative_brief/2.0`。要点：简报只收原片分析与脚本还原、只出两项；顶层多一个键就拒；
 候选的定位、受众、情绪曲线与观看动力改由 `variantsSourcePositioningProjection` 从 `referenceAnalysis` 按内容
 取舍（不取 `phase`、`trigger`、`contentPromise`、`whyWatchToEnd`、`payoff`）；角色边界不再读简报，改由服务端
 从 `keyProps` 逐字摘出候选短词表；旧 3.0 分镜批次不再放整份简报；简报卡只显示这两项。

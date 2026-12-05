@@ -1,6 +1,7 @@
 import { cameraModeOptions, canvasImageAsset, loadCanvasImage, mountPanoramaViewer } from "./canvas-panorama.js";
 
 const icons = {
+  upscale:"M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6Zm3.5 3v6m0-3h4m0-3v6m3.5-6h2a2.5 2.5 0 0 1 0 5h-2v-5Z",
   subtitles:"M3 5h18v14H3z M6 14h4m3 0h4M3 2l18 20",
   frame:"M4 8V4h4m8 0h4v4m0 8v4h-4M8 20H4v-4m3-7h3l1-2h3l1 2h2v7H7z",
   download:"M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4",
@@ -14,7 +15,7 @@ function button(action,label,mode,title=label) {
 }
 export function mediaToolbarHtml() {
   return `<div class="sc-media-tools" role="group" aria-label="节点媒体工具" hidden>
-    ${button("subtitles","去字幕","video")}${button("frame","抽帧","video","抽取当前帧为图片节点")}
+    ${button("upscale","变超清","video","将当前视频放大增强为超清版本")}${button("subtitles","去字幕","video")}${button("frame","抽帧","video","抽取当前帧为图片节点")}
     ${button("panorama","生成 720° 全景","image")}${button("view","按全景图取景","image")}${button("grid","宫格切分","image")}${button("original","查看原图","image")}
     ${button("download","下载","both")}</div>`;
 }
@@ -31,6 +32,36 @@ function currentFrame(video) {
   canvas.width = video.videoWidth; canvas.height = video.videoHeight;
   canvas.getContext("2d").drawImage(video,0,0);
   return canvas;
+}
+
+export async function lastVideoFrameAsset(url, name) {
+  const video = document.createElement("video");
+  video.preload = "auto";
+  video.muted = true;
+  video.crossOrigin = "anonymous";
+  let timeout;
+  try {
+    await new Promise((resolve, reject) => {
+      timeout = setTimeout(() => reject(Error("读取上一镜尾帧超时，请重试。")), 30000);
+      video.onerror = () => reject(Error("无法读取上一镜已采用的视频。"));
+      video.onloadeddata = () => {
+        video.onloadeddata = null;
+        if (!Number.isFinite(video.duration) || video.duration <= 0) {
+          reject(Error("上一镜视频时长无效，无法提取尾帧。"));
+          return;
+        }
+        video.onseeked = resolve;
+        video.currentTime = Math.max(0, video.duration - 0.000001);
+      };
+      video.src = url;
+    });
+    return canvasImageAsset(currentFrame(video), name);
+  } finally {
+    clearTimeout(timeout);
+    video.onerror = video.onloadeddata = video.onseeked = null;
+    video.removeAttribute("src");
+    video.load();
+  }
 }
 
 function selectRegion(surface,marker) {
@@ -57,7 +88,7 @@ function selectRegion(surface,marker) {
   return ()=>region;
 }
 
-export function mountMediaToolbar({root,view,material,position,columns,popup,escape:e,focus,removeSubtitles,imageTools}) {
+export function mountMediaToolbar({root,view,material,position,columns,popup,escape:e,focus,removeSubtitles,upscaleVideo,adoptUpscaledVideo,imageTools}) {
   const bar = root.querySelector(".sc-media-tools"), dialog = root.querySelector(".sc-dialog");
   const viewport = root.querySelector(".sc-viewport"), body = dialog.querySelector("[data-sc-body]");
   function current() {
@@ -103,12 +134,131 @@ export function mountMediaToolbar({root,view,material,position,columns,popup,esc
       const status=body.querySelector("[role=status]");
       try {
         go.disabled=true;mode.disabled=true;status.textContent="正在处理视频…";
-        const result=await removeSubtitles({url:item.url,mode:mode.value,region:region()});
+        const result=await removeSubtitles({url:String(item.url || "").split("#")[0],mode:mode.value,region:region()});
         if (!go.isConnected || !dialog.open) return;
         body.innerHTML=`<video controls playsinline src="${e(result.url)}"></video><footer><span>无字幕副本已生成</span><button type="button">下载视频</button></footer>`;
         body.querySelector("button").onclick=()=>download(result.url,item.home+"-无字幕.mp4");
       } catch(error) {
         status.textContent=error.message;go.disabled=false;mode.disabled=false;
+      }
+    };
+  }
+  function upscaleDialog(item) {
+    const srcW = Number(item.video?.videoWidth) || 0;
+    const srcH = Number(item.video?.videoHeight) || 0;
+    const srcLong = Math.max(srcW, srcH);
+    const resolutions = [
+      { value: "1080p", label: "1080P", longEdge: 1920 },
+      { value: "2k", label: "2K", longEdge: 2560 },
+      { value: "4k", label: "4K", longEdge: 3840 }
+    ];
+    let selectedResolution = srcLong >= 2560 ? "4k" : srcLong >= 1920 ? "2k" : "1080p";
+    if (srcLong > 0 && resolutions.find(r => r.value === selectedResolution)?.longEdge < srcLong) {
+      selectedResolution = "4k";
+    }
+    const sourceMeta = srcW && srcH ? `当前原片：${srcW} × ${srcH}` : `当前镜头：${item.home}`;
+    popup("视频变超清",`<div class="sc-upscale-form">
+      <p class="sc-upscale-meta">${e(sourceMeta)} · 本机离线处理，不消耗平台积分</p>
+      <label class="sc-media-mode">处理引擎
+        <select data-upscale-engine>
+          <option value="local-ffmpeg">本地超清（FFmpeg 高精度放大 + 降噪锐化）</option>
+        </select>
+      </label>
+      <div class="sc-media-mode"><span>目标分辨率</span>
+        <div class="sc-upscale-pills" role="radiogroup" aria-label="目标分辨率">
+          ${resolutions.map(r => {
+            const tooLow = srcLong > 0 && r.longEdge < srcLong;
+            const active = r.value === selectedResolution;
+            return `<button type="button" class="sc-upscale-pill" data-upscale-resolution="${r.value}" aria-pressed="${active}"${tooLow ? ' disabled title="低于原片分辨率"' : ""}>${r.label}</button>`;
+          }).join("")}
+        </div>
+      </div>
+      <label class="sc-media-mode">增强模式
+        <select data-upscale-preset>
+          <option value="anime">动漫 / 2.5D 增强（去噪去色带 + 自适应锐化）</option>
+          <option value="detail">细节锐化增强（更强纹理清晰度）</option>
+          <option value="clean">柔和降噪放大（保原质感、少锐化）</option>
+        </select>
+      </label>
+      <p class="sc-upscale-note">注：LibTV 官方 MCP 暂未开放 Topazlabs / HuoShan 超清提交接口，待官方开放后将同步接入。</p>
+      <footer><span role="status"></span><button type="button" data-upscale-run>开始变超清</button></footer>
+    </div>`,"upscale");
+    const engineEl = body.querySelector("[data-upscale-engine]");
+    const presetEl = body.querySelector("[data-upscale-preset]");
+    const pills = [...body.querySelectorAll("[data-upscale-resolution]")];
+    const go = body.querySelector("[data-upscale-run]");
+    const status = body.querySelector("[role=status]");
+    for (const pill of pills) {
+      pill.onclick = () => {
+        if (pill.disabled) return;
+        selectedResolution = pill.dataset.upscaleResolution;
+        for (const p of pills) p.setAttribute("aria-pressed", String(p === pill));
+      };
+    }
+    const setBusy = busy => {
+      go.disabled = busy;
+      engineEl.disabled = busy;
+      presetEl.disabled = busy;
+      for (const p of pills) {
+        const spec = resolutions.find(r => r.value === p.dataset.upscaleResolution);
+        p.disabled = busy || (srcLong > 0 && spec.longEdge < srcLong);
+      }
+    };
+    go.onclick = async () => {
+      try {
+        setBusy(true);
+        status.textContent = "正在本机渲染超清视频（约 5–30 秒）…";
+        const engine = engineEl.value;
+        const preset = presetEl.value;
+        const resolution = selectedResolution;
+        const cleanUrl = String(item.url || "").split("#")[0];
+        const result = await upscaleVideo({ shotId: item.home, url: cleanUrl, engine, resolution, preset });
+        if (!go.isConnected || !dialog.open) return;
+        const sizeMb = result.sizeBytes ? `${(result.sizeBytes / 1024 / 1024).toFixed(1)} MB` : "";
+        const summary = [
+          `${result.sourceWidth}×${result.sourceHeight} → ${result.width}×${result.height}`,
+          result.resolutionLabel,
+          result.presetLabel,
+          sizeMb
+        ].filter(Boolean).join(" · ");
+        body.innerHTML = `<video controls playsinline src="${e(result.url)}"></video>
+          <p class="sc-upscale-meta">${e(summary)}</p>
+          <footer><span role="status">超清视频已生成</span>
+            <div class="sc-upscale-actions">
+              <button type="button" class="sc-upscale-secondary" data-upscale-download>下载视频</button>
+              ${adoptUpscaledVideo ? '<button type="button" data-upscale-adopt>设为本镜视频</button>' : ""}
+            </div>
+          </footer>`;
+        body.querySelector("[data-upscale-download]").onclick = () =>
+          download(result.url, `${item.home}-超清-${result.resolutionLabel || resolution}.mp4`);
+        const adoptBtn = body.querySelector("[data-upscale-adopt]");
+        if (adoptBtn && adoptUpscaledVideo) {
+          adoptBtn.onclick = async () => {
+            const st = body.querySelector("[role=status]");
+            try {
+              adoptBtn.disabled = true;
+              st.textContent = "正在应用到本镜…";
+              const applied = await adoptUpscaledVideo({
+                shotId: item.home,
+                outputUrl: result.url,
+                engine,
+                resolution,
+                preset
+              });
+              if (applied && dialog.open) dialog.close();
+              else if (adoptBtn.isConnected) {
+                adoptBtn.disabled = false;
+                st.textContent = "超清视频已生成";
+              }
+            } catch (error) {
+              if (st?.isConnected) st.textContent = error.message;
+              if (adoptBtn.isConnected) adoptBtn.disabled = false;
+            }
+          };
+        }
+      } catch (error) {
+        if (status?.isConnected) status.textContent = error.message;
+        if (go.isConnected) setBusy(false);
       }
     };
   }
@@ -139,7 +289,7 @@ export function mountMediaToolbar({root,view,material,position,columns,popup,esc
           const asset={...canvasImageAsset(canvas,item.home+"-全景视角.png"),projection:"perspective"};
           const use = button.hasAttribute("data-use-view");
           material.markPanorama(item.node);
-          const node=material.addImages(item.home,[asset],item.box,1,use ? item.node : null);
+          const node=material.addImages(item.home,[asset],item.box,1,{panoramaSource:use ? item.node : null});
           if (node) { dialog.close(); focus(node); }
         } catch(error) {body.querySelector("[role=status]").textContent=error.message;}
       };
@@ -213,6 +363,7 @@ export function mountMediaToolbar({root,view,material,position,columns,popup,esc
       if (action==="original") popup(item.name,`<img class="sc-original-image" alt="${e(item.name)}" src="${e(item.url)}">`,"original");
       if (action==="grid") gridDialog(item);
       if (action==="frame") add(item,[canvasImageAsset(currentFrame(item.video),item.home+"-"+item.video.currentTime.toFixed(2)+"s.png")]);
+      if (action==="upscale") upscaleDialog(item);
       if (action==="subtitles") subtitleDialog(item);
       if (action==="view") await panoramaViewer(item);
       if (action==="panorama") await panoramaDialog(item);

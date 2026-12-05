@@ -4,6 +4,8 @@ import path from "node:path";
 import os from "node:os";
 import { ProductionStateError } from "./production-lineage.js";
 
+import { lovartApi, lovartCatalog, verifyLovartKeys } from "./lovart-api.js";
+
 const origin = "https://mcp.liblib.tv";
 const resource = origin + "/mcp";
 const scope = "libtv:account:read libtv:project:read libtv:project:write libtv:media:write libtv:task:write";
@@ -13,25 +15,240 @@ const pending = new Map();
 let refreshing;
 let cachedCatalog;
 let loadingCatalog;
+let accountVersion = randomUUID();
+let accountWrite = Promise.resolve();
+let accountLifetime = new AbortController();
+
+function checkVersion(version) {
+  if (version !== accountVersion) throw new ProductionStateError("账号已变化，请刷新后重试。", {
+    code: "CANVAS_ACCOUNT_CHANGED", httpStatus: 409
+  });
+}
+function writeAccount(version, change, newLogin = false) {
+  const write = accountWrite.then(async () => {
+    checkVersion(version);
+    await change();
+    if (newLogin) {
+      accountLifetime.abort(new Error("画布账号已变化。"));
+      accountLifetime = new AbortController();
+      accountVersion = randomUUID();
+      pending.clear();
+      cachedCatalog = loadingCatalog = undefined;
+    }
+  });
+  accountWrite = write.catch(() => {});
+  return write;
+}
 
 function authError(message) {
   return new ProductionStateError(message, { code: "LIBTV_AUTH_REQUIRED", httpStatus: 401 });
 }
-async function credentials() {
-  try { return JSON.parse(await fs.readFile(credentialPath(), "utf8")); }
-  catch (error) { if (error.code !== "ENOENT") throw error; return null; }
+const PROVIDERS = ["LibTV", "Lovart"];
+const otherProvider = provider => provider === "LibTV" ? "Lovart" : "LibTV";
+let lastLibTvAccount = "";
+
+function normalizeStore(raw) {
+  if (!raw || typeof raw !== "object") return { schemaVersion: 2, activeProvider: null, accounts: { LibTV: null, Lovart: null } };
+  if (raw.schemaVersion === 2 && raw.accounts && typeof raw.accounts === "object") {
+    const accounts = {
+      LibTV: raw.accounts.LibTV?.accessToken ? raw.accounts.LibTV : null,
+      Lovart: raw.accounts.Lovart?.user ? raw.accounts.Lovart : null
+    };
+    const activeProvider = PROVIDERS.includes(raw.activeProvider) && accounts[raw.activeProvider]
+      ? raw.activeProvider
+      : accounts.LibTV ? "LibTV" : accounts.Lovart ? "Lovart" : null;
+    return { schemaVersion: 2, activeProvider, accounts };
+  }
+  if (raw.provider === "Lovart" && raw.user) {
+    return { schemaVersion: 2, activeProvider: "Lovart", accounts: { LibTV: null, Lovart: raw } };
+  }
+  if (raw.accessToken) {
+    return { schemaVersion: 2, activeProvider: "LibTV", accounts: { LibTV: raw, Lovart: null } };
+  }
+  return { schemaVersion: 2, activeProvider: null, accounts: { LibTV: null, Lovart: null } };
 }
-async function saveTokens(clientId, tokens, oldRefreshToken) {
-  if (!tokens.access_token) throw authError("LibTV 未返回访问授权。");
+
+async function readStore() {
+  try { return normalizeStore(JSON.parse(await fs.readFile(credentialPath(), "utf8"))); }
+  catch (error) { if (error.code !== "ENOENT") throw error; return normalizeStore(null); }
+}
+
+async function saveStore(store) {
+  const normalized = normalizeStore(store);
+  if (!normalized.accounts.LibTV && !normalized.accounts.Lovart) {
+    await fs.rm(credentialPath(), { force: true });
+    return;
+  }
   const dir = credentialDir();
   const target = path.join(dir, "authorization.json");
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
   const temp = target + "." + randomUUID();
-  const session = { clientId, accessToken: tokens.access_token, refreshToken: tokens.refresh_token || oldRefreshToken,
-    expiresAt: Date.now() + (Number(tokens.expires_in) || 3600) * 1000 };
-  await fs.writeFile(temp, JSON.stringify(session), { mode: 0o600, flag: "wx" });
+  await fs.writeFile(temp, JSON.stringify(normalized), { mode: 0o600, flag: "wx" });
   await fs.rename(temp, target);
-  return session;
+}
+
+async function credentials() {
+  const store = await readStore();
+  return store.activeProvider ? store.accounts[store.activeProvider] : null;
+}
+
+function savedSummary(store) {
+  const libtv = store.accounts.LibTV;
+  const lovart = store.accounts.Lovart;
+  return {
+    LibTV: libtv ? { connected: true, account: libtv.account || lastLibTvAccount || "" } : null,
+    Lovart: lovart ? {
+      connected: true,
+      user: lovart.user,
+      account: lovart.account || "",
+      generationAuthorized: Boolean(lovart.keys)
+    } : null
+  };
+}
+
+async function saveTokens(clientId, tokens, version, oldRefreshToken, newLogin = false) {
+  if (!tokens.access_token) throw authError("LibTV 未返回访问授权。");
+  let saved;
+  await writeAccount(version, async () => {
+    const store = await readStore();
+    const prev = store.accounts.LibTV;
+    saved = {
+      clientId,
+      accessToken: tokens.access_token,
+      refreshToken: tokens.refresh_token || oldRefreshToken,
+      expiresAt: Date.now() + (Number(tokens.expires_in) || 3600) * 1000,
+      ...(!newLogin && prev?.account ? { account: prev.account } : {})
+    };
+    if (newLogin) lastLibTvAccount = "";
+    store.accounts.LibTV = saved;
+    if (newLogin || !store.activeProvider) store.activeProvider = "LibTV";
+    await saveStore(store);
+  }, newLogin);
+  return saved;
+}
+
+export async function canvasAccountStatus() {
+  const version = accountVersion;
+  const store = await readStore();
+  checkVersion(version);
+  const saved = savedSummary(store);
+  if (!store.activeProvider) return { version, provider: null, saved };
+  if (store.activeProvider === "Lovart") {
+    const stored = store.accounts.Lovart;
+    const status = { version, provider: "Lovart", user: stored.user, account: stored.account, saved };
+    try { status.lovartCatalog = { connected: true, ...await lovartCatalog() }; }
+    catch (error) { status.lovartCatalog = { connected: false, reason: error.message }; }
+    status.generationAuthorized = Boolean(stored.keys);
+    checkVersion(version);
+    return status;
+  }
+  let catalog;
+  try { catalog = await libTvCatalog(); }
+  catch (error) { catalog = { connected: false, reason: error.message }; }
+  checkVersion(version);
+  if (catalog.account) {
+    lastLibTvAccount = catalog.account;
+    saved.LibTV = { connected: true, account: catalog.account };
+    if (store.accounts.LibTV && store.accounts.LibTV.account !== catalog.account) {
+      store.accounts.LibTV.account = catalog.account;
+      await writeAccount(version, async () => {
+        const latest = await readStore();
+        if (latest.accounts.LibTV && latest.accounts.LibTV.account !== catalog.account) {
+          latest.accounts.LibTV.account = catalog.account;
+          await saveStore(latest);
+        }
+      }, false).catch(() => {});
+    }
+  }
+  return { version, provider: "LibTV", account: catalog.account || store.accounts.LibTV?.account || "", catalog, saved };
+}
+
+export async function switchCanvasAccount({ version, provider }) {
+  if (!PROVIDERS.includes(provider)) {
+    throw new ProductionStateError("不支持的账号平台。", { httpStatus: 400 });
+  }
+  await writeAccount(version, async () => {
+    const store = await readStore();
+    if (!store.accounts[provider]) {
+      throw new ProductionStateError(`尚未连接 ${provider} 账号。`, { httpStatus: 404 });
+    }
+    if (store.activeProvider === provider) return;
+    store.activeProvider = provider;
+    await saveStore(store);
+  }, true);
+  return canvasAccountStatus();
+}
+
+export async function connectLovartAccount({ version, user, account }) {
+  if (typeof user !== "string" || !user.trim() || user.length > 128 ||
+      typeof account !== "string" || !account.trim() || account.length > 256) {
+    throw new ProductionStateError("Lovart 官网未返回有效账号。", { httpStatus: 400 });
+  }
+  await writeAccount(version, async () => {
+    const store = await readStore();
+    const prev = store.accounts.Lovart;
+    const keys = prev?.user === user && prev.keys ? prev.keys : undefined;
+    store.accounts.Lovart = { provider: "Lovart", user, account, ...(keys ? { keys } : {}) };
+    store.activeProvider = "Lovart";
+    await saveStore(store);
+  }, true);
+  return canvasAccountStatus();
+}
+
+export async function authorizeLovartGeneration({ version, accessKey, secretKey }) {
+  checkVersion(version);
+  const store = await readStore();
+  const current = store.activeProvider === "Lovart" ? store.accounts.Lovart : null;
+  if (!current) throw new ProductionStateError("请先登录 Lovart。", { httpStatus: 401 });
+  const validKey = value => typeof value === "string" && /^[!-~]{3,512}$/.test(value);
+  if (!validKey(accessKey) || !validKey(secretKey)) throw new ProductionStateError("请输入有效的 Lovart 生成密钥。", { httpStatus: 400 });
+  const keys = { accessKey, secretKey };
+  await verifyLovartKeys(keys, current.user);
+  await writeAccount(version, async () => {
+    const latest = await readStore();
+    if (latest.activeProvider !== "Lovart" || !latest.accounts.Lovart) {
+      throw new ProductionStateError("请先登录 Lovart。", { httpStatus: 401 });
+    }
+    latest.accounts.Lovart = { ...latest.accounts.Lovart, keys };
+    await saveStore(latest);
+  }, true);
+  return canvasAccountStatus();
+}
+
+export async function lovartConnection(version, signal) {
+  checkVersion(version);
+  const store = await readStore();
+  checkVersion(version);
+  const current = store.activeProvider === "Lovart" ? store.accounts.Lovart : null;
+  if (!current || !current.keys) throw new ProductionStateError("请在画布右上角登录 Lovart 并授权生成。", { httpStatus: 401 });
+  const lifetime = signal ? AbortSignal.any([accountLifetime.signal, signal]) : accountLifetime.signal;
+  const api = lovartApi(current.keys, lifetime);
+  return { version, signal: lifetime, assertCurrent: () => checkVersion(version), call: (...args) => {
+    checkVersion(version);
+    return api(...args);
+  }};
+}
+
+export async function disconnectCanvasAccount(version, provider) {
+  if (provider !== undefined && provider !== null && !PROVIDERS.includes(provider)) {
+    throw new ProductionStateError("不支持的账号平台。", { httpStatus: 400 });
+  }
+  await writeAccount(version, async () => {
+    const store = await readStore();
+    const target = provider || store.activeProvider;
+    if (!target) {
+      await fs.rm(credentialPath(), { force: true });
+      return;
+    }
+    store.accounts[target] = null;
+    if (target === "LibTV") lastLibTvAccount = "";
+    if (store.activeProvider === target) {
+      const fallback = otherProvider(target);
+      store.activeProvider = store.accounts[fallback] ? fallback : null;
+    }
+    await saveStore(store);
+  }, true);
+  return canvasAccountStatus();
 }
 async function postOAuth(endpoint, payload, asForm = false) {
   const res = await fetch(origin + endpoint, {
@@ -42,7 +259,10 @@ async function postOAuth(endpoint, payload, asForm = false) {
   if (!res.ok) throw authError("LibTV 授权失败（HTTP " + res.status + "），请重新连接账户。");
   return res.json();
 }
-export async function startLibTvLogin(port) {
+export async function startLibTvLogin(port, expectedVersion) {
+  const version = accountVersion;
+  if (expectedVersion !== undefined) checkVersion(expectedVersion);
+  checkVersion(version);
   for (const [key, flow] of pending) if (flow.until < Date.now()) pending.delete(key);
   const redirect = "http://127.0.0.1:" + port + "/api/libtv/callback";
   const client = await postOAuth("/register", { client_name: "MiMo 短视频导演", redirect_uris: [redirect],
@@ -51,7 +271,8 @@ export async function startLibTvLogin(port) {
   const verifier = randomBytes(48).toString("base64url");
   const params = new URLSearchParams({ response_type: "code", client_id: client.client_id, redirect_uri: redirect, resource,
     scope, state, code_challenge_method: "S256", code_challenge: createHash("sha256").update(verifier).digest("base64url") });
-  pending.set(state, { clientId: client.client_id, verifier, redirect, until: Date.now() + 10 * 60000 });
+  checkVersion(version);
+  pending.set(state, { version, clientId: client.client_id, verifier, redirect, until: Date.now() + 10 * 60000 });
   return origin + "/authorize?" + params;
 }
 export async function finishLibTvLogin(params) {
@@ -61,14 +282,12 @@ export async function finishLibTvLogin(params) {
   if (!flow || flow.until < Date.now() || !params.get("code")) throw authError("LibTV 登录已取消或已过期，请重新连接。");
   const tokens = await postOAuth("/token", { grant_type: "authorization_code", code: params.get("code"),
     redirect_uri: flow.redirect, client_id: flow.clientId, code_verifier: flow.verifier, resource }, true);
-  if (refreshing) await refreshing.catch(() => {});
-  await saveTokens(flow.clientId, tokens);
-  cachedCatalog = undefined;
-  loadingCatalog = undefined;
+  await saveTokens(flow.clientId, tokens, flow.version, undefined, true);
 }
 const isUnauthorizedError = error => error?.code === 401 || error?.status === 401;
 const RETRY_ON_401_TOOLS = new Set([
   "doctor",
+  "list_projects",
   "search_models",
   "get_model",
   "create_project",
@@ -82,17 +301,21 @@ const RETRY_ON_401_TOOLS = new Set([
 ]);
 
 async function session({ forceRefresh = false, minTtlMs = 120000 } = {}) {
-  const s = await credentials();
-  if (!s) throw authError("请先在模型设置中连接 LibTV 账户。");
+  const version = accountVersion;
+  const store = await readStore();
+  checkVersion(version);
+  const s = store.activeProvider === "LibTV" ? store.accounts.LibTV : null;
+  if (!s?.accessToken) throw authError("请先在画布右上角登录 LibTV。");
   if (!forceRefresh && s.expiresAt > Date.now() + minTtlMs) return s;
   if (!s.refreshToken) throw authError("LibTV 授权已过期，请重新登录。");
   refreshing ??= postOAuth("/token", { grant_type: "refresh_token", refresh_token: s.refreshToken,
-    client_id: s.clientId, resource }, true).then(t => saveTokens(s.clientId, t, s.refreshToken)).finally(() => { refreshing = undefined; });
+    client_id: s.clientId, resource }, true).then(t => saveTokens(s.clientId, t, version, s.refreshToken)).finally(() => { refreshing = undefined; });
   return refreshing;
 }
 async function refreshSessionFrom(failedAccessToken) {
   if (refreshing) await refreshing.catch(() => {});
-  const latest = await credentials();
+  const store = await readStore();
+  const latest = store.activeProvider === "LibTV" ? store.accounts.LibTV : null;
   if (!latest) throw authError("请先在模型设置中连接 LibTV 账户。");
   if (latest.accessToken && latest.accessToken !== failedAccessToken && latest.expiresAt > Date.now() + 60000) {
     return latest;
@@ -100,6 +323,7 @@ async function refreshSessionFrom(failedAccessToken) {
   return session({ forceRefresh: true });
 }
 export async function withLibTv(operation) {
+  const version = accountVersion;
   const [{ Client }, { StreamableHTTPClientTransport }] = await Promise.all([
     import("@modelcontextprotocol/sdk/client/index.js"), import("@modelcontextprotocol/sdk/client/streamableHttp.js")
   ]);
@@ -133,6 +357,7 @@ export async function withLibTv(operation) {
     }
 
     const ensureClientForSession = async (nextSession, { replayTarget = true, options = {} } = {}) => {
+      checkVersion(version);
       if (activeSession.accessToken === nextSession.accessToken) {
         if (reconnecting) await reconnecting;
         return;
@@ -141,6 +366,7 @@ export async function withLibTv(operation) {
         if (activeSession.accessToken === nextSession.accessToken) return;
         const nextClient = await openClient(nextSession);
         try {
+          checkVersion(version);
           if (targetedProjectArgs && replayTarget) {
             const res = await nextClient.callTool({ name: "target_project", arguments: targetedProjectArgs }, undefined, { timeout: 20 * 60000, ...options });
             if (res.isError) throw new Error("LibTV target_project · " + (res.content?.find(item => item.type === "text")?.text || "操作失败").slice(0, 1200));
@@ -157,6 +383,7 @@ export async function withLibTv(operation) {
     };
 
     const invoke = async (name, args, options) => {
+      checkVersion(version);
       const res = await client.callTool({ name, arguments: args }, undefined, { timeout: 20 * 60000, ...options });
       if (res.isError) throw new Error("LibTV " + name + " · " + (res.content?.find(item => item.type === "text")?.text || "操作失败").slice(0, 1200));
       if (name === "target_project") targetedProjectArgs = args;
@@ -164,6 +391,7 @@ export async function withLibTv(operation) {
     };
 
     const call = async (name, args = {}, options = {}) => {
+      checkVersion(version);
       const latest = await session();
       if (latest.accessToken !== activeSession.accessToken) {
         await ensureClientForSession(latest, { replayTarget: name !== "target_project", options });
@@ -187,7 +415,9 @@ export async function withLibTv(operation) {
   }
 }
 export async function libTvCatalog() {
-  if (!await credentials()) return { connected: false, images: [], videos: [] };
+  const version = accountVersion;
+  if (!(await credentials())?.accessToken) return { connected: false, images: [], videos: [] };
+  checkVersion(version);
   if (cachedCatalog?.until > Date.now()) return cachedCatalog.value;
   loadingCatalog ??= withLibTv(async call => {
     const [doctor, images, videos] = await Promise.all([call("doctor"),
@@ -196,12 +426,13 @@ export async function libTvCatalog() {
     const value = { connected: true, account: doctor.identity.nickname,
       billingAccount: {user:doctor.identity.userUuid, team:doctor.identity.activeTeamId}, canvasRun: doctor.executionAdmission.canvasRun,
       images: models(images), videos: models(videos) };
+    checkVersion(version);
     cachedCatalog = { value, until: Date.now() + 5 * 60000 };
     return value;
   }).catch(error => {
     if (error.code === "LIBTV_AUTH_REQUIRED") return { connected: false, images: [], videos: [], reason: error.message };
     throw error;
-  }).finally(() => { loadingCatalog = undefined; });
+  }).finally(() => { if (version === accountVersion) loadingCatalog = undefined; });
   return loadingCatalog;
 }
 function outputFormats(schema) {

@@ -24,7 +24,11 @@ test("真实 HTTP / Durable Task：粘贴完整故事 → 角色边界 → 可�
     assert.equal(badInput.status, 400);
     assert.equal(badInput.json.code, "STORY_ENTRY_INPUT_INVALID");
 
-    const started = await api("/api/production/run/story/start", { metadata: { creatorProfile }, storySource });
+    const styleBible = { presetId: "comedy-contrast-45ep", title: "反差喜剧", content: "大反转后留一拍静音。" };
+    const invalidBible = await post("/api/production-runs/story", { metadata: { creatorProfile }, storySource: { ...storySource, styleBible: {} } });
+    assert.equal(invalidBible.status, 400);
+    assert.match(invalidBible.json.error, /styleBible/u);
+    const started = await api("/api/production-runs/story", { metadata: { creatorProfile }, storySource: { ...storySource, styleBible } });
     const run = { projectId: started.production.projectId, runId: started.production.runId };
     assert.equal(started.production.metadata.entryMode, "story");
     assert.equal(started.production.metadata.storyMode, "fullStoryText");
@@ -45,6 +49,7 @@ test("真实 HTTP / Durable Task：粘贴完整故事 → 角色边界 → 可�
       assert.equal(request.messages.some((row) => row.content.includes("原创一个可以实际拍摄的短视频故事候选")), false, "不再调用故事候选");
     }
     let state = await api("/api/production/run/load", { ...run, includeContent: true });
+    assert.deepEqual(state.latestArtifacts.storySource.content.styleBible, styleBible);
     const guardrails = state.latestArtifacts.visualGuardrails;
     assert.deepEqual(guardrails.content.sourceSimilarityRules, []);
     assert.deepEqual(dependencyIds(guardrails), ["storySource"]);
@@ -118,6 +123,8 @@ test("真实 HTTP / Durable Task：粘贴完整故事 → 角色边界 → 可�
     assert.equal(planEntry.content.productionStrategy.artStyle, "二维日系动画");
     assert.deepEqual(dependencyIds(planEntry), ["fullStory:V1", "storySource", "visualGuardrails"]);
     const designPrompt = requests.find((request) => request.messages.some((row) => row.role === "user" && row.content.includes("任务：将完整 Full Story")));
+    assert.match(designPrompt.messages.find(row => row.role === "user").content, /0.8–1.5 秒静音定格/u);
+    assert.ok(requests.some(request => request.messages.some(row => row.content.includes("你是分镜修稿编辑") && row.content.includes("0.8–1.5 秒静音定格"))));
     assert.ok(designPrompt.messages.find((row) => row.role === "user").content.includes("对白不可改"), "粘贴原文的 Run 锁定分镜台词");
     const planWithCandidate = await post("/api/tasks/create", { ...run, kind: "animationPlan", input: {
       variantId: "V1", creatorProfile, variant: { id: "V1" }, animationPlanVersion: "4.0"
@@ -134,8 +141,12 @@ test("真实 HTTP / Durable Task：粘贴完整故事 → 角色边界 → 可�
     // 单镜提示词沿用原路径，不受入口影响。
     const productionContext = { projectId: run.projectId, runId: run.runId, planArtifactId: planEntry.lineage.artifactId,
       planRevision: planEntry.lineage.revision, planDigest: planEntry.lineage.contentDigest, mediaNamespace: planEntry.lineage.mediaNamespace };
-    const shotPrompt = await api("/api/tasks/create", { ...run, kind: "shotVideoPrompt", input: { variantId: "V1", shotId: "A01", productionContext, videoProvider: "Seedance", videoModel: "doubao-seedance-2-0-260128" } });
+    const shotPrompt = await api("/api/tasks/create", { ...run, kind: "shotVideoPrompt", input: { variantId: "V1", shotId: "A01", productionContext, videoProvider: "Seedance", videoModel: "doubao-seedance-2-0-260128",
+      styleBible: { content: "伪造的客户端圣经" } } });
     assert.equal((await wait(shotPrompt.task, run)).status, "completed");
+    const writerPrompt = requests.at(-1).messages.find(row => row.role === "user").content;
+    assert.match(writerPrompt, /0.5 秒停顿/u);
+    assert.doesNotMatch(writerPrompt, /伪造的客户端圣经/u);
     state = await api("/api/production/run/load", { ...run, includeContent: true });
     const writtenShotPrompt = Object.entries(state.latestArtifacts).find(([artifactId]) => artifactId.startsWith("shotVideoPrompt:V1"))?.[1];
     assert.ok(writtenShotPrompt.content.videoPrompt.includes("二维日系动画"), "单镜提示词逐字带上分镜的画风");

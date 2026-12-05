@@ -122,10 +122,13 @@ function videoPart(video) {
   return mediaPart(video?.dataUrl, "video");
 }
 
-function decodeGeminiEvent(line) {
+function decodeGeminiEvent(line, onGrounding = null) {
   const chunk = JSON.parse(line);
   if (chunk.error) throw geminiError("Gemini 流返回错误：" + (chunk.error.message || chunk.error.status), "MODEL_HTTP_ERROR", line, Number(chunk.error.code) || 0);
   const candidate = chunk.candidates?.[0];
+  if (candidate?.groundingMetadata && typeof onGrounding === "function") {
+    onGrounding(candidate.groundingMetadata);
+  }
   const parts = candidate?.content?.parts || [];
   const reason = candidate?.finishReason;
   let finish = "";
@@ -394,7 +397,7 @@ export class GeminiClient {
     }
   }
 
-  async requestCompletion({ prompt, frames = [], video = null, model, maxCompletionTokens, systemPrompt, thinking, thinkingLevel, cachedContent, onCacheMissing } = {}) {
+  async requestCompletion({ prompt, frames = [], video = null, model, maxCompletionTokens, systemPrompt, thinking, thinkingLevel, cachedContent, onCacheMissing, googleSearch = false, onGrounding = null } = {}) {
     if (thinking === "disabled") throw geminiError("Gemini 接入不支持强制关闭思考。", "MODEL_THINKING_UNSUPPORTED");
     model ||= this.config.model;
     const url = modelUrl(model) + ":streamGenerateContent?alt=sse";
@@ -419,7 +422,9 @@ export class GeminiClient {
           maxCompletionTokens,
           systemPrompt,
           thinking,
-          thinkingLevel: resolvedThinkingLevel
+          thinkingLevel: resolvedThinkingLevel,
+          googleSearch,
+          onGrounding
         })
       );
     }
@@ -444,16 +449,17 @@ export class GeminiClient {
     };
     const body = JSON.stringify({
       ...(cachedContent ? { cachedContent } : { systemInstruction: { parts: [{ text: systemPrompt || SYSTEM_PROMPT }] } }),
+      ...(googleSearch && !cachedContent ? { tools: [{ googleSearch: {} }] } : {}),
       contents: [{ role: "user", parts }],
       generationConfig
     });
     for (let attempt = 0; ; attempt++) {
       try {
-        return await this.#requestOnce(url, body, model);
+        return await this.#requestOnce(url, body, model, { onGrounding });
       } catch (error) {
         if (cachedContent && [403, 404].includes(error.status) && /cached.?content|cached resource/i.test(error.raw || "")) {
           await onCacheMissing?.();
-          return this.requestCompletion({ prompt, frames, video, model, maxCompletionTokens, systemPrompt, thinking, thinkingLevel });
+          return this.requestCompletion({ prompt, frames, video, model, maxCompletionTokens, systemPrompt, thinking, thinkingLevel, googleSearch, onGrounding });
         }
         if (!(error instanceof ModelResponseError) || error.code !== "MODEL_HTTP_ERROR" || error.status !== 503) throw error;
         if (attempt === UNAVAILABLE_RETRY_DELAYS_MS.length) {
@@ -472,23 +478,44 @@ export class GeminiClient {
     }
   }
 
-  async #requestOnce(url, body, model) {
+  async #requestOnce(url, body, model, { onGrounding = null } = {}) {
     const timeout = resolveStreamIdleTimeoutMs(this.config);
     await beforeDurableProviderCall("model_provider_call", timeout);
     const idle = createStreamIdleTimer(timeout);
     let stream;
+    const groundingQueries = new Set();
+    const groundingSources = new Map();
+    const collectGrounding = (meta) => {
+      if (!meta || typeof meta !== "object") return;
+      for (const q of meta.webSearchQueries || []) {
+        const text = String(q || "").trim();
+        if (text) groundingQueries.add(text);
+      }
+      for (const item of meta.groundingChunks || []) {
+        const web = item?.web;
+        const uri = String(web?.uri || "").trim();
+        if (!uri || groundingSources.has(uri)) continue;
+        groundingSources.set(uri, {
+          title: String(web?.title || "").trim().slice(0, 180) || uri,
+          uri
+        });
+      }
+    };
     try {
       const response = await fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-goog-api-key": this.config.apiKey },
         body, signal: durableProviderAbortSignal(null, idle.signal), redirect: "error" });
       idle.touch();
       if (!response.ok) throw geminiError("Gemini 请求失败（" + response.status + "）", "MODEL_HTTP_ERROR", await response.text(), response.status);
       let lastHeartbeat = 0;
-      stream = await readSseCompletion(response.body, { decodeEvent: decodeGeminiEvent, onProgress: ({ contentLength, reasoningLength }) => {
-        idle.touch();
-        if (Date.now() - lastHeartbeat < 10_000) return;
-        lastHeartbeat = Date.now();
-        Promise.resolve(durableTaskHeartbeat({ streamedChars: contentLength, reasoningChars: reasoningLength })).catch(() => {});
-      } });
+      stream = await readSseCompletion(response.body, {
+        decodeEvent: (line) => decodeGeminiEvent(line, collectGrounding),
+        onProgress: ({ contentLength, reasoningLength }) => {
+          idle.touch();
+          if (Date.now() - lastHeartbeat < 10_000) return;
+          lastHeartbeat = Date.now();
+          Promise.resolve(durableTaskHeartbeat({ streamedChars: contentLength, reasoningChars: reasoningLength })).catch(() => {});
+        }
+      });
     } catch (error) {
       recordModelUsage({ provider: "Gemini", model, usage: error.partialUsage });
       throwIfDurableTaskAborted();
@@ -508,7 +535,21 @@ export class GeminiClient {
     if (!["stop", "length", "content_filter"].includes(stream.finishReason)) {
       throw geminiError("Gemini 未正常完成生成：" + stream.finishReason, "MODEL_RESPONSE_INCOMPLETE", stream.raw);
     }
-    return { providerName: "Gemini", model, content: stream.content, finishReason: stream.finishReason,
-      requestId: stream.id, raw: stream.raw, usage: stream.usage };
+    const grounding = groundingQueries.size || groundingSources.size
+      ? { webSearchQueries: [...groundingQueries], sources: [...groundingSources.values()] }
+      : null;
+    if (grounding && typeof onGrounding === "function") {
+      try { onGrounding(grounding); } catch { /* 观测失败不得改变结果 */ }
+    }
+    return {
+      providerName: "Gemini",
+      model,
+      content: stream.content,
+      finishReason: stream.finishReason,
+      requestId: stream.id,
+      raw: stream.raw,
+      usage: stream.usage,
+      ...(grounding ? { grounding } : {})
+    };
   }
 }

@@ -1,5 +1,6 @@
 // Only the series selection is a browser preference. Facts and images live on the server.
 import { createPlanLibraryDrawer } from "./director-plan-library-drawer.js";
+import { normalizeStyleBibleAttachment } from "./story-entry.js";
 
 const MAX_PINNED_MEMES = 3;
 
@@ -14,6 +15,8 @@ export function createPlanLibraryUi({
   confirm = (msg) => (typeof window !== "undefined" && typeof window.confirm === "function" ? window.confirm(msg) : false),
   prompt = (msg) => (typeof window !== "undefined" && typeof window.prompt === "function" ? window.prompt(msg) : ""),
   prepareImageFile = null,
+  prepareAudioFile = null,
+  withModelOverrides = (body) => body,
   fetcher = (...args) => fetch(...args)
 }) {
   const picker = find("#directorPlanSeries");
@@ -22,9 +25,12 @@ export function createPlanLibraryUi({
   let series = "默认系列";
   let names = [series];
   let seriesMeta = {};
+  let seriesStyleBibles = {};
   let offers = [];
   let pinnedMemes = [];
   let disableMemes = false;
+  let disableStyleBible = false;
+  let styleBiblePresets = [];
   let saving = false;
   try {
     series = localStorage.getItem("directorPlanSeries") || series;
@@ -102,6 +108,8 @@ export function createPlanLibraryUi({
           render();
         },
         prepareImageFile,
+        prepareAudioFile,
+        withModelOverrides,
         confirm
       })
     : null;
@@ -125,10 +133,15 @@ export function createPlanLibraryUi({
       const result = await request("series");
       names = Array.isArray(result.series) ? result.series : [series];
       seriesMeta = result.meta && typeof result.meta === "object" ? result.meta : {};
-      drawer?.setSeriesProfile(seriesMeta[series]?.profile || null);
+      seriesStyleBibles = result.styleBibles && typeof result.styleBibles === "object" ? result.styleBibles : {};
+      styleBiblePresets = Array.isArray(result.styleBiblePresets) ? result.styleBiblePresets : [];
+      const currentMeta = seriesMeta[series] || {};
+      drawer?.setSeriesProfile(currentMeta.profile || null);
+      drawer?.setStyleBibleInfo(seriesStyleBibles[series] || null, styleBiblePresets);
       options();
       drawHeaderButton();
       drawer?.refreshIfOpen();
+      render();
     } catch (error) {
       if (status) status.textContent = "读取系列列表失败 · " + error.message;
     }
@@ -150,7 +163,10 @@ export function createPlanLibraryUi({
       options();
       resetPlan();
       const targetProfile = seriesMeta[series]?.profile || null;
+      const targetBible = seriesStyleBibles[series] || null;
+      disableStyleBible = false;
       drawer?.setSeriesProfile(targetProfile);
+      drawer?.setStyleBibleInfo(targetBible, styleBiblePresets);
       drawer?.refreshIfOpen();
       if (targetProfile && profilesDiffer(targetProfile, getCreatorContext())) {
         if (confirm(`系列「${series}」已保存默认创作宇宙设定，是否同步载入到主页右侧？`)) {
@@ -173,10 +189,38 @@ export function createPlanLibraryUi({
 
     const memeToggle = find("#directorPlanMemeToggle");
     if (memeToggle) {
-      memeToggle.textContent = disableMemes ? "梗：本集不用" : "梗：自动";
+      memeToggle.textContent = disableMemes ? "梗：本集不用" : "梗：按需";
       memeToggle.setAttribute("aria-pressed", disableMemes ? "true" : "false");
       memeToggle.classList?.toggle("is-off", disableMemes);
       memeToggle.disabled = busy || saving;
+    }
+
+    const bibleToggle = find("#directorPlanStyleBibleToggle");
+    if (bibleToggle) {
+      const savedBible = seriesStyleBibles[series] || null;
+      const hasEnabled = Boolean(savedBible?.enabled && savedBible?.content);
+      if (!savedBible) {
+        bibleToggle.textContent = "圣经：未配置";
+        bibleToggle.setAttribute("aria-pressed", "false");
+        bibleToggle.classList?.toggle("is-active", false);
+        bibleToggle.classList?.toggle("is-off", false);
+      } else if (!hasEnabled) {
+        bibleToggle.textContent = "圣经：已停用";
+        bibleToggle.setAttribute("aria-pressed", "false");
+        bibleToggle.classList?.toggle("is-active", false);
+        bibleToggle.classList?.toggle("is-off", false);
+      } else if (disableStyleBible) {
+        bibleToggle.textContent = "圣经：本集暂停";
+        bibleToggle.setAttribute("aria-pressed", "false");
+        bibleToggle.classList?.toggle("is-active", false);
+        bibleToggle.classList?.toggle("is-off", true);
+      } else {
+        bibleToggle.textContent = "圣经：已启用";
+        bibleToggle.setAttribute("aria-pressed", "true");
+        bibleToggle.classList?.toggle("is-active", true);
+        bibleToggle.classList?.toggle("is-off", false);
+      }
+      bibleToggle.disabled = busy || saving;
     }
 
     const pinnedHost = find("#directorPlanPinnedMemes");
@@ -286,7 +330,58 @@ export function createPlanLibraryUi({
       const control = {};
       if (disableMemes) control.disableMemes = true;
       if (pinnedMemes.length) control.pinnedMemeIds = pinnedMemes.map((m) => m.id);
+      const savedBible = seriesStyleBibles[series];
+      if (disableStyleBible && savedBible?.enabled && savedBible?.content) control.disableStyleBible = true;
       return Object.keys(control).length ? control : undefined;
+    },
+    get activeStyleBible() {
+      if (disableStyleBible) return null;
+      const saved = normalizeStyleBibleAttachment(seriesStyleBibles[series]);
+      if (!saved) return null;
+      const preset = styleBiblePresets.find(item => item.id === saved.presetId);
+      return preset ? { title: preset.title, content: preset.content, ...saved } : saved;
+    },
+    get styleBibleInfo() {
+      const saved = seriesStyleBibles[series] || null;
+      return {
+        savedTitle: saved?.title || "",
+        title: saved?.title || "",
+        enabled: Boolean(saved?.enabled && saved?.content),
+        disabledForEpisode: Boolean(disableStyleBible && saved?.enabled && saved?.content),
+        presets: styleBiblePresets
+      };
+    },
+    async quickEnableStyleBible(presetId = "") {
+      if (saving || plan.pendingKind) return false;
+      if (!styleBiblePresets.length) await refresh();
+      const preset = (presetId && styleBiblePresets.find((p) => p.id === presetId)) || styleBiblePresets[0];
+      if (!preset) {
+        drawer?.open("styleBible");
+        return false;
+      }
+      saving = true;
+      render();
+      try {
+        await request("series/style-bible", {
+          series,
+          styleBible: {
+            presetId: preset.id,
+            title: preset.title,
+            content: preset.content,
+            enabled: true
+          }
+        });
+        disableStyleBible = false;
+        await refresh();
+        if (status) status.textContent = `已启用风格圣经《${preset.title}》`;
+        return true;
+      } catch (error) {
+        if (status) status.textContent = "启用风格圣经失败 · " + error.message;
+        return false;
+      } finally {
+        saving = false;
+        render();
+      }
     },
     drawer,
     closeDrawer() {
@@ -324,6 +419,16 @@ export function createPlanLibraryUi({
       find("#directorPlanMemeToggle")?.addEventListener("click", () => {
         if (saving || plan.pendingKind) return;
         disableMemes = !disableMemes;
+        render();
+      });
+      find("#directorPlanStyleBibleToggle")?.addEventListener("click", () => {
+        if (saving || plan.pendingKind) return;
+        const saved = seriesStyleBibles[series];
+        if (!saved?.enabled || !saved?.content) {
+          drawer?.open("styleBible");
+          return;
+        }
+        disableStyleBible = !disableStyleBible;
         render();
       });
       find("#directorPlanPinnedMemes")?.addEventListener("click", (event) => {
@@ -373,6 +478,7 @@ export function createPlanLibraryUi({
       offers = [];
       pinnedMemes = [];
       disableMemes = false;
+      disableStyleBible = false;
       if (status) status.textContent = "";
     },
     receive(items = []) {

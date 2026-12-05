@@ -69,7 +69,7 @@ export function veoReferenceIssue(assets, { model = "", extraImageCount = 0 } = 
     return "Veo 3.1 Lite（veo-3.1-lite-generate-001）不支持参考图（referenceImages），请改选 veo-3.1-generate-001 或 veo-3.1-fast-generate-001。";
   }
   if (totalImages > VEO_MAX_REFERENCE_IMAGES) {
-    return `Google Veo 3.1 最多支持 ${VEO_MAX_REFERENCE_IMAGES} 张参考图，当前共 ${totalImages} 张，请减少参考图数量（Veo 不支持 5 帧上一镜抽帧，请取消勾选「用上一镜抽帧」）。`;
+    return `Google Veo 3.1 最多支持 ${VEO_MAX_REFERENCE_IMAGES} 张参考图，当前共 ${totalImages} 张，请减少参考图数量。`;
   }
   if (totalBytes > VEO_MAX_IMAGE_TOTAL_BYTES) {
     return "Google Veo 3.1 参考图合计不得超过 20 MiB，请压缩图片或减少数量后再提交。";

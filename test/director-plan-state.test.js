@@ -4,14 +4,18 @@ import {
   DIRECTOR_PLAN_LIMITS,
   DIRECTOR_PLAN_MEDIA_LIMITS,
   DIRECTOR_PLAN_STATE_SCHEMA_VERSION,
+  DIRECTOR_PLAN_TOPICS_LIMITS,
   DirectorPlanInputError,
   DirectorPlanPatchError,
   applyDirectorPlanPatch,
+  buildPlanStateFromTopic,
   createEmptyDirectorPlanState,
   formatDirectorPlanMarkdown,
   normalizeDirectorPlanCreatorContext,
   normalizeDirectorPlanDraftInput,
   normalizeDirectorPlanMedia,
+  normalizeDirectorPlanState,
+  normalizeDirectorPlanTopicsInput,
   normalizeDirectorPlanTurnInput,
   turnAllowsModifyingExistingConfirmed
 } from "../public/director-plan-state.js";
@@ -175,4 +179,82 @@ test("防篡改保护：纯点选询问卡时禁止删改已有决定；反悔�
   const md = formatDirectorPlanMarkdown(updated.state, { title: "雪夜", storyText: "雪夜故事" });
   assert.match(md, /\[D1\] 天气：下雪天的傍晚/u);
   assert.match(md, /## 完整故事成稿：雪夜/u);
+});
+
+test("选题请求校验与选题转策划单：count 边界、未知字段拦截、4 拍秒数配比合法", () => {
+  const defaults = normalizeDirectorPlanTopicsInput({});
+  assert.equal(defaults.count, DIRECTOR_PLAN_TOPICS_LIMITS.defaultCount);
+  assert.equal(defaults.direction, "");
+  assert.deepEqual(defaults.excludeTitles, []);
+
+  const custom = normalizeDirectorPlanTopicsInput({
+    creatorContext: { fixedCharacter: "顾沉舟，高冷作家" },
+    direction: "猫咪偷吃零食",
+    count: 6,
+    excludeTitles: ["旧标题1", "旧标题1", "旧标题2"]
+  });
+  assert.equal(custom.count, 6);
+  assert.deepEqual(custom.excludeTitles, ["旧标题1", "旧标题2"]);
+
+  assert.throws(() => normalizeDirectorPlanTopicsInput({ extra: 1 }), DirectorPlanInputError);
+  assert.throws(() => normalizeDirectorPlanTopicsInput({ count: 1 }), DirectorPlanInputError);
+  assert.throws(() => normalizeDirectorPlanTopicsInput({ count: 7 }), DirectorPlanInputError);
+  assert.throws(() => normalizeDirectorPlanTopicsInput({ direction: "a".repeat(DIRECTOR_PLAN_TOPICS_LIMITS.directionChars + 1) }), DirectorPlanInputError);
+
+  const planState = buildPlanStateFromTopic({
+    id: "T1",
+    title: "顾沉舟：我这只橘猫只是毛蓬松",
+    tagline: "死鸭子嘴硬坚称猫没胖，结果连环压坏设备",
+    openingHook: "电子秤红字显示98.8斤，顾沉舟微笑摸猫说不胖",
+    coreConflict: "小满抱着猫反复过秤对比",
+    endingTwist: "茶几突然发出咔嚓裂响定格",
+    cast: ["顾沉舟", "小满", "大黄"],
+    estimatedSeconds: 80,
+    narrativeMode: "dramatic"
+  });
+  const checked = normalizeDirectorPlanState(planState);
+  assert.equal(checked.workingTitle, "顾沉舟：我这只橘猫只是毛蓬松");
+  assert.equal(checked.confirmed.length, 5);
+  assert.equal(checked.beatPreview.length, 4);
+  assert.equal(checked.beatPreview.reduce((s, b) => s + b.approxSeconds, 0), 80);
+  // 短单句 coreConflict 不应原样复制到第 2、3 拍
+  assert.equal(checked.beatPreview[1].summary, "小满抱着猫反复过秤对比");
+  assert.notEqual(checked.beatPreview[2].summary, checked.beatPreview[1].summary);
+
+  // 多轮分句 coreConflict 应按语义边界自然拆成第 2 拍（起势）与第 3 拍（升级），无重复无丢失
+  const multiRound = buildPlanStateFromTopic({
+    title: "刃：人有五名，筷子只有三双",
+    tagline: "野餐拆外卖少两双筷子",
+    openingHook: "刃盯着外卖袋低沉开口",
+    coreConflict: "第一轮，银狼指着肥猫说是应急食品被刃冷眼驳回；第二轮，星宝提议猜拳手抓被卡芙卡按住；第三轮，流萤从包里掏出两根棒棒糖。",
+    endingTwist: "掀开野餐垫发现猫在筷子帐篷里吃饼干",
+    cast: ["刃", "银狼", "星", "流萤", "卡芙卡"],
+    estimatedSeconds: 75,
+    narrativeMode: "slice_of_life"
+  });
+  const checkedMulti = normalizeDirectorPlanState(multiRound);
+  assert.notEqual(checkedMulti.beatPreview[1].summary, checkedMulti.beatPreview[2].summary);
+  assert.ok(checkedMulti.beatPreview[1].summary.includes("第一轮"));
+  assert.ok(checkedMulti.beatPreview[2].summary.includes("第三轮"));
+  assert.equal(
+    checkedMulti.beatPreview[1].summary + checkedMulti.beatPreview[2].summary,
+    "第一轮，银狼指着肥猫说是应急食品被刃冷眼驳回；第二轮，星宝提议猜拳手抓被卡芙卡按住；第三轮，流萤从包里掏出两根棒棒糖。"
+  );
+
+  // 「选这个，接着细聊」使用 lockConfirmed: false，只锚定核心选题和出镜角色，节拍保持可改 proposed
+  const chatDraft = buildPlanStateFromTopic({
+    title: "星：小姨，奶",
+    tagline: "幼年星找打游戏的银狼泡奶",
+    openingHook: "空奶瓶挡住电视屏幕",
+    coreConflict: "银狼想打完这局，星举瓶子左右跟着挡视线",
+    endingTwist: "两人都把脚翘到茶几上",
+    cast: ["星", "银狼"],
+    estimatedSeconds: 50,
+    narrativeMode: "slice_of_life"
+  }, { lockConfirmed: false });
+  const checkedChat = normalizeDirectorPlanState(chatDraft);
+  assert.equal(checkedChat.confirmed.length, 2);
+  assert.deepEqual(checkedChat.confirmed.map((d) => d.topic), ["核心选题", "出镜角色"]);
+  assert.ok(checkedChat.openTopics.length >= 2);
+  assert.ok(checkedChat.beatPreview.every((b) => b.status === "proposed"));
 });

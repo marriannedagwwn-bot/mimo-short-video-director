@@ -5,6 +5,7 @@ import {
   TOAST_DURATIONS,
   normalizeToastTone,
   classifyShotVideoToast,
+  formatSlotSyncToast,
   toastIconMarkup,
   createCanvasToastController
 } from "../public/canvas-toast.js";
@@ -81,6 +82,38 @@ test("classifyShotVideoToast 过滤被动就绪文案，并按镜头编号归并
   assert.match(toastIconMarkup("loading"), /sc-toast-spinner/);
 });
 
+test("formatSlotSyncToast 区分自动填充、同步替换与生成中跳过提示", () => {
+  assert.equal(formatSlotSyncToast([]), null);
+  assert.deepEqual(
+    formatSlotSyncToast(
+      [{ shotId: "A02", slotName: "芝麻酥" }, { shotId: "A03", slotName: "芝麻酥" }],
+      { sourceNode: { slot: { name: "芝麻酥" } }, replaced: false }
+    ),
+    { key: "canvas-slot-autofill", tone: "ready", message: "「芝麻酥」已自动填充到 A02、A03" }
+  );
+  assert.deepEqual(
+    formatSlotSyncToast(
+      [{ shotId: "A02", slotName: "芝麻酥" }, { shotId: "A03", slotName: "芝麻酥" }],
+      { sourceNode: { slot: { name: "芝麻酥" } }, replaced: true }
+    ),
+    { key: "canvas-slot-autofill", tone: "ready", message: "「芝麻酥」已同步替换到 A02、A03" }
+  );
+  assert.deepEqual(
+    formatSlotSyncToast(
+      [{ shotId: "A03", slotName: "芝麻酥" }],
+      { sourceNode: { slot: { name: "芝麻酥" } }, skipped: [{ shotId: "A02", slotName: "芝麻酥" }], replaced: true }
+    ),
+    { key: "canvas-slot-autofill", tone: "warn", message: "「芝麻酥」已同步替换到 A03，A02 正在生成已跳过" }
+  );
+  assert.deepEqual(
+    formatSlotSyncToast(
+      [],
+      { sourceNode: { slot: { name: "芝麻酥" } }, skipped: [{ shotId: "A02", slotName: "芝麻酥" }], replaced: false }
+    ),
+    { key: "canvas-slot-autofill", tone: "warn", message: "「芝麻酥」仅替换当前节点，A02 正在生成已跳过" }
+  );
+});
+
 test("画布缺视觉素材时只在点击生成后短暂提示，重新校验不会续期，补图立即撤下", async (t) => {
   const app = await loadAppUi({ story: true, plan: true });
   const oldDocument = globalThis.document;
@@ -143,6 +176,19 @@ test("createCanvasToastController 支持同 key 就地更新、定时关闭、�
 
     const ctrl = createCanvasToastController({ container, maxVisible: 3, setTimer, clearTimer });
 
+    const failure = classifyShotVideoToast("LibTV 生成失败 · FAILED", "error", { shotId: "A07" });
+    assert.deepEqual(failure, { action: "show", key: "shot-video:A07", tone: "error", message: "A07 · LibTV 生成失败 · FAILED" });
+    ctrl.show(failure);
+    assert.equal(timers.size, 1);
+    const [errTimerId, errTimer] = [...timers.entries()][0];
+    assert.equal(errTimer.ms, TOAST_DURATIONS.error);
+    ctrl.dismiss(failure.key, { keepError: true });
+    assert.equal(ctrl.list()[0].message, failure.message);
+    timers.delete(errTimerId);
+    errTimer.fn();
+    assert.equal(ctrl.list().length, 0);
+    assert.equal(container.children.length, 0);
+
     // 1. 同 key 进度条更新不重复堆叠，且 loading 不自动关闭
     const id1 = ctrl.show({ key: "shot-video:A01", tone: "active", message: "A01 · 正在生成镜头视频" });
     assert.equal(timers.size, 0);
@@ -191,4 +237,37 @@ test("createCanvasToastController 支持同 key 就地更新、定时关闭、�
   } finally {
     globalThis.document = prevDocument;
   }
+});
+
+test("画布找回远端成片失败时按 error 默认时长自动关闭", async (t) => {
+  const fetch = async (url) => {
+    if (String(url).includes("/libtv-recover")) {
+      return new Response(JSON.stringify({ error: "LibTV 远端任务未成功：FAILED" }), {
+        status: 409,
+        headers: { "content-type": "application/json" }
+      });
+    }
+    return new Response(JSON.stringify({ shots: {} }), {
+      status: 200,
+      headers: { "content-type": "application/json" }
+    });
+  };
+  const app = await loadAppUi({ story: true, plan: true, fetch });
+  const oldDocument = globalThis.document;
+  globalThis.document = { createElement: makeFakeElement };
+  t.after(() => { globalThis.document = oldDocument; });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const stack = makeFakeElement();
+  app.elements.canvasToastStack = stack;
+  app.setCanvasNodesForTest(new Map(), { showShot() {}, refreshMaterials() {}, update() {}, imagePending: () => false });
+
+  await app.recoverShotVideoForCanvas("V2", "A07", "task-a07", "LibTV");
+  assert.equal(stack.children.length, 1);
+  assert.equal(stack.children[0].dataset.tone, "error");
+  assert.equal(stack.children[0].children[1].textContent, "LibTV 远端任务未成功：FAILED");
+
+  t.mock.timers.tick(TOAST_DURATIONS.error - 100);
+  assert.equal(stack.children.length, 1);
+  t.mock.timers.tick(100);
+  assert.equal(stack.children.length, 0);
 });

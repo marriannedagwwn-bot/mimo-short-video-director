@@ -134,7 +134,6 @@ test("镜头视频只剩全能参考：请求固定 generationMode=all_reference
   app.state.production.artifacts["animationPlan:V2"] = currentLineage("animationPlan:V2", { mediaNamespace: "project/run/animationPlan-V2-r1" });
   Object.assign(app.state.shotVideoGeneration, {
     includePreviousShotFrames: false,
-    includeCharacterReferences: false,
     referenceAssets: [{ id: "upload-1", mediaType: "image", name: "ref.png", dataUrl: "data:image/png;base64,AA==", sizeBytes: 3, durationSeconds: 0, source: "upload" }]
   });
   await app.generateShotVideo("A01", "固定主角确认工具柄内侧的交代。", { count: 1 });
@@ -148,7 +147,9 @@ test("镜头视频只剩全能参考：请求固定 generationMode=all_reference
 
   const html = await readFile(new URL("../public/index.html", import.meta.url), "utf8");
   assert.doesNotMatch(html, /id="shotVideoGenerationMode"|first_last_frame|首尾帧模式|shotFrameImageModal|startShotVideoBatch/u);
-  assert.match(html, /全能参考：图片、视频、音频只作参考，不锁定精确首尾帧。/u);
+  assert.doesNotMatch(html, /class="sc-advanced"|id="shotVideoIncludeCharacterReferences"|id="shotVideoIncludeLocationReferences"/u);
+  assert.doesNotMatch(html, /shotVideoIncludePreviousShotFrames|tailDenoisePanel/u);
+  assert.match(html, /id="shotVideoCanvasParameters"[^<]+<\/button>\s*<button id="shotVideoInsertTailFrame"[^>]*>插入尾帧<\/button>/u);
 });
 
 test("镜头视频供应商是 Seedance / MiniMax / 本地 H3，没选过时兜底 Seedance", async () => {
@@ -164,6 +165,21 @@ test("镜头视频供应商是 Seedance / MiniMax / 本地 H3，没选过时兜�
   await app.applyCanvasMediaModel("shotVideo", magi);
   assert.equal(app.canvasMediaModelOptions("shotVideo")[0].current, true);
   assert.equal(app.withModelOverrides({}).modelOverrides.shotVideo.model, "magi-2");
+});
+
+test("画布只列出已连接 Lovart 的官方图片和视频模型，选择分别进入各自的请求", async () => {
+  const app = await loadAppUi();
+  const catalog = {connected:true, images:[{id:"generate_image_example",name:"测试图片"}], videos:[{id:"generate_video_example",name:"测试视频"}]};
+  app.state.providers.Lovart = catalog;
+  for (const [stage,kind] of [["imageGeneration","images"],["shotVideo","videos"]]) {
+    const remote = app.canvasMediaModelOptions(stage).filter(row => row.provider === "Lovart");
+    assert.deepEqual(Array.from(remote, row => row.model), [catalog[kind][0].id]);
+    assert.equal(remote[0].name,catalog[kind][0].name);
+    await app.applyCanvasMediaModel(stage,remote[0]);
+    assert.equal(app.withModelOverrides({}).modelOverrides[stage].model,remote[0].model);
+  }
+  app.state.providers.Lovart = {connected:false};
+  assert.ok(app.canvasMediaModelOptions("shotVideo").every(row => row.provider !== "Lovart"));
 });
 
 test("模型设置里没有静态帧编译器、分镜终审、定向修订阶段；这些阶段的旧覆盖不随请求发出", async () => {

@@ -1,0 +1,896 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>画布账号切换 · 重新设计交互稿</title>
+<style>
+  :root {
+    --bg-head: #121212;
+    --bg-canvas: #1b1b1b;
+    --bg-surface: #1f1f1f;
+    --bg-card: #262626;
+    --bg-card-hover: #2e2e2e;
+    --bg-input: #171717;
+    --line: #383838;
+    --line-soft: #2c2c2c;
+    --ink: #f4f3ed;
+    --ink-2: #d8d7d2;
+    --muted: #9e9d98;
+    --accent: #ffad84;
+    --accent-soft: #392d27;
+    --accent-border: #8c624d;
+    --gold: #eac5a4;
+    --green: #8fd4a8;
+    --green-soft: #1f3327;
+    --warn: #f5b971;
+    --warn-soft: #362a1d;
+    --danger: #f28b82;
+    --danger-soft: #382222;
+    --radius-menu: 16px;
+    --radius-card: 12px;
+    --radius-btn: 9px;
+    --font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", system-ui, sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; background: var(--bg-head); color: var(--ink);
+    font: 13px/1.45 var(--font); color-scheme: dark; -webkit-font-smoothing: antialiased;
+  }
+
+  .app {
+    display: grid;
+    grid-template-rows: 48px 1fr;
+    grid-template-columns: 56px 1fr;
+    height: 100vh;
+    overflow: hidden;
+  }
+
+  /* 还原画布顶栏 */
+  .sc-head {
+    grid-column: 1 / -1;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 0 14px;
+    background: var(--bg-head);
+    border-bottom: 1px solid #252525;
+    position: relative;
+    z-index: 20;
+  }
+  .sc-heading { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .sc-heading h1 { margin: 0; font-size: 14px; font-weight: 700; white-space: nowrap; }
+  .sc-heading p { margin: 0; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .sc-btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    height: 30px; padding: 0 10px;
+    border: 1px solid #3f4542; border-radius: 9px;
+    background: transparent; color: #b7c2ba;
+    font: 600 12px/1 var(--font); cursor: pointer; white-space: nowrap;
+    transition: background .14s, border-color .14s, color .14s;
+  }
+  .sc-btn:hover { background: #232625; color: var(--ink); border-color: #555c58; }
+  .sc-btn.primary {
+    border: 0; background: var(--accent); color: #2d1e15; font-weight: 700;
+  }
+  .sc-btn.primary:hover { filter: brightness(1.06); }
+
+  .sc-actions { display: flex; align-items: center; gap: 8px; }
+  .sc-save-state { font-size: 12px; color: var(--muted); }
+
+  /* 核心：重新设计的顶栏账号触发胶囊 */
+  .account-pill {
+    position: relative;
+    display: inline-flex; align-items: center; gap: 7px;
+    height: 30px; padding: 0 10px 0 9px;
+    border: 1px solid #444946; border-radius: 9px;
+    background: #1b1e1d; color: var(--ink-2);
+    font: 500 12px/1 var(--font); cursor: pointer;
+    transition: border-color .15s, background .15s, box-shadow .15s;
+  }
+  .account-pill:hover, .account-pill[aria-expanded="true"] {
+    background: #252827; border-color: #6b635c; color: var(--ink);
+  }
+  .account-pill[aria-expanded="true"] {
+    border-color: var(--accent-border);
+    box-shadow: 0 0 0 2px rgba(255, 173, 132, .14);
+  }
+  .account-pill .status-dot {
+    width: 7px; height: 7px; border-radius: 50%; flex: none;
+    background: var(--green);
+    box-shadow: 0 0 0 2px rgba(143, 212, 168, .18);
+  }
+  .account-pill .status-dot.warn {
+    background: var(--warn);
+    box-shadow: 0 0 0 2px rgba(245, 185, 113, .22);
+  }
+  .account-pill .status-dot.idle {
+    background: #6c6c6c; box-shadow: none;
+  }
+  .account-pill .pill-platform { font-weight: 600; color: var(--ink); }
+  .account-pill .pill-sep { color: #5c5c5c; }
+  .account-pill .pill-name {
+    max-width: 112px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #c9c8c3;
+  }
+  .account-pill .pill-credits {
+    display: inline-flex; align-items: center; gap: 3px;
+    padding-left: 7px; margin-left: 1px;
+    border-left: 1px solid #393b3a;
+    color: var(--gold); font-variant-numeric: tabular-nums; font-weight: 600;
+  }
+  .account-pill .pill-caret {
+    width: 6px; height: 6px; margin-left: 1px;
+    border-right: 1.5px solid #969691; border-bottom: 1.5px solid #969691;
+    transform: translateY(-1.5px) rotate(45deg);
+    transition: transform .16s ease;
+  }
+  .account-pill[aria-expanded="true"] .pill-caret {
+    transform: translateY(1.5px) rotate(225deg);
+  }
+
+  /* 左侧栏 & 画布背景 */
+  .sc-rail {
+    background: var(--bg-head);
+    display: flex; flex-direction: column; align-items: center; gap: 14px;
+    padding-top: 14px; color: #8c8c8c; font-size: 10px;
+  }
+  .sc-rail-item { display: grid; justify-items: center; gap: 4px; opacity: .75; }
+
+  .sc-viewport {
+    position: relative;
+    background-color: var(--bg-canvas);
+    background-image: radial-gradient(#343434 .7px, transparent .85px);
+    background-size: 24px 24px;
+    border-radius: 12px 0 0 0;
+    overflow: hidden;
+  }
+
+  /* 模拟画布节点（弱化作为上下文背景） */
+  .mock-nodes {
+    position: absolute; inset: 48px 40px 100px 40px;
+    display: flex; gap: 28px; align-items: center;
+    opacity: .38; pointer-events: none;
+  }
+  .mock-card {
+    width: 220px; height: 150px; border-radius: 14px;
+    border: 1px solid #3a3a3a; background: #232525; padding: 14px;
+    display: flex; flex-direction: column; justify-content: space-between;
+  }
+  .mock-card.wide { width: 320px; height: 190px; }
+  .mock-bar { height: 8px; border-radius: 4px; background: #363938; width: 62%; }
+  .mock-bar.short { width: 38%; }
+
+  /* ================= 核心：锚定右上角的账号 Popover ================= */
+  .account-popover {
+    position: fixed;
+    top: 52px; right: 176px;
+    width: 344px;
+    background: var(--bg-surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-menu);
+    box-shadow: 0 18px 48px rgba(0, 0, 0, .58), 0 2px 8px rgba(0, 0, 0, .35);
+    padding: 12px;
+    z-index: 60;
+    transform-origin: top right;
+    transition: opacity .15s ease, transform .15s ease;
+  }
+  .account-popover[hidden] { display: none; }
+
+  .pop-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 2px 4px 10px;
+  }
+  .pop-title { font-size: 13px; font-weight: 700; color: var(--ink); display: flex; align-items: center; gap: 6px; }
+  .pop-subtitle { font-size: 11px; color: var(--muted); font-weight: 400; }
+
+  .icon-btn {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 26px; height: 26px; border: 0; border-radius: 7px;
+    background: transparent; color: var(--muted); cursor: pointer;
+    transition: background .12s, color .12s;
+  }
+  .icon-btn:hover { background: #313131; color: var(--ink); }
+  .icon-btn.spinning svg { animation: spin .75s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* 当前使用中的平台主卡片 */
+  .active-card {
+    background: linear-gradient(180deg, #2a2725 0%, #242424 100%);
+    border: 1px solid #59473d;
+    border-radius: var(--radius-card);
+    padding: 12px;
+  }
+  .active-top {
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+  }
+  .brand-row { display: flex; align-items: center; gap: 9px; min-width: 0; }
+  .brand-badge {
+    width: 34px; height: 34px; border-radius: 10px; flex: none;
+    display: grid; place-items: center; font-weight: 800; font-size: 13px;
+    background: #352b25; color: var(--accent); border: 1px solid #5c463a;
+  }
+  .brand-badge.lovart {
+    background: #272d38; color: #a7c7ff; border-color: #3f4d66;
+  }
+  .brand-meta { min-width: 0; }
+  .brand-line { display: flex; align-items: center; gap: 6px; }
+  .brand-name { font-size: 14px; font-weight: 700; color: var(--ink); }
+  .tag-active {
+    font-size: 10px; font-weight: 600; padding: 2px 6px; border-radius: 999px;
+    background: var(--green-soft); color: var(--green);
+  }
+  .tag-warn {
+    font-size: 10px; font-weight: 600; padding: 2px 6px; border-radius: 999px;
+    background: var(--warn-soft); color: var(--warn);
+  }
+  .account-name {
+    font-size: 12px; color: var(--muted); margin-top: 2px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+
+  /* 积分与模型摘要条 */
+  .stats-row {
+    display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px;
+    margin-top: 11px; padding: 9px 10px;
+    border-radius: 9px; background: rgba(0, 0, 0, .26); border: 1px solid rgba(255, 255, 255, .05);
+  }
+  .credit-value {
+    display: flex; align-items: baseline; gap: 5px;
+    color: var(--gold); font-variant-numeric: tabular-nums;
+  }
+  .credit-value strong { font-size: 17px; font-weight: 700; letter-spacing: -.01em; }
+  .credit-value span { font-size: 11px; color: #bfa68f; }
+  .model-count { font-size: 11px; color: var(--muted); text-align: right; }
+
+  /* 卡片操作按钮组 */
+  .card-actions {
+    display: flex; align-items: center; gap: 6px; margin-top: 10px;
+  }
+  .mini-btn {
+    flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    height: 30px; padding: 0 10px;
+    border: 1px solid #3f3f3f; border-radius: 8px;
+    background: #2d2d2d; color: var(--ink-2);
+    font: 500 12px/1 var(--font); cursor: pointer;
+    transition: background .13s, border-color .13s, color .13s;
+  }
+  .mini-btn:hover { background: #383838; border-color: #5a5a5a; color: var(--ink); }
+  .mini-btn.accent {
+    background: var(--accent-soft); border-color: var(--accent-border); color: #ffd4bd;
+  }
+  .mini-btn.accent:hover { background: #47362e; }
+  .mini-btn.danger-ghost {
+    flex: 0 0 auto; color: #b59a98; background: transparent; border-color: transparent;
+  }
+  .mini-btn.danger-ghost:hover {
+    background: var(--danger-soft); color: var(--danger); border-color: #5e3838;
+  }
+
+  /* Lovart 密钥内联折叠区 */
+  .keys-box {
+    margin-top: 10px; padding: 10px;
+    border-radius: 9px; background: #1a1a1a; border: 1px solid #3d352e;
+  }
+  .keys-box-head {
+    display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;
+  }
+  .keys-box-head strong { font-size: 12px; color: var(--warn); }
+  .keys-box p { margin: 0 0 8px; font-size: 11.5px; color: var(--muted); line-height: 1.5; }
+  .keys-box a { color: var(--accent); text-decoration: none; }
+  .keys-box a:hover { text-decoration: underline; }
+  .field { display: grid; gap: 4px; margin-bottom: 7px; }
+  .field label { font-size: 11px; color: #b4b2ad; }
+  .field input {
+    width: 100%; height: 30px; padding: 0 9px;
+    border: 1px solid #444; border-radius: 7px;
+    background: #121212; color: var(--ink); font: 12px ui-monospace, monospace;
+  }
+  .field input:focus { outline: none; border-color: var(--accent); }
+
+  /* 轻确认条（替换 window.confirm） */
+  .inline-confirm {
+    margin-top: 9px; padding: 9px 10px;
+    border-radius: 9px; background: var(--warn-soft); border: 1px solid #6b4e2b;
+    font-size: 12px; color: #f6d5aa;
+  }
+  .inline-confirm p { margin: 0 0 8px; line-height: 1.45; }
+  .inline-confirm .row { display: flex; gap: 6px; justify-content: flex-end; }
+  .inline-confirm button {
+    height: 26px; padding: 0 10px; border-radius: 6px; font: 600 11.5px/1 var(--font); cursor: pointer;
+    border: 1px solid #6e5840; background: #2c241c; color: var(--ink);
+  }
+  .inline-confirm button.confirm-danger {
+    background: #5b2b29; border-color: #8f4743; color: #ffd7d4;
+  }
+
+  /* 分隔标题 */
+  .section-label {
+    display: flex; align-items: center; justify-content: space-between;
+    margin: 12px 4px 7px;
+    font-size: 11px; font-weight: 600; color: var(--muted);
+    letter-spacing: .02em;
+  }
+
+  /* 切换平台列表项 */
+  .switch-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 9px 10px;
+    border: 1px solid var(--line-soft); border-radius: var(--radius-card);
+    background: var(--bg-card);
+    transition: border-color .14s, background .14s;
+  }
+  .switch-row:hover { border-color: #4d4d4d; background: var(--bg-card-hover); }
+  .switch-row .brand-badge { width: 30px; height: 30px; font-size: 11.5px; border-radius: 8px; }
+  .switch-meta { min-width: 0; flex: 1; }
+  .switch-title { font-size: 13px; font-weight: 600; color: var(--ink); display: flex; align-items: center; gap: 6px; }
+  .tag-saved {
+    font-size: 10px; font-weight: 500; padding: 1px 6px; border-radius: 999px;
+    background: #2f3331; color: #b8c2bc;
+  }
+  .switch-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .switch-btn {
+    flex: none; height: 28px; padding: 0 11px;
+    border: 1px solid #4d4d4d; border-radius: 8px;
+    background: #333; color: var(--ink); font: 600 12px/1 var(--font); cursor: pointer;
+    transition: all .14s;
+  }
+  .switch-btn:hover { border-color: var(--accent-border); background: var(--accent-soft); color: #ffd9c4; }
+  .switch-btn.connect { background: transparent; color: var(--accent); border-color: #5c463a; }
+  .switch-btn.connect:hover { background: var(--accent-soft); }
+
+  /* 未登录选择态 */
+  .empty-choices { display: grid; gap: 8px; }
+  .choice-card {
+    width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 11px 12px; text-align: left;
+    border: 1px solid var(--line); border-radius: var(--radius-card);
+    background: var(--bg-card); color: var(--ink); cursor: pointer;
+    transition: border-color .14s, background .14s;
+  }
+  .choice-card:hover { border-color: var(--accent-border); background: #2d2926; }
+
+  /* 模拟 OAuth 授权中提示条 */
+  .auth-progress {
+    margin-top: 10px; padding: 10px;
+    border-radius: 10px; background: #23272c; border: 1px solid #3c4754;
+    font-size: 12px; color: #cfe0f5;
+  }
+  .auth-progress p { margin: 0 0 8px; }
+  .auth-progress .row { display: flex; gap: 6px; justify-content: flex-end; }
+  .auth-progress button {
+    height: 26px; padding: 0 10px; border-radius: 6px; font: 600 11.5px/1 var(--font); cursor: pointer;
+    border: 1px solid #495768; background: #2f3842; color: var(--ink);
+  }
+  .auth-progress button.ok { background: var(--accent); border-color: var(--accent); color: #2b1d14; }
+
+  /* 底部轻反馈条 */
+  .pop-toast {
+    margin-top: 10px; padding: 7px 10px; border-radius: 8px;
+    background: #282421; border: 1px solid #4d3e34;
+    font-size: 11.5px; color: #f0ccb3;
+  }
+  .pop-toast:empty { display: none; }
+
+  /* ================= 底部设计稿演示控制器 ================= */
+  .demo-dock {
+    position: fixed; left: 72px; bottom: 16px; right: 16px;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    padding: 10px 14px;
+    background: rgba(20, 22, 22, .94); backdrop-filter: blur(10px);
+    border: 1px solid #383c3a; border-radius: 14px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, .5);
+    z-index: 40;
+  }
+  .demo-dock-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .demo-badge {
+    font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 6px;
+    background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-border);
+  }
+  .preset-btn {
+    height: 28px; padding: 0 10px; border-radius: 8px;
+    border: 1px solid #3c3f3d; background: #262928; color: #cfcec9;
+    font: 500 12px/1 var(--font); cursor: pointer;
+  }
+  .preset-btn:hover { background: #323634; color: #fff; }
+  .preset-btn.active { border-color: var(--accent); color: var(--accent); background: #332924; }
+
+  .demo-hint { font-size: 11.5px; color: var(--muted); }
+
+  /* 模拟当前激活模型来源的小指示卡 */
+  .model-indicator {
+    position: absolute; left: 32px; top: 24px;
+    padding: 10px 14px; border-radius: 12px;
+    background: rgba(28, 30, 30, .9); border: 1px solid #363938;
+    font-size: 12px; color: var(--muted); max-width: 340px;
+  }
+  .model-indicator strong { color: var(--ink); }
+  .model-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 7px; }
+  .model-chip {
+    font-size: 11px; padding: 3px 8px; border-radius: 999px;
+    background: #2b2f2d; color: #dce2dc; border: 1px solid #3f4643;
+  }
+  .model-chip.hot { border-color: var(--accent-border); color: #ffd4bd; background: #332924; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="sc-head">
+    <div class="sc-heading">
+      <button class="sc-btn" type="button">← 返回分场</button>
+      <h1>分镜画布</h1>
+      <p>最显眼的地标 · 7 镜 · 72 秒</p>
+    </div>
+    <div class="sc-actions">
+      <!-- 重新设计的顶栏账号胶囊 -->
+      <button class="account-pill" id="accountTrigger" type="button" aria-haspopup="dialog" aria-expanded="true">
+        <span class="status-dot" id="pillDot"></span>
+        <span class="pill-platform" id="pillPlatform">LibTV</span>
+        <span class="pill-sep" id="pillSep">·</span>
+        <span class="pill-name" id="pillName">微信用户8f5527</span>
+        <span class="pill-credits" id="pillCredits">⚡ 1,240</span>
+        <span class="pill-caret" aria-hidden="true"></span>
+      </button>
+      <span class="sc-save-state">已保存</span>
+      <button class="sc-btn" type="button">模型设置</button>
+      <button class="sc-btn primary" type="button">▶ 连播</button>
+    </div>
+  </header>
+
+  <aside class="sc-rail" aria-hidden="true">
+    <div class="sc-rail-item">☰<span>节点列表</span></div>
+    <div class="sc-rail-item">◫<span>资产库</span></div>
+    <div class="sc-rail-item">＋<span>添加节点</span></div>
+    <div class="sc-rail-item">✂<span>剪辑</span></div>
+  </aside>
+
+  <main class="sc-viewport" id="viewport">
+    <!-- 展示切换账号对画布模型菜单的实时联动 -->
+    <div class="model-indicator" id="modelIndicator"></div>
+
+    <div class="mock-nodes" aria-hidden="true">
+      <div class="mock-card"><div class="mock-bar"></div><div class="mock-bar short"></div></div>
+      <div class="mock-card wide"><div class="mock-bar"></div><div class="mock-bar short"></div></div>
+      <div class="mock-card"><div class="mock-bar"></div><div class="mock-bar short"></div></div>
+    </div>
+
+    <!-- 右上角锚定下拉面板 -->
+    <section class="account-popover" id="accountPopover" role="dialog" aria-label="画布账号管理"></section>
+  </main>
+</div>
+
+<!-- 交互稿场景切换栏 -->
+<div class="demo-dock">
+  <div class="demo-dock-left">
+    <span class="demo-badge">设计稿预览</span>
+    <button class="preset-btn active" data-preset="hot">A. 双平台已缓存（热切换）</button>
+    <button class="preset-btn" data-preset="single">B. 仅连 LibTV（Lovart 未连）</button>
+    <button class="preset-btn" data-preset="lovart-nokey">C. Lovart 待填 AK/SK</button>
+    <button class="preset-btn" data-preset="busy">D. 有在途任务保护</button>
+    <button class="preset-btn" data-preset="empty">E. 未登录</button>
+  </div>
+  <span class="demo-hint">可直接点击右上角胶囊和面板内所有按钮体验交互</span>
+</div>
+
+<script>
+const PRESETS = {
+  hot: {
+    active: "LibTV",
+    runningTasks: 0,
+    accounts: {
+      LibTV: { name: "微信用户8f5527", balance: 1240, models: ["Lib-Image 2", "Hailuo H3", "Seedance 2.0"] },
+      Lovart: { name: "feng_studio", balance: 380, authorized: true, models: ["Lovart Image Pro", "Lovart Video"] }
+    }
+  },
+  single: {
+    active: "LibTV",
+    runningTasks: 0,
+    accounts: {
+      LibTV: { name: "微信用户8f5527", balance: 1240, models: ["Lib-Image 2", "Hailuo H3", "Seedance 2.0"] },
+      Lovart: null
+    }
+  },
+  "lovart-nokey": {
+    active: "Lovart",
+    runningTasks: 0,
+    accounts: {
+      LibTV: { name: "微信用户8f5527", balance: 1240, models: ["Lib-Image 2", "Hailuo H3", "Seedance 2.0"] },
+      Lovart: { name: "feng_studio", balance: 380, authorized: false, models: ["Lovart Image Pro", "Lovart Video"] }
+    }
+  },
+  busy: {
+    active: "LibTV",
+    runningTasks: 1,
+    accounts: {
+      LibTV: { name: "微信用户8f5527", balance: 1240, models: ["Lib-Image 2", "Hailuo H3", "Seedance 2.0"] },
+      Lovart: { name: "feng_studio", balance: 380, authorized: true, models: ["Lovart Image Pro", "Lovart Video"] }
+    }
+  },
+  empty: {
+    active: null,
+    runningTasks: 0,
+    accounts: { LibTV: null, Lovart: null }
+  }
+};
+
+let state = structuredClone(PRESETS.hot);
+let open = true;
+let toast = "";
+let pendingAuth = null; // { provider, mode: "connect" | "relogin" }
+let confirmAction = null; // { type: "switch" | "logout", targetProvider? }
+let editLovartKeys = false;
+let refreshing = false;
+
+const trigger = document.getElementById("accountTrigger");
+const popover = document.getElementById("accountPopover");
+const modelIndicator = document.getElementById("modelIndicator");
+
+function formatNum(n) {
+  return Number.isFinite(n) ? n.toLocaleString("zh-CN") : "—";
+}
+
+function positionPopover() {
+  const rect = trigger.getBoundingClientRect();
+  popover.style.top = (rect.bottom + 8) + "px";
+  popover.style.right = Math.max(12, window.innerWidth - rect.right) + "px";
+}
+
+function renderPill() {
+  const dot = document.getElementById("pillDot");
+  const platform = document.getElementById("pillPlatform");
+  const sep = document.getElementById("pillSep");
+  const name = document.getElementById("pillName");
+  const credits = document.getElementById("pillCredits");
+
+  trigger.setAttribute("aria-expanded", String(open));
+  const active = state.active;
+  const acc = active ? state.accounts[active] : null;
+
+  if (!active || !acc) {
+    dot.className = "status-dot idle";
+    platform.textContent = "连接账号";
+    sep.hidden = true;
+    name.hidden = true;
+    credits.hidden = true;
+    return;
+  }
+
+  const needsKey = active === "Lovart" && !acc.authorized;
+  dot.className = "status-dot" + (needsKey ? " warn" : "");
+  platform.textContent = active;
+  sep.hidden = false;
+  name.hidden = false;
+  name.textContent = acc.name;
+  credits.hidden = false;
+  credits.textContent = needsKey ? "待授权" : ("⚡ " + formatNum(acc.balance));
+}
+
+function renderModelIndicator() {
+  const active = state.active;
+  const acc = active ? state.accounts[active] : null;
+  const taskLine = state.runningTasks > 0
+    ? `<div style="margin-top:6px;color:#f5b971">● 当前有 ${state.runningTasks} 个正在生成的 ${active} 视频任务</div>`
+    : "";
+
+  if (!active || !acc) {
+    modelIndicator.innerHTML = `<strong>当前画布生成账号：未连接</strong><div style="margin-top:4px">点击右上角「连接账号」即可绑定 LibTV 或 Lovart。</div>`;
+    return;
+  }
+
+  modelIndicator.innerHTML = `
+    <strong>画布模型菜单 · 当前激活 ${active}</strong>
+    <div style="margin-top:3px">本地仍保留另一平台已登录凭证，切换时无需重新授权或重填密钥。</div>
+    <div class="model-chips">
+      ${acc.models.map((m, i) => `<span class="model-chip ${i === 0 ? "hot" : ""}">${m}</span>`).join("")}
+    </div>
+    ${taskLine}
+  `;
+}
+
+function renderPopover() {
+  popover.hidden = !open;
+  if (!open) return;
+  positionPopover();
+
+  const active = state.active;
+  const other = active === "LibTV" ? "Lovart" : "LibTV";
+
+  if (!active) {
+    popover.innerHTML = `
+      <div class="pop-head">
+        <div class="pop-title">画布账号 <span class="pop-subtitle">选择一个平台连接</span></div>
+        <button class="icon-btn" data-act="close" title="关闭">✕</button>
+      </div>
+      <div class="empty-choices">
+        ${renderEmptyChoice("LibTV", "连接 LibTV 账号与生成积分")}
+        ${renderEmptyChoice("Lovart", "连接 Lovart 官网账号与个人积分")}
+      </div>
+      ${renderPendingAuth()}
+      <div class="pop-toast">${toast}</div>
+    `;
+    return;
+  }
+
+  const acc = state.accounts[active];
+  const otherAcc = state.accounts[other];
+  const isLovart = active === "Lovart";
+  const needsKey = isLovart && !acc.authorized;
+
+  popover.innerHTML = `
+    <div class="pop-head">
+      <div class="pop-title">画布账号</div>
+      <div style="display:flex;gap:2px">
+        <button class="icon-btn ${refreshing ? "spinning" : ""}" data-act="refresh" title="刷新积分与状态">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>
+        </button>
+        <button class="icon-btn" data-act="close" title="关闭">✕</button>
+      </div>
+    </div>
+
+    <div class="active-card">
+      <div class="active-top">
+        <div class="brand-row">
+          <div class="brand-badge ${isLovart ? "lovart" : ""}">${isLovart ? "LV" : "LT"}</div>
+          <div class="brand-meta">
+            <div class="brand-line">
+              <span class="brand-name">${active}</span>
+              <span class="${needsKey ? "tag-warn" : "tag-active"}">${needsKey ? "待授权生成" : "当前使用"}</span>
+            </div>
+            <div class="account-name">${acc.name}</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="stats-row">
+        <div class="credit-value">
+          <strong>⚡ ${formatNum(acc.balance)}</strong>
+          <span>可用积分</span>
+        </div>
+        <div class="model-count">
+          ${isLovart ? (acc.authorized ? "已授权生成" : "未填 API 密钥") : `${acc.models.length} 个模型可用`}
+        </div>
+      </div>
+
+      <div class="card-actions">
+        <button class="mini-btn" data-act="relogin" data-provider="${active}">换号</button>
+        ${isLovart && acc.authorized ? `<button class="mini-btn" data-act="toggle-keys">更新密钥</button>` : ""}
+        <button class="mini-btn danger-ghost" data-act="logout">退出</button>
+      </div>
+
+      ${(needsKey || editLovartKeys) ? `
+        <div class="keys-box">
+          <div class="keys-box-head">
+            <strong>${needsKey ? "最后一步：填入生成密钥" : "更新 Lovart API 密钥"}</strong>
+            ${!needsKey ? `<button class="icon-btn" style="width:20px;height:20px" data-act="toggle-keys">✕</button>` : ""}
+          </div>
+          <p>在 <a href="javascript:void(0)">Lovart 项目页</a> 点右上角头像 → Lovart Agent → 创建 API 密钥。保存后切换平台不会丢失。</p>
+          <div class="field"><label>Access Key</label><input id="akInput" type="password" placeholder="粘贴 Access Key" value="lv_ak_demo_9918"></div>
+          <div class="field"><label>Secret Key</label><input id="skInput" type="password" placeholder="粘贴 Secret Key" value="lv_sk_demo_••••"></div>
+          <button class="mini-btn accent" style="width:100%" data-act="save-keys">验证并启用生成</button>
+        </div>
+      ` : ""}
+
+      ${renderConfirmBox()}
+      ${renderPendingAuth()}
+    </div>
+
+    <div class="section-label">
+      <span>切换平台</span>
+      <span>${otherAcc ? "已保留登录态，可秒切" : "保留当前登录态"}</span>
+    </div>
+
+    <div class="switch-row">
+      <div class="brand-badge ${other === "Lovart" ? "lovart" : ""}">${other === "Lovart" ? "LV" : "LT"}</div>
+      <div class="switch-meta">
+        <div class="switch-title">
+          ${other}
+          ${otherAcc ? `<span class="tag-saved">已登录</span>` : ""}
+        </div>
+        <div class="switch-sub">
+          ${otherAcc
+            ? `${otherAcc.name} · ⚡ ${formatNum(otherAcc.balance)}${other === "Lovart" && !otherAcc.authorized ? " · 待填密钥" : ""}`
+            : (other === "Lovart" ? "连接官网账号与个人积分" : "连接账号与生成积分")}
+        </div>
+      </div>
+      ${otherAcc
+        ? `<button class="switch-btn" data-act="switch" data-provider="${other}">切换</button>`
+        : `<button class="switch-btn connect" data-act="connect" data-provider="${other}">连接 ↗</button>`}
+    </div>
+
+    <div class="pop-toast">${toast}</div>
+  `;
+}
+
+function renderEmptyChoice(provider, desc) {
+  const isLovart = provider === "Lovart";
+  return `
+    <button class="choice-card" type="button" data-act="connect" data-provider="${provider}">
+      <div class="brand-row">
+        <div class="brand-badge ${isLovart ? "lovart" : ""}">${isLovart ? "LV" : "LT"}</div>
+        <div class="brand-meta">
+          <div class="brand-name">${provider}</div>
+          <div class="account-name">${desc}</div>
+        </div>
+      </div>
+      <span style="color:var(--accent);font-weight:600">连接 ↗</span>
+    </button>
+  `;
+}
+
+function renderPendingAuth() {
+  if (!pendingAuth) return "";
+  const isRelogin = pendingAuth.mode === "relogin";
+  const text = pendingAuth.provider === "LibTV"
+    ? (isRelogin
+        ? "已打开 LibTV 登录窗。完成新账号授权后自动替换，取消不影响原账号。"
+        : "请在弹出的 LibTV 窗口完成授权…")
+    : "请在打开的 Lovart 官网完成登录，然后点击下方确认读取账号。";
+  return `
+    <div class="auth-progress">
+      <p>${text}</p>
+      <div class="row">
+        <button type="button" data-act="auth-cancel">取消</button>
+        <button type="button" class="ok" data-act="auth-complete">
+          ${pendingAuth.provider === "Lovart" ? "我已完成登录" : "模拟授权成功"}
+        </button>
+      </div>
+    </div>
+  `;
+}
+
+function renderConfirmBox() {
+  if (!confirmAction) return "";
+  const msg = confirmAction.type === "logout"
+    ? `当前有 ${state.runningTasks} 个 ${state.active} 任务正在生成。退出会清空本机凭证并中断该平台的在途请求，确定退出吗？`
+    : `当前有 ${state.runningTasks} 个 ${state.active} 任务正在生成。切到 ${confirmAction.targetProvider} 会保留 ${state.active} 凭证，但面板与模型菜单会切换过去，继续吗？`;
+  return `
+    <div class="inline-confirm">
+      <p>${msg}</p>
+      <div class="row">
+        <button type="button" data-act="confirm-cancel">先等等</button>
+        <button type="button" class="confirm-danger" data-act="confirm-ok">
+          ${confirmAction.type === "logout" ? "确认退出" : "仍然切换"}
+        </button>
+      </div>
+    </div>
+  `;
+}
+
+function render() {
+  renderPill();
+  renderModelIndicator();
+  renderPopover();
+}
+
+trigger.addEventListener("click", () => {
+  open = !open;
+  toast = "";
+  confirmAction = null;
+  render();
+});
+
+document.addEventListener("pointerdown", e => {
+  if (!open) return;
+  if (popover.contains(e.target) || trigger.contains(e.target) || e.target.closest(".demo-dock")) return;
+  open = false;
+  render();
+});
+
+window.addEventListener("resize", () => { if (open) positionPopover(); });
+
+popover.addEventListener("click", e => {
+  const btn = e.target.closest("[data-act]");
+  if (!btn) return;
+  const act = btn.dataset.act;
+  const provider = btn.dataset.provider;
+  toast = "";
+
+  if (act === "close") {
+    open = false;
+    pendingAuth = null;
+    confirmAction = null;
+  } else if (act === "refresh") {
+    refreshing = true;
+    render();
+    setTimeout(() => {
+      refreshing = false;
+      if (state.active && state.accounts[state.active]) {
+        state.accounts[state.active].balance += 10;
+      }
+      toast = "已刷新最新积分与模型列表。";
+      render();
+    }, 500);
+    return;
+  } else if (act === "switch") {
+    if (state.runningTasks > 0) {
+      confirmAction = { type: "switch", targetProvider: provider };
+    } else {
+      state.active = provider;
+      editLovartKeys = false;
+      toast = `已秒切到 ${provider}（原平台凭证已保留）。`;
+    }
+  } else if (act === "connect") {
+    confirmAction = null;
+    pendingAuth = { provider, mode: "connect" };
+  } else if (act === "relogin") {
+    confirmAction = null;
+    pendingAuth = { provider, mode: "relogin" };
+  } else if (act === "auth-cancel") {
+    toast = pendingAuth?.mode === "relogin" ? "已取消换号，继续使用原账号。" : "已取消连接。";
+    pendingAuth = null;
+  } else if (act === "auth-complete") {
+    const p = pendingAuth.provider;
+    const isRelogin = pendingAuth.mode === "relogin";
+    if (p === "LibTV") {
+      state.accounts.LibTV = {
+        name: isRelogin ? "LibTV_小号9032" : "微信用户8f5527",
+        balance: isRelogin ? 520 : 1240,
+        models: ["Lib-Image 2", "Hailuo H3", "Seedance 2.0"]
+      };
+    } else {
+      state.accounts.Lovart = {
+        name: isRelogin ? "lovart_alt" : "feng_studio",
+        balance: isRelogin ? 910 : 380,
+        authorized: false,
+        models: ["Lovart Image Pro", "Lovart Video"]
+      };
+    }
+    state.active = p;
+    pendingAuth = null;
+    toast = isRelogin ? `已替换为新的 ${p} 账号。` : `已连接并切换到 ${p}。`;
+  } else if (act === "toggle-keys") {
+    editLovartKeys = !editLovartKeys;
+  } else if (act === "save-keys") {
+    if (state.accounts.Lovart) {
+      state.accounts.Lovart.authorized = true;
+      editLovartKeys = false;
+      toast = "Lovart 生成密钥验证通过，后续切换平台会自动保留。";
+    }
+  } else if (act === "logout") {
+    if (state.runningTasks > 0) {
+      confirmAction = { type: "logout" };
+    } else {
+      const old = state.active;
+      state.accounts[old] = null;
+      const fallback = old === "LibTV" ? "Lovart" : "LibTV";
+      state.active = state.accounts[fallback] ? fallback : null;
+      toast = state.active
+        ? `已退出 ${old}，自动切回已保存的 ${state.active}。`
+        : `已退出 ${old}。`;
+    }
+  } else if (act === "confirm-cancel") {
+    confirmAction = null;
+  } else if (act === "confirm-ok") {
+    if (confirmAction.type === "logout") {
+      const old = state.active;
+      state.accounts[old] = null;
+      state.runningTasks = 0;
+      const fallback = old === "LibTV" ? "Lovart" : "LibTV";
+      state.active = state.accounts[fallback] ? fallback : null;
+      toast = `已退出 ${old} 并中止该平台在途任务。`;
+    } else if (confirmAction.type === "switch") {
+      state.active = confirmAction.targetProvider;
+      toast = `已切换到 ${state.active}（原平台凭证仍保留）。`;
+    }
+    confirmAction = null;
+  }
+  render();
+});
+
+document.querySelectorAll(".preset-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".preset-btn").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    state = structuredClone(PRESETS[btn.dataset.preset]);
+    open = true;
+    toast = "";
+    pendingAuth = null;
+    confirmAction = null;
+    editLovartKeys = false;
+    render();
+  });
+});
+
+render();
+</script>
+</body>
+</html>

@@ -52,6 +52,10 @@ export const DIRECTOR_PLAN_MEDIA_LIMITS = Object.freeze({
   maxVideoFrameDataUrlChars: 1_200_000,
   maxVideoThumbnailDataUrlChars: 500_000,
   maxVideoInlineDataUrlChars: 12_000_000,
+  maxAudioBytes: 8 * 1024 * 1024,
+  maxAudioDataUrlChars: 11_500_000,
+  minAudioDurationSeconds: 2,
+  maxAudioDurationSeconds: 15,
   maxTotalPayloadChars: 18_000_000,
   maxNameChars: 120,
   maxLabelChars: 24
@@ -60,6 +64,15 @@ export const DIRECTOR_PLAN_MEDIA_LIMITS = Object.freeze({
 const IMAGE_DATA_URL_PATTERN = /^data:image\/(?:jpeg|png|webp|gif);base64,[A-Za-z0-9+/]+=*$/u;
 const VIDEO_DATA_URL_PATTERN = /^data:video\/[\w.+-]+;base64,[A-Za-z0-9+/]+=*$/u;
 
+export const DIRECTOR_PLAN_TOPICS_LIMITS = Object.freeze({
+  directionChars: 400,
+  minCount: 2,
+  maxCount: 6,
+  defaultCount: 4,
+  maxExcludeTitles: 24,
+  titleChars: 60
+});
+
 const CREATOR_CONTEXT_KEYS = ["fixedCharacter", "vertical", "constraints", "characterArtStyle", "aspectRatio", "targetDurationSeconds"];
 const PLAN_STATE_KEYS = [
   "schemaVersion", "workingTitle", "narrativeMode", "premise",
@@ -67,6 +80,7 @@ const PLAN_STATE_KEYS = [
 ];
 const TURN_INPUT_KEYS = ["creatorContext", "planState", "history", "userInput", "media", "modelOverrides"];
 const DRAFT_INPUT_KEYS = ["creatorContext", "planState", "draftFormat", "existingDraft", "revisionInstruction", "media", "modelOverrides"];
+const TOPICS_INPUT_KEYS = ["creatorContext", "direction", "count", "excludeTitles", "modelOverrides"];
 const QUESTION_ANSWER_KEYS = ["questionId", "header", "question", "choiceType", "selectedOptionId", "selectedLabel", "text"];
 const ASPECT_RATIOS = new Set(["", "16:9", "9:16"]);
 
@@ -246,6 +260,119 @@ export function normalizeDirectorPlanDraftInput(input, originalVideos) {
     revisionInstruction,
     media
   };
+}
+
+export function normalizeDirectorPlanTopicsInput(input) {
+  exactKeys(input ?? {}, "请求", TOPICS_INPUT_KEYS, { optional: TOPICS_INPUT_KEYS });
+  const raw = input && typeof input === "object" ? input : {};
+  const creatorContext = normalizeDirectorPlanCreatorContext(raw.creatorContext);
+  const direction = boundedText(raw.direction, "direction", DIRECTOR_PLAN_TOPICS_LIMITS.directionChars);
+  let count = DIRECTOR_PLAN_TOPICS_LIMITS.defaultCount;
+  if (raw.count !== undefined && raw.count !== null && raw.count !== "") {
+    const num = Number(raw.count);
+    if (!Number.isInteger(num) || num < DIRECTOR_PLAN_TOPICS_LIMITS.minCount || num > DIRECTOR_PLAN_TOPICS_LIMITS.maxCount) {
+      throw new DirectorPlanInputError(`count 必须是 ${DIRECTOR_PLAN_TOPICS_LIMITS.minCount}–${DIRECTOR_PLAN_TOPICS_LIMITS.maxCount} 之间的整数`);
+    }
+    count = num;
+  }
+  const excludeTitles = cleanStringArray(
+    normalizeStringList(raw.excludeTitles, "excludeTitles", DIRECTOR_PLAN_TOPICS_LIMITS.maxExcludeTitles, DIRECTOR_PLAN_LIMITS.titleChars),
+    DIRECTOR_PLAN_TOPICS_LIMITS.maxExcludeTitles,
+    DIRECTOR_PLAN_LIMITS.titleChars
+  );
+  return {
+    creatorContext,
+    direction,
+    count,
+    excludeTitles
+  };
+}
+
+function splitConflictIntoTwoBeats(coreConflict) {
+  const text = String(coreConflict || "").trim();
+  const defaultEscalation = "在上一拍冲突基础上加码升级、拉满冷热温差并蓄力至结尾反转";
+  if (!text) {
+    return {
+      setup: "误会或字面执行引发初次翻车",
+      escalation: "层层加码与冷热对撞"
+    };
+  }
+  const strongParts = text.split(/(?<=[。；;！!？?\n])/u).map((s) => s.trim()).filter(Boolean);
+  const parts = strongParts.length >= 2
+    ? strongParts
+    : text.length >= 30
+      ? text.split(/(?<=[，,])/u).map((s) => s.trim()).filter(Boolean)
+      : [text];
+  if (parts.length < 2) {
+    return { setup: text, escalation: defaultEscalation };
+  }
+  const half = text.length / 2;
+  let bestSplit = 1;
+  let bestDist = Infinity;
+  let acc = 0;
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    acc += parts[i].length;
+    const dist = Math.abs(acc - half);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestSplit = i + 1;
+    }
+  }
+  const setup = parts.slice(0, bestSplit).join("").trim();
+  const escalation = parts.slice(bestSplit).join("").trim();
+  return {
+    setup: setup || text,
+    escalation: escalation || defaultEscalation
+  };
+}
+
+export function buildPlanStateFromTopic(topic, { lockConfirmed = true } = {}) {
+  if (!topic || typeof topic !== "object") {
+    throw new DirectorPlanInputError("选题内容无效");
+  }
+  const title = truncateText(String(topic.title || "").trim(), DIRECTOR_PLAN_LIMITS.titleChars);
+  const tagline = truncateText(String(topic.tagline || "").trim(), DIRECTOR_PLAN_LIMITS.statementChars);
+  const openingHook = truncateText(String(topic.openingHook || "").trim(), DIRECTOR_PLAN_LIMITS.statementChars);
+  const coreConflict = truncateText(String(topic.coreConflict || "").trim(), DIRECTOR_PLAN_LIMITS.statementChars);
+  const endingTwist = truncateText(String(topic.endingTwist || "").trim(), DIRECTOR_PLAN_LIMITS.statementChars);
+  const cast = Array.isArray(topic.cast)
+    ? topic.cast.map((name) => String(name || "").trim()).filter(Boolean)
+    : [];
+  const narrativeMode = DIRECTOR_PLAN_NARRATIVE_MODES.includes(topic.narrativeMode)
+    ? topic.narrativeMode
+    : "dramatic";
+  const totalSeconds = Math.max(15, Math.min(300, Math.round(Number(topic.estimatedSeconds) || 75)));
+  const b1 = Math.max(4, Math.round(totalSeconds * 0.16));
+  const b2 = Math.max(6, Math.round(totalSeconds * 0.28));
+  const b3 = Math.max(6, Math.round(totalSeconds * 0.34));
+  const b4 = Math.max(5, totalSeconds - b1 - b2 - b3);
+  const conflictBeats = splitConflictIntoTwoBeats(coreConflict);
+
+  const confirmed = [];
+  if (tagline) confirmed.push({ id: `D${confirmed.length + 1}`, topic: "核心选题", statement: tagline });
+  if (cast.length) confirmed.push({ id: `D${confirmed.length + 1}`, topic: "出镜角色", statement: truncateText(cast.join("、"), DIRECTOR_PLAN_LIMITS.statementChars) });
+  if (lockConfirmed) {
+    if (openingHook) confirmed.push({ id: `D${confirmed.length + 1}`, topic: "前5秒钩子", statement: openingHook });
+    if (coreConflict) confirmed.push({ id: `D${confirmed.length + 1}`, topic: "中段冲突升级", statement: coreConflict });
+    if (endingTwist) confirmed.push({ id: `D${confirmed.length + 1}`, topic: "结尾回旋镖", statement: endingTwist });
+  }
+
+  const state = createEmptyDirectorPlanState();
+  state.workingTitle = title;
+  state.narrativeMode = narrativeMode;
+  state.premise = tagline || title;
+  state.confirmed = confirmed;
+  if (!lockConfirmed) {
+    state.openTopics = ["中段动作与喜剧升级", "结尾落点方式"];
+  }
+  const beatStatus = lockConfirmed ? "confirmed" : "proposed";
+  state.beatPreview = [
+    { order: 1, label: lockConfirmed ? "极速立钩" : "开场立钩", summary: openingHook || tagline || "强反差开场", status: beatStatus, approxSeconds: b1 },
+    { order: 2, label: lockConfirmed ? "错位起势" : "起势推进", summary: conflictBeats.setup, status: beatStatus, approxSeconds: b2 },
+    { order: 3, label: "升级拉扯", summary: conflictBeats.escalation, status: "proposed", approxSeconds: b3 },
+    { order: 4, label: lockConfirmed ? "回旋镖收网" : "收尾落点", summary: endingTwist || "顺着情绪自然收尾", status: beatStatus, approxSeconds: b4 }
+  ];
+  return state;
 }
 
 // 判断本轮是否允许删改旧的 confirmed 条目：

@@ -98,20 +98,22 @@ export function createCanvasStore(store, workspaces, chooseCameras) {
     const {manifest, artifact} = await getPlan();
     const workspaceId = manifest.metadata?.browserWorkspaceId;
     if (action === "choose-cameras") {
+      const plan = await store.readArtifactContent(manifest, artifact);
       const checkSource = async () => {
         const record = await readDraft(file);
         const source = record?.draft.nodes.find(node => node.id === input.nodeId &&
           node.type === "image" && !node.removed && node.targets.includes(input.shotId));
-        const data = source?.asset?.dataUrl;
+        const location = source && plan.locationReferences?.find(ref => source.id === JSON.stringify([source.home,"场景",ref.locationName]));
+        const plainImage = input.sourceKind === "image" && !source?.asset?.projection && (source?.custom || location);
+        const data = source?.asset?.dataUrl || location?.referenceImageDataUrl;
         // Inline images are stored by digest; generated media can also be stored by URL.
         const key = typeof data === "string" ? createHash("sha256").update(data).digest("hex") : data?.canvasMedia;
-        if (record?.revision !== revision || source?.asset?.projection !== "equirectangular" ||
+        if (record?.revision !== revision || (!plainImage && source?.asset?.projection !== "equirectangular") ||
             !hashPattern.test(input.sourceKey || "") || input.sourceKey !== key) {
           fail("本镜连接的全景图已变化，请重新选取。", 409);
         }
       };
       await checkSource();
-      const plan = await store.readArtifactContent(manifest, artifact);
       const shot = plan.shotPlan.find(row => row.shotId === input.shotId);
       if (!shot) fail("当前分镜中找不到这个镜头。");
       const choices = await chooseCameras(shot, input);

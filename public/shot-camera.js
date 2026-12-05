@@ -21,6 +21,16 @@ export function connectedPanoramas(nodes, shotId) {
     node.asset?.projection === "equirectangular" && node.asset.dataUrl && node.targets.has(shotId));
 }
 
+export function cameraSourceUrl(node) {
+  if (node?.asset?.projection === "equirectangular") return node.asset.dataUrl;
+  if (node?.asset?.projection || node?.slot?.type === "角色") return "";
+  return node?.asset?.dataUrl || (node?.slot?.type === "场景" ? node.slotImage : "");
+}
+
+export function connectedCameraSources(nodes, shotId) {
+  return [...nodes.values()].filter(node => node.type === "image" && !node.removed && node.targets.has(shotId) && cameraSourceUrl(node));
+}
+
 export function cameraSheetsForModel(render, ratio) {
   const [rw,rh] = ratio.split(":").map(Number);
   const aspect = rw/rh;

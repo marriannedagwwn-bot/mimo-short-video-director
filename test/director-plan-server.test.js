@@ -19,15 +19,22 @@ import { createEmptyDirectorPlanState } from "../public/director-plan-state.js";
 import {
   STORY_PLANNER_STAGE,
   ensureDirectorPlanDraftContract,
+  ensureDirectorPlanTopicsContract,
   ensureDirectorPlanTurnContract
 } from "../src/director-plan.js";
+import { BUILTIN_STYLE_BIBLE_PRESETS } from "../src/director-plan-style-bibles.js";
 import {
   DIRECTOR_PLAN_DRAFT_MARKER,
   DIRECTOR_PLAN_SYSTEM_PROMPT,
-  DIRECTOR_PLAN_TURN_MARKER
+  DIRECTOR_PLAN_TOPICS_SYSTEM_PROMPT,
+  DIRECTOR_PLAN_TURN_MARKER,
+  directorPlanDraftPrompt,
+  directorPlanTopicsPrompt,
+  directorPlanTurnPrompt
 } from "../src/director-plan-prompts.js";
 import {
   directorPlanDraftModelSchema,
+  directorPlanTopicsModelSchema,
   directorPlanTurnModelSchema
 } from "../src/contracts/director-plan-model-schema.js";
 import {
@@ -398,7 +405,19 @@ test("审核拦截不重试；Gemini 4 storyPlanner 阶段配置可正常透传 
   }), (error) => error.code === "MODEL_CONTENT_FILTERED");
   assert.equal(filteredReqs.length, 1);
 
-  const { workflow: geminiWf, requests: geminiReqs } = liveWorkflow([validTurnAnswer()], {
+  const { workflow: geminiWf, requests: geminiReqs } = liveWorkflow([
+    validTurnAnswer(),
+    {
+      title: "治愈小事",
+      storyText: "阿岚修好了门灯。",
+      estimatedSeconds: 45,
+      suggestedFixedCharacter: "",
+      suggestedVertical: "",
+      dialogueLines: [],
+      aiFilledDetails: [],
+      notes: []
+    }
+  ], {
     provider: "Gemini",
     model: GEMINI_4_STAGE_DEFAULTS.storyPlanner.model,
     thinkingLevel: GEMINI_4_STAGE_DEFAULTS.storyPlanner.thinkingLevel
@@ -410,6 +429,11 @@ test("审核拦截不重试；Gemini 4 storyPlanner 阶段配置可正常透传 
   });
   assert.equal(geminiReqs[0].thinkingLevel, "medium");
   assert.equal(geminiReqs[0].systemPrompt, DIRECTOR_PLAN_SYSTEM_PROMPT);
+  await geminiWf.createDirectorPlanDraft({
+    creatorContext,
+    planState: { ...createEmptyDirectorPlanState(), premise: "阿岚修好门灯" }
+  });
+  assert.equal(geminiReqs[1].thinkingLevel, "medium");
 });
 
 test("源码登记与实时 HTTP：/api/director-agent/plan/turn 与 /draft 真实跑通并拦截非法输入", async t => {
@@ -450,7 +474,7 @@ test("源码登记与实时 HTTP：/api/director-agent/plan/turn 与 /draft 真�
     }
     const system = body.messages.find(row => row.role === "system")?.content || "";
     if (system.includes(libraryInstructions)) payload.librarySuggestions = librarySuggestions;
-    if (userPrompt.includes("本系列已保存的梗（写作素材）")) payload.memeUses = [];
+    if (userPrompt.includes("本集作者点名参考的系列梗（写作素材）")) payload.memeUses = [];
     res.writeHead(200, { "content-type": "text/event-stream" });
     res.end(`data: ${JSON.stringify({ choices: [{ delta: { content: JSON.stringify(payload) }, finish_reason: "stop" }], usage: { prompt_tokens: 12, completion_tokens: 18, total_tokens: 30 } })}\n\ndata: [DONE]\n\n`);
   });
@@ -601,8 +625,55 @@ test("源码登记与实时 HTTP：/api/director-agent/plan/turn 与 /draft 真�
           assert.ok(prompt.includes("作者附件编号"));
         }
         assert.equal((await ask(true)).memeCandidateCount, 0);
-        assert.ok(!requests.at(-1).messages.find(m => m.role === "user").content.includes(joke.detail));
+        const disabledMessages = requests.at(-1).messages;
+        assert.ok(!disabledMessages.find(m => m.role === "user").content.includes(joke.detail));
+        if (route === "turn") {
+          assert.ok(!disabledMessages.find(m => m.role === "system").content.includes(memeInstructions));
+        }
       }
+    });
+    await t.test("人物音色选择、版本播放与单段 Range，规划请求只读取人物文字", async () => {
+      const series = "人物 / 音色", detail = "说话前先整理袖口";
+      const record = { series, kind: "character", subject: "阿岚", facet: "默认", detail };
+      const clip = Buffer.from("voice-sample");
+      const audioDataUrl = "data:audio/mpeg;base64," + clip.toString("base64");
+      const { item } = await call("library/save", { ...record, audioDataUrl, audioName: "样音.mp3", audioDurationSeconds: 3 });
+      await call("library/save", { ...record, subject: "静默角色" });
+      const picker = "library/items?series=" + encodeURIComponent(series);
+      assert.deepEqual((await get(picker + "&withAudio=1")).items, [item]);
+      assert.deepEqual((await get(picker + "&withAudio=1&withImage=1")).items, []);
+      assert.equal((await get(picker + "&withAudio=true")).items.length, 2);
+      assert.equal(item.audioUrl, prefix + "library/audio/" + item.id + "?series=" + encodeURIComponent(series));
+      const url = base + item.audioUrl;
+      for (const [range, status, contentRange, bytes] of [
+        [undefined, 200, null, clip], ["bytes=2-5", 206, "bytes 2-5/12", clip.subarray(2, 6)],
+        ["bytes=-3", 206, "bytes 9-11/12", clip.subarray(9)], ["bytes=10-", 206, "bytes 10-11/12", clip.subarray(10)],
+        ["bytes=10-20", 206, "bytes 10-11/12", clip.subarray(10)],
+        ...["bytes=12-", "bytes=5-2", "bytes=-0", "bytes=0-1,4-5", "invalid"].map(r => [r, 416, "bytes */12", Buffer.alloc(0)])
+      ]) {
+        const response = await fetch(url, { headers: range ? { Range: range } : {} });
+        assert.equal(response.status, status, range);
+        assert.equal(response.headers.get("content-range"), contentRange);
+        assert.equal(response.headers.get("accept-ranges"), "bytes");
+        assert.equal(response.headers.get("content-type"), "audio/mpeg");
+        assert.equal(response.headers.get("content-length"), String(bytes.length));
+        assert.equal(response.headers.get("cache-control"), "private, max-age=86400, immutable");
+        assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+        assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
+      }
+      librarySuggestions = [];
+      await call("turn", { series, creatorContext, userInput: { freeText: "阿岚出场了。" },
+        modelOverrides: { storyPlanner: { provider: "Qwen", model: "qwen3-vl-plus" } } });
+      const sent = JSON.stringify(requests.at(-1).messages);
+      assert.ok(sent.includes(detail));
+      assert.ok(!sent.includes(clip.toString("base64")) && !sent.includes("样音.mp3"));
+      const { item: cleared } = await call("library/save", { ...record, expectedId: item.id, audioAction: "clear" });
+      for (const missing of [url.replace(item.id, cleared.id), url.replace(item.id, "missing"), url.replace(/series=.*/u, "series=other")]) {
+        const response = await fetch(missing);
+        assert.equal(response.status, 404);
+        assert.deepEqual(await response.json(), { ok: false, error: "未找到这版参考音色" });
+      }
+      assert.deepEqual(Buffer.from(await (await fetch(url)).arrayBuffer()), clip);
     });
     await t.test("通过 HTTP 确认视频梗后可从选图接口读取缩略图，模型只收到采样帧", async () => {
       const source = "视频里拍手迎灯可以作梗。";
@@ -732,4 +803,275 @@ test("同一规划两轮对话与成稿共用云端原片；跨规划隔离，�
   await release;
   assert.equal(sessions.sessions.size, 0);
   assert.deepEqual(deleted.slice(-2), [file.name, file.name]);
+});
+
+test("AI 批量出选题：模型 Schema 兼容、去重重试、演示模式、圣经 HTTP 持久化与实时 /topics 路由", async (t) => {
+  assert.doesNotMatch(DIRECTOR_PLAN_TOPICS_SYSTEM_PROMPT, /一条走字面规则卡 Bug|空白圆圈眼/u);
+  assert.match(DIRECTOR_PLAN_TOPICS_SYSTEM_PROMPT, /聚焦 2–3 位核心人物/u);
+  const turnPromptText = directorPlanTurnPrompt({
+    creatorContext,
+    planState: createEmptyDirectorPlanState(),
+    history: [],
+    userInput: { freeText: "星找小姨银狼泡奶", answers: [] }
+  });
+  assert.match(turnPromptText, /聚焦 2–3 位核心人物/u);
+  const draftPromptText = directorPlanDraftPrompt({ creatorContext, planState: createEmptyDirectorPlanState() });
+  assert.doesNotMatch(draftPromptText, /默剧萌拍与贴身互动/u);
+  assert.doesNotMatch(draftPromptText, /打破公式化结尾/u);
+  const topicsPromptText = directorPlanTopicsPrompt({ creatorContext, count: 4 });
+  assert.match(topicsPromptText, /180 字内/u);
+  assert.match(topicsPromptText, /220 字内/u);
+
+  const topicsSchema = directorPlanTopicsModelSchema();
+  assert.equal(topicsSchema.$schema, undefined);
+  assert.equal(topicsSchema.properties.topics.items.properties.title.pattern, undefined);
+  assert.equal(topicsSchema.properties.topics.items.properties.title.minLength, 1);
+
+  const demoWorkflow = new WorkflowService({
+    clients: {},
+    stageDefaults: { storyPlanner: { provider: "MiMo", model: "mimo-v2.6-pro", maxCompletionTokens: 32768 } }
+  });
+  const demoTopics = await demoWorkflow.createDirectorPlanTopics({
+    creatorContext,
+    count: 3,
+    excludeTitles: ["阿岚：我只是严格按规矩办事！"]
+  });
+  assert.equal(demoTopics.metadata.storyPlanner.providerCalls, 0);
+  assert.equal(demoTopics.topics.length, 3);
+  assert.ok(!demoTopics.topics.some(item => item.title.includes("严格按规矩办事")));
+
+  const validTopics = [
+    {
+      id: "T1",
+      title: "阿岚：这把伞绝对不会漏雨",
+      tagline: "嘴硬坚称自己修的雨伞天下第一，结果一出门反成移动花洒",
+      openingHook: "门刚打开雨水顺伞骨灌进阿岚衣领，她面不改色说只是微风",
+      coreConflict: "邻居家小猫撑荷叶从旁优雅走过，形成鲜明对照",
+      endingTwist: "回家把伞收进门槛桶，桶里积水反而喷湿干毛巾",
+      cast: ["阿岚", "小猫"],
+      estimatedSeconds: 65,
+      narrativeMode: "dramatic"
+    },
+    {
+      id: "T2",
+      title: "门灯半夜自动给外卖员鞠躬",
+      tagline: "修错传感器的门灯见到提袋就闪烁行礼，引发整栋楼误会",
+      openingHook: "深夜楼道黑灯瞎火，门灯突然咔哒一亮开始九十度点闪",
+      coreConflict: "外卖小哥以为闹鬼当场放下宵夜狂奔下楼",
+      endingTwist: "阿岚穿着睡衣出来顺手拿走宵夜以为是门灯送的福利",
+      cast: ["阿岚", "外卖员"],
+      estimatedSeconds: 70,
+      narrativeMode: "slice_of_life"
+    }
+  ];
+
+  // 重复标题时触发 1 次诊断重试并成功通过
+  const { workflow, requests } = liveWorkflow([
+    { topics: [validTopics[0], { ...validTopics[1], title: validTopics[0].title }] },
+    { topics: validTopics }
+  ], { provider: "Gemini", model: "gemini-4-argon", thinkingLevel: "medium" });
+
+  const retried = await workflow.createDirectorPlanTopics({ creatorContext, count: 2 });
+  assert.equal(retried.topics.length, 2);
+  assert.equal(retried.metadata.storyPlanner.providerCalls, 2);
+  assert.equal(requests[0].thinkingLevel, "medium");
+  assert.match(requests[1].prompt, /重复/u);
+
+  // 启动隔离 server 验证 /series/style-bible 与 /topics HTTP 往返
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "dp-topics-server-"));
+  const stateDir = path.join(tmpDir, "state");
+  const mockLlm = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.end(`data: ${JSON.stringify({ choices: [{ delta: { content: JSON.stringify({ topics: validTopics }) }, finish_reason: "stop" }], usage: { prompt_tokens: 15, completion_tokens: 25, total_tokens: 40 } })}\n\ndata: [DONE]\n\n`);
+  });
+  await new Promise(resolve => mockLlm.listen(0, "127.0.0.1", resolve));
+  const mockPort = mockLlm.address().port;
+  const reservation = http.createServer();
+  const port = await new Promise(resolve => reservation.listen(0, "127.0.0.1", () => resolve(reservation.address().port)));
+  await new Promise(resolve => reservation.close(resolve));
+  const wfTmp = new WorkflowService();
+
+  let serverProc = null;
+  let logs = "";
+  try {
+    serverProc = spawn(process.execPath, ["--use-env-proxy", "server.js"], {
+      cwd: path.resolve(import.meta.dirname, ".."),
+      env: {
+        ...process.env,
+        PORT: String(port),
+        QWEN_BASE_URL: `http://127.0.0.1:${mockPort}/v1`,
+        QWEN_API_KEY: "fixture-key",
+        MIMO_BASE_URL: "", DEFAULT_LLM_PROVIDER: "", DEFAULT_IMAGE_PROVIDER: "", DEFAULT_SHOT_VIDEO_PROVIDER: "",
+        DEEPSEEK_API_KEY: "", CLAUDE_API_KEY: "", GEMINI_API_KEY: "", GEMINI_IMAGE_API_KEY: "",
+        JIMENG_API_KEY: "", MINIMAX_API_KEY: "", SEEDANCE_API_KEY: "", KLING_API_KEY: "",
+        WORKFLOW_PRODUCTION_STATE_DIR: stateDir,
+        WORKFLOW_GROUNDING_KEY: wfTmp.groundingKey.toString("hex"),
+        WORKFLOW_CHARACTER_BOUNDARY_KEY: wfTmp.characterBoundaryKey.toString("hex"),
+        STAGE_MODEL_OUTPUT_LOG_DIR: path.join(tmpDir, "logs/stages")
+      },
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+    serverProc.stdout.on("data", (d) => { logs += d; });
+    serverProc.stderr.on("data", (d) => { logs += d; });
+    const base = `http://127.0.0.1:${port}`;
+    for (let i = 0; i < 100; i++) {
+      if (serverProc.exitCode !== null) throw new Error(logs);
+      try {
+        const health = await fetch(base + "/api/health");
+        if (health.ok) break;
+      } catch {}
+      await new Promise(r => setTimeout(r, 50));
+    }
+
+    const preset = BUILTIN_STYLE_BIBLE_PRESETS[0];
+    const sbSet = await fetch(base + "/api/director-agent/plan/series/style-bible", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        series: "测试圣经系列",
+        styleBible: { presetId: preset.id, title: preset.title, content: preset.content, enabled: true }
+      })
+    });
+    assert.equal(sbSet.status, 200);
+    const sbJson = await sbSet.json();
+    assert.equal(sbJson.styleBible.title, preset.title);
+
+    const sbBad = await fetch(base + "/api/director-agent/plan/series/style-bible", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ series: "测试圣经系列", styleBible: { title: "", content: "x" } })
+    });
+    assert.equal(sbBad.status, 400);
+
+    const topicsRes = await fetch(base + "/api/director-agent/plan/topics", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ series: "测试圣经系列", creatorContext, count: 2 })
+    });
+    assert.equal(topicsRes.status, 200);
+    const topicsJson = await topicsRes.json();
+    assert.equal(topicsJson.ok, true);
+    assert.equal(topicsJson.result.topics.length, 2);
+    assert.equal(topicsJson.result.styleBible.title, preset.title);
+
+    const topicsBad = await fetch(base + "/api/director-agent/plan/topics", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ series: "测试圣经系列", creatorContext, count: 9 })
+    });
+    assert.equal(topicsBad.status, 400);
+  } finally {
+    serverProc?.kill("SIGTERM");
+    mockLlm.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("系列梗工坊 /api/director-agent/plan/library/meme-research：参数校验、演示模式、Gemini 联网 Grounding 与非 Gemini 诚实降级", async t => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "mimo-meme-research-"));
+  t.after(() => fs.rm(tmpDir, { recursive: true, force: true }));
+  const { DirectorPlanLibrary } = await import("../src/director-plan-library.js");
+  const lib = new DirectorPlanLibrary(path.join(tmpDir, "library.sqlite"), "test-secret");
+  await lib.save({ series: "星铁", kind: "character", subject: "刃", facet: "默认形象", detail: "沉默严肃的二舅", aliases: ["刀哥"] });
+
+  const demoWf = new WorkflowService({ directorPlanLibrary: lib, clients: {} });
+  await assert.rejects(() => demoWf.researchDirectorPlanMeme({ query: "" }), InputError);
+  await assert.rejects(() => demoWf.researchDirectorPlanMeme({ query: "寿来", unknownField: 1 }), InputError);
+
+  const demo = await demoWf.researchDirectorPlanMeme({ series: "星铁", query: "寿来", hint: "给肥猫称重" });
+  assert.equal(demo.metadata.storyPlanner.providerCalls, 0);
+  assert.equal(demo.grounding.searched, false);
+  assert.equal(demo.grounding.grounded, false);
+  assert.ok(demo.research.variants.length >= 2);
+  assert.ok(demo.research.pattern.includes("寿来"));
+
+  const sampleResearch = {
+    subject: "寿来",
+    origin: "网络二创与谐音召唤梗",
+    meaning: "用肃杀庄重的召唤口吻祈求一件日常小愿望",
+    pattern: "「X来！」——同音替字 + 严肃召唤语气配日常小愿望",
+    scene: "称重、抽卡、催泡奶等有执念的日常场面",
+    detail: "刃盯着电子秤严肃低喝一声「瘦来！」，结果数字反涨半斤。",
+    terms: ["称重", "谐音", "许愿"],
+    url: "https://vertexaisearch.cloud.google.com/grounding-api-redirect/ephemeral-token",
+    knownVariants: ["瘦来！", "财来！"],
+    variants: [
+      { name: "瘦来！", axis: "谐音替字", angle: "刃帮肥猫称重", delivery: "刃严肃低喝「瘦来！」，电子秤立刻往上蹦了两格。" },
+      { name: "奶来！", axis: "人设错位", angle: "幼年星找银狼泡奶", delivery: "星抱空奶瓶一本正经大喊「奶来！」。" }
+    ]
+  };
+
+  // Gemini 分支：必须开启 googleSearch 并回传真实 grounding 来源，且 prompt 携带系列人物
+  const geminiReqs = [];
+  const geminiWf = new WorkflowService({
+    directorPlanLibrary: lib,
+    clients: {
+      Gemini: {
+        async requestCompletion(req) {
+          geminiReqs.push(req);
+          req.onGrounding?.({
+            webSearchQueries: ["寿来 梗 出处"],
+            sources: [{ title: "寿来梗百科", uri: "https://example.com/shoulai" }]
+          });
+          return { content: JSON.stringify(sampleResearch), finishReason: "stop" };
+        }
+      }
+    },
+    stageDefaults: {
+      storyPlanner: { provider: "Gemini", model: GEMINI_4_STAGE_DEFAULTS.storyPlanner.model, thinkingLevel: "high", maxCompletionTokens: 16384 }
+    }
+  });
+  const gemOut = await geminiWf.researchDirectorPlanMeme({ series: "星铁", query: "寿来", hint: "肥猫称重" });
+  assert.equal(geminiReqs[0].googleSearch, true);
+  assert.equal(geminiReqs[0].thinkingLevel, "medium", "查梗应将 high 上限收口到 medium 以保响应轻快");
+  assert.ok(geminiReqs[0].prompt.includes("沉默严肃的二舅"));
+  assert.equal(gemOut.grounding.searched, true);
+  assert.equal(gemOut.grounding.grounded, true);
+  assert.deepEqual(gemOut.grounding.queries, ["寿来 梗 出处"]);
+  assert.equal(gemOut.grounding.sources[0].uri, "https://example.com/shoulai");
+  assert.equal(gemOut.research.url, "", "临时 vertexaisearch 跳转链接不写入持久化 url 字段");
+  assert.equal(gemOut.research.variants[0].name, "瘦来！");
+
+  // 非 Gemini 分支：不得发 googleSearch，也不得伪装已联网核验
+  const qwenReqs = [];
+  const qwenWf = new WorkflowService({
+    directorPlanLibrary: lib,
+    clients: {
+      Qwen: {
+        async requestCompletion(req) {
+          qwenReqs.push(req);
+          return { content: JSON.stringify(sampleResearch), finishReason: "stop" };
+        }
+      }
+    },
+    stageDefaults: {
+      storyPlanner: { provider: "Qwen", model: "qwen3.7-max", maxCompletionTokens: 16384 }
+    }
+  });
+  const qwenOut = await qwenWf.researchDirectorPlanMeme({ series: "星铁", query: "寿来" });
+  assert.equal(qwenReqs[0].googleSearch, undefined);
+  assert.equal(qwenOut.grounding.searched, false);
+  assert.equal(qwenOut.grounding.grounded, false);
+  assert.match(qwenOut.grounding.notice, /不支持联网搜索/u);
+});
+
+test("45 集喜剧机关卡精炼注入构思三入口（查梗/选题/Turn），不污染成稿硬规则且保留生活片段豁免", async () => {
+  const { COMEDY_PLOT_ENGINES, COMEDY_PLOT_ENGINES_BRIEF } = await import("../src/director-plan-comedy-engines.js");
+  const { directorPlanMemeResearchPrompt } = await import("../src/director-plan-meme-research.js");
+  assert.equal(COMEDY_PLOT_ENGINES.length, 6);
+  assert.ok(COMEDY_PLOT_ENGINES_BRIEF.length > 300 && COMEDY_PLOT_ENGINES_BRIEF.length <= 900, `长度应精炼控制，实测 ${COMEDY_PLOT_ENGINES_BRIEF.length}`);
+  for (const kw of ["暗箱假成功与延迟揭底", "单线程直球与字面卡 Bug", "空耳传话与自证预言", "死撑嘴硬与客观铁证打脸", "善意撒谎与甜蜜反噬", "A/B 对照抄作业崩坏", "台词极短"]) {
+    assert.ok(COMEDY_PLOT_ENGINES_BRIEF.includes(kw), kw);
+  }
+  const researchPrompt = directorPlanMemeResearchPrompt({ query: "寿来", webSearchEnabled: true });
+  assert.ok(researchPrompt.includes("暗箱假成功与延迟揭底"));
+  const turnPrompt = directorPlanTurnPrompt({ creatorContext, planState: createEmptyDirectorPlanState(), history: [], userInput: { freeText: "想用寿来写一集", answers: [] } });
+  assert.ok(turnPrompt.includes("暗箱假成功与延迟揭底"));
+  assert.ok(turnPrompt.includes("slice_of_life") && turnPrompt.includes("不必强套复杂反转"));
+  const topicsPrompt = directorPlanTopicsPrompt({ creatorContext, count: 4 });
+  assert.ok(topicsPrompt.includes("暗箱假成功与延迟揭底"));
+  const draftPrompt = directorPlanDraftPrompt({ creatorContext, planState: createEmptyDirectorPlanState() });
+  assert.ok(!draftPrompt.includes("暗箱假成功与延迟揭底"), "成稿硬规则保持精炼，不重复堆叠构思机关卡");
 });

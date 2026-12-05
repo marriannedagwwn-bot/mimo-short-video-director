@@ -1,0 +1,569 @@
+[
+  {
+    "repo": "lightx2v/Minimax-h3-Turbo",
+    "revision": "ff0edf44b7a96e1b1b4a0c84287dfe9f6a7d133e",
+    "source": "minimax_h3_ref2v_turbo_8step_v1.1_768p_comfyui_bf16.safetensors",
+    "target": "models/loras/minimax_h3_ref2v_turbo_8step_v1.1_768p_comfyui_bf16.safetensors",
+    "size": 1956193000,
+    "digest": "e56863a7524e0300729cbb7b64cc8b548d90698c1abbf7d83898b0122fbe1e81",
+    "algorithm": "sha256"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "audio_scheduler/scheduler_config.json",
+    "target": "lightx2v/model/audio_scheduler/scheduler_config.json",
+    "size": 96,
+    "digest": "28a3d4ed602d925031c7e5d6eeb07df8958ff0f1",
+    "algorithm": "gitblob"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "scheduler/scheduler_config.json",
+    "target": "lightx2v/model/scheduler/scheduler_config.json",
+    "size": 97,
+    "digest": "1d44f95b955a648ad4fab455e4fe11053888c30b",
+    "algorithm": "gitblob"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "processor/video_preprocessor_config.json",
+    "target": "lightx2v/model/processor/video_preprocessor_config.json",
+    "size": 385,
+    "digest": "3ba673a5ad7d4d13f54155ecd38b2a94a6dac8fe",
+    "algorithm": "gitblob"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "text_encoder/video_preprocessor_config.json",
+    "target": "lightx2v/model/text_encoder/video_preprocessor_config.json",
+    "size": 385,
+    "digest": "3ba673a5ad7d4d13f54155ecd38b2a94a6dac8fe",
+    "algorithm": "gitblob"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "processor/preprocessor_config.json",
+    "target": "lightx2v/model/processor/preprocessor_config.json",
+    "size": 390,
+    "digest": "2ea84a437d448ff71b08df68fdd949d5cc4ebb64",
+    "algorithm": "gitblob"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "text_encoder/preprocessor_config.json",
+    "target": "lightx2v/model/text_encoder/preprocessor_config.json",
+    "size": 390,
+    "digest": "2ea84a437d448ff71b08df68fdd949d5cc4ebb64",
+    "algorithm": "gitblob"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "transformer_ref/config.json",
+    "target": "lightx2v/model/transformer_ref/config.json",
+    "size": 546,
+    "digest": "c251a4133c81852a150c6668a570e142dc776b6e",
+    "algorithm": "gitblob"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "text_encoder/config.json",
+    "target": "lightx2v/model/text_encoder/config.json",
+    "size": 1474,
+    "digest": "29e925092dee9f14278c53e7e7d876cea8a997bc",
+    "algorithm": "gitblob"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "vae/config.json",
+    "target": "lightx2v/model/vae/config.json",
+    "size": 2011,
+    "digest": "ed4874a5886972f4029fcd99cbbe72de0177b2c9",
+    "algorithm": "gitblob"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "audio_vae/config.json",
+    "target": "lightx2v/model/audio_vae/config.json",
+    "size": 2271,
+    "digest": "15df6fe0b288b260dca0f2aebf1cd81334d77e96",
+    "algorithm": "gitblob"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "model_index.json",
+    "target": "lightx2v/model/model_index.json",
+    "size": 2936,
+    "digest": "454be19164878173a962c39c81633e4377880fca",
+    "algorithm": "gitblob"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "processor/chat_template.json",
+    "target": "lightx2v/model/processor/chat_template.json",
+    "size": 5499,
+    "digest": "1081bacf1af7c7c6de4a585ce02cd0fd34e382da",
+    "algorithm": "gitblob"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "text_encoder/chat_template.json",
+    "target": "lightx2v/model/text_encoder/chat_template.json",
+    "size": 5499,
+    "digest": "1081bacf1af7c7c6de4a585ce02cd0fd34e382da",
+    "algorithm": "gitblob"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "processor/tokenizer_config.json",
+    "target": "lightx2v/model/processor/tokenizer_config.json",
+    "size": 11003,
+    "digest": "204d76f78dac6dedc820418c30bf01145de78a21",
+    "algorithm": "gitblob"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "text_encoder/tokenizer_config.json",
+    "target": "lightx2v/model/text_encoder/tokenizer_config.json",
+    "size": 11003,
+    "digest": "204d76f78dac6dedc820418c30bf01145de78a21",
+    "algorithm": "gitblob"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "tokenizer/tokenizer_config.json",
+    "target": "lightx2v/model/tokenizer/tokenizer_config.json",
+    "size": 11003,
+    "digest": "204d76f78dac6dedc820418c30bf01145de78a21",
+    "algorithm": "gitblob"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "LICENSE",
+    "target": "lightx2v/model/LICENSE",
+    "size": 17604,
+    "digest": "c389b45855337ccec8ddeb389f4fe902abcd0b19",
+    "algorithm": "gitblob"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "transformer_ref/diffusion_pytorch_model.safetensors.index.json",
+    "target": "lightx2v/model/transformer_ref/diffusion_pytorch_model.safetensors.index.json",
+    "size": 64488,
+    "digest": "da038def25abb5a5e4be509816ee55a0b7105e09",
+    "algorithm": "gitblob"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "vae/diffusion_pytorch_model.safetensors.index.json",
+    "target": "lightx2v/model/vae/diffusion_pytorch_model.safetensors.index.json",
+    "size": 74228,
+    "digest": "05dfb255c44daa4f1ac487f57f18210fa5c19439",
+    "algorithm": "gitblob"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "text_encoder/model.safetensors.index.json",
+    "target": "lightx2v/model/text_encoder/model.safetensors.index.json",
+    "size": 97831,
+    "digest": "b7f68f12031a25c81d72d46a284fe9e1daa448b8",
+    "algorithm": "gitblob"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "processor/merges.txt",
+    "target": "lightx2v/model/processor/merges.txt",
+    "size": 1671839,
+    "digest": "20024bfe7c83998e9aeaf98a0cd6a2ce6306c2f0",
+    "algorithm": "gitblob"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "text_encoder/merges.txt",
+    "target": "lightx2v/model/text_encoder/merges.txt",
+    "size": 1671839,
+    "digest": "20024bfe7c83998e9aeaf98a0cd6a2ce6306c2f0",
+    "algorithm": "gitblob"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "tokenizer/merges.txt",
+    "target": "lightx2v/model/tokenizer/merges.txt",
+    "size": 1671839,
+    "digest": "20024bfe7c83998e9aeaf98a0cd6a2ce6306c2f0",
+    "algorithm": "gitblob"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "processor/vocab.json",
+    "target": "lightx2v/model/processor/vocab.json",
+    "size": 2776833,
+    "digest": "4783fe10ac3adce15ac8f358ef5462739852c569",
+    "algorithm": "gitblob"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "text_encoder/vocab.json",
+    "target": "lightx2v/model/text_encoder/vocab.json",
+    "size": 2776833,
+    "digest": "4783fe10ac3adce15ac8f358ef5462739852c569",
+    "algorithm": "gitblob"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "tokenizer/vocab.json",
+    "target": "lightx2v/model/tokenizer/vocab.json",
+    "size": 2776833,
+    "digest": "4783fe10ac3adce15ac8f358ef5462739852c569",
+    "algorithm": "gitblob"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "processor/tokenizer.json",
+    "target": "lightx2v/model/processor/tokenizer.json",
+    "size": 7032403,
+    "digest": "c6cc1014128b19d1fc46b1d30a23e3b1d35db421",
+    "algorithm": "gitblob"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "text_encoder/tokenizer.json",
+    "target": "lightx2v/model/text_encoder/tokenizer.json",
+    "size": 7032403,
+    "digest": "c6cc1014128b19d1fc46b1d30a23e3b1d35db421",
+    "algorithm": "gitblob"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "tokenizer/tokenizer.json",
+    "target": "lightx2v/model/tokenizer/tokenizer.json",
+    "size": 7032403,
+    "digest": "c6cc1014128b19d1fc46b1d30a23e3b1d35db421",
+    "algorithm": "gitblob"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "vae/diffusion_pytorch_model-00003-of-00003.safetensors",
+    "target": "lightx2v/model/vae/diffusion_pytorch_model-00003-of-00003.safetensors",
+    "size": 398539336,
+    "digest": "c05d6ac4b1a33de372799d708531da6320f6a3ce6d1ce6d895e770988e004a39",
+    "algorithm": "sha256"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "audio_vae/diffusion_pytorch_model.safetensors",
+    "target": "lightx2v/model/audio_vae/diffusion_pytorch_model.safetensors",
+    "size": 605429340,
+    "digest": "52c59e67ba8de5477c81bfbced0327aabf500f1bfdeefd5ee754529241cb26cb",
+    "algorithm": "sha256"
+  },
+  {
+    "repo": "lightx2v/Minimax-h3-Turbo",
+    "revision": "ff0edf44b7a96e1b1b4a0c84287dfe9f6a7d133e",
+    "source": "minimax_h3_ref2v_turbo_8step_v1.1_768p_bf16.safetensors",
+    "target": "lightx2v/loras/minimax_h3_ref2v_turbo_8step_v1.1_768p_bf16.safetensors",
+    "size": 1383677808,
+    "digest": "46c64fc94509489f18dd1f545172e30c8df7d4cc50a30e96744409b4288c937d",
+    "algorithm": "sha256"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "text_encoder/model-00014-of-00014.safetensors",
+    "target": "lightx2v/model/text_encoder/model-00014-of-00014.safetensors",
+    "size": 3270697008,
+    "digest": "e45b6c9998c77ee5a6577f9f47bc76416c1d4d387169e50c4c9d3134ea51b13b",
+    "algorithm": "sha256"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "transformer_ref/diffusion_pytorch_model-00004-of-00014.safetensors",
+    "target": "lightx2v/model/transformer_ref/diffusion_pytorch_model-00004-of-00014.safetensors",
+    "size": 4567069608,
+    "digest": "12d92f2975cfd5c5b786126385c52e5bf64884d4b4d6e60c3ef5d857c3f7469f",
+    "algorithm": "sha256"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "transformer_ref/diffusion_pytorch_model-00007-of-00014.safetensors",
+    "target": "lightx2v/model/transformer_ref/diffusion_pytorch_model-00007-of-00014.safetensors",
+    "size": 4567069608,
+    "digest": "b96395261359937c00fb42f4eb29306dc59b1a3368eeba52af4fb66e3e142c69",
+    "algorithm": "sha256"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "transformer_ref/diffusion_pytorch_model-00010-of-00014.safetensors",
+    "target": "lightx2v/model/transformer_ref/diffusion_pytorch_model-00010-of-00014.safetensors",
+    "size": 4567069608,
+    "digest": "f8710775cf3413670edd7e23861b650a3431a71a6cc14cb1080623ab6b052385",
+    "algorithm": "sha256"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "transformer_ref/diffusion_pytorch_model-00013-of-00014.safetensors",
+    "target": "lightx2v/model/transformer_ref/diffusion_pytorch_model-00013-of-00014.safetensors",
+    "size": 4567069608,
+    "digest": "1e12083b1875678f7414ff55b09cd8bb1c30b861243f9bb7ff1e75b6ad3f1bdc",
+    "algorithm": "sha256"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "transformer_ref/diffusion_pytorch_model-00014-of-00014.safetensors",
+    "target": "lightx2v/model/transformer_ref/diffusion_pytorch_model-00014-of-00014.safetensors",
+    "size": 4644161920,
+    "digest": "b340f44b5690cc745d48ae399381ec15b26a4fe25d483f677ccb4960dadb50d4",
+    "algorithm": "sha256"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "transformer_ref/diffusion_pytorch_model-00002-of-00014.safetensors",
+    "target": "lightx2v/model/transformer_ref/diffusion_pytorch_model-00002-of-00014.safetensors",
+    "size": 4702158032,
+    "digest": "1638ae1dc8ae26c4ba43ad28a6d851ad8983847324bb2b468719c7c81f219706",
+    "algorithm": "sha256"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "transformer_ref/diffusion_pytorch_model-00005-of-00014.safetensors",
+    "target": "lightx2v/model/transformer_ref/diffusion_pytorch_model-00005-of-00014.safetensors",
+    "size": 4702158080,
+    "digest": "304d41ce03d59ac94bceb055935bf4e034df0badf8b0df4ded327c08a288a4cc",
+    "algorithm": "sha256"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "transformer_ref/diffusion_pytorch_model-00008-of-00014.safetensors",
+    "target": "lightx2v/model/transformer_ref/diffusion_pytorch_model-00008-of-00014.safetensors",
+    "size": 4702158080,
+    "digest": "1897a6bf3b4fc834bb82d73ca02a7afc7d38c07f50ec5382cd54cd2f91b604d1",
+    "algorithm": "sha256"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "transformer_ref/diffusion_pytorch_model-00011-of-00014.safetensors",
+    "target": "lightx2v/model/transformer_ref/diffusion_pytorch_model-00011-of-00014.safetensors",
+    "size": 4702158080,
+    "digest": "9e18acc09f84edb5b34df9628efa15cfcab8bb76e8e20c1c2e979a107a0f7215",
+    "algorithm": "sha256"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "transformer_ref/diffusion_pytorch_model-00001-of-00014.safetensors",
+    "target": "lightx2v/model/transformer_ref/diffusion_pytorch_model-00001-of-00014.safetensors",
+    "size": 4825958704,
+    "digest": "7a3fcad885f51560e550b2e84c9a8d8b35e62996cfd9076937e992bd23478df9",
+    "algorithm": "sha256"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "text_encoder/model-00002-of-00014.safetensors",
+    "target": "lightx2v/model/text_encoder/model-00002-of-00014.safetensors",
+    "size": 4875990528,
+    "digest": "d8bb44b4ff303fe76fe9e894022fb3dc71b15a2e716592790fe0e3c3e60478fa",
+    "algorithm": "sha256"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "text_encoder/model-00003-of-00014.safetensors",
+    "target": "lightx2v/model/text_encoder/model-00003-of-00014.safetensors",
+    "size": 4875990552,
+    "digest": "54f22e8b3168f8dc962fac0d313607ebf52a12b433d4cf3098a0d82d9f042940",
+    "algorithm": "sha256"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "text_encoder/model-00004-of-00014.safetensors",
+    "target": "lightx2v/model/text_encoder/model-00004-of-00014.safetensors",
+    "size": 4875990584,
+    "digest": "ad09c74d3c13ee29b5d0d84548fd8a3424a651564eaccd519946c296e59c557f",
+    "algorithm": "sha256"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "text_encoder/model-00005-of-00014.safetensors",
+    "target": "lightx2v/model/text_encoder/model-00005-of-00014.safetensors",
+    "size": 4875990584,
+    "digest": "fc993c8a0e2a5b0570f383e1a95dc3a1281d1b224b6f3ee908f4827941e1dfc2",
+    "algorithm": "sha256"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "text_encoder/model-00006-of-00014.safetensors",
+    "target": "lightx2v/model/text_encoder/model-00006-of-00014.safetensors",
+    "size": 4875990584,
+    "digest": "82f05620d1f718a90c362b221d6a184ff1a0f53301d706882d3df49695fa1974",
+    "algorithm": "sha256"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "text_encoder/model-00007-of-00014.safetensors",
+    "target": "lightx2v/model/text_encoder/model-00007-of-00014.safetensors",
+    "size": 4875990584,
+    "digest": "fb91da8cb01ff4de3eef0eab1c3e769a734b3a1aafc61734068638a0d6c86934",
+    "algorithm": "sha256"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "text_encoder/model-00008-of-00014.safetensors",
+    "target": "lightx2v/model/text_encoder/model-00008-of-00014.safetensors",
+    "size": 4875990584,
+    "digest": "431ca56535c8781944ce3801f5eb61c45531e853ecc5846d936ebaf4761b764f",
+    "algorithm": "sha256"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "text_encoder/model-00009-of-00014.safetensors",
+    "target": "lightx2v/model/text_encoder/model-00009-of-00014.safetensors",
+    "size": 4875990584,
+    "digest": "3825e3f4302f4d2f7d76aa7430d2ce0864fde6b9e540a5806bf0d8e38e4d9f47",
+    "algorithm": "sha256"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "text_encoder/model-00010-of-00014.safetensors",
+    "target": "lightx2v/model/text_encoder/model-00010-of-00014.safetensors",
+    "size": 4875990584,
+    "digest": "aded5a4d1d5e22dbd8b6f79266b6eb88c840411b09527c53917a1419ace22e2f",
+    "algorithm": "sha256"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "text_encoder/model-00011-of-00014.safetensors",
+    "target": "lightx2v/model/text_encoder/model-00011-of-00014.safetensors",
+    "size": 4875990584,
+    "digest": "3820ffe8d8d6477f6fe8d614ef3c87abb264ee39accebf43a1507b970d80946f",
+    "algorithm": "sha256"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "text_encoder/model-00012-of-00014.safetensors",
+    "target": "lightx2v/model/text_encoder/model-00012-of-00014.safetensors",
+    "size": 4875990584,
+    "digest": "05ad2d08ce71963121c9b03f1d9ec5d7641052f4b23c6c12b80d71065eb8e98e",
+    "algorithm": "sha256"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "text_encoder/model-00013-of-00014.safetensors",
+    "target": "lightx2v/model/text_encoder/model-00013-of-00014.safetensors",
+    "size": 4875990584,
+    "digest": "b64f2289871261fdd1abbd3b78bcd66011b341de3dc8eeb2ed1a473ee7c8d95c",
+    "algorithm": "sha256"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "text_encoder/model-00001-of-00014.safetensors",
+    "target": "lightx2v/model/text_encoder/model-00001-of-00014.safetensors",
+    "size": 4932328944,
+    "digest": "6b9dfbc930e505402ae9d7e5091a9d7d656cda5f34614f01cfe70bfb0cca27cb",
+    "algorithm": "sha256"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "transformer_ref/diffusion_pytorch_model-00003-of-00014.safetensors",
+    "target": "lightx2v/model/transformer_ref/diffusion_pytorch_model-00003-of-00014.safetensors",
+    "size": 4933368192,
+    "digest": "1ef3c4954ffe5a664c2e3028e2a3241190d9c159dce6ba1136002c6af1db5353",
+    "algorithm": "sha256"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "transformer_ref/diffusion_pytorch_model-00006-of-00014.safetensors",
+    "target": "lightx2v/model/transformer_ref/diffusion_pytorch_model-00006-of-00014.safetensors",
+    "size": 4933368232,
+    "digest": "12a134b7c76d86edbe8fa2dc315f6cdaf4e1aca1b6ea4dfe4cad92df03d42eeb",
+    "algorithm": "sha256"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "transformer_ref/diffusion_pytorch_model-00009-of-00014.safetensors",
+    "target": "lightx2v/model/transformer_ref/diffusion_pytorch_model-00009-of-00014.safetensors",
+    "size": 4933368232,
+    "digest": "edfb38235adc96b99f55a401849befce59075a745e99c2d8c63ff358dd36443d",
+    "algorithm": "sha256"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "transformer_ref/diffusion_pytorch_model-00012-of-00014.safetensors",
+    "target": "lightx2v/model/transformer_ref/diffusion_pytorch_model-00012-of-00014.safetensors",
+    "size": 4933368232,
+    "digest": "ea2e18228f8bdba1a4e0f32b155e4586df055997c45356213d05b971ba13e2f4",
+    "algorithm": "sha256"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "vae/diffusion_pytorch_model-00002-of-00003.safetensors",
+    "target": "lightx2v/model/vae/diffusion_pytorch_model-00002-of-00003.safetensors",
+    "size": 4955986528,
+    "digest": "2e05e8bc23fa4071043e17fd242be8acd0685e781a43987432b2eae925be4198",
+    "algorithm": "sha256"
+  },
+  {
+    "repo": "MiniMaxAI/MiniMax-H3",
+    "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+    "source": "vae/diffusion_pytorch_model-00001-of-00003.safetensors",
+    "target": "lightx2v/model/vae/diffusion_pytorch_model-00001-of-00003.safetensors",
+    "size": 5061033024,
+    "digest": "72f4c6be84ac0674f27398cde991dd9d719762f3952c4921aa66b2ce542f6374",
+    "algorithm": "sha256"
+  }
+]

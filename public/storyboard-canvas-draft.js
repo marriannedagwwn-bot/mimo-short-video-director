@@ -1,8 +1,59 @@
+import { isTailDenoiseNode } from "./tail-denoise.js";
+
+export function normalizeCanvasVideoParameters(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const next = {};
+  if (typeof raw.outputAspectRatio === "string" && raw.outputAspectRatio.trim()) {
+    next.outputAspectRatio = raw.outputAspectRatio.trim();
+  }
+  const count = Number(raw.count);
+  if (Number.isInteger(count) && count >= 1 && count <= 4) {
+    next.count = count;
+  }
+  if (raw.resolutions && typeof raw.resolutions === "object" && !Array.isArray(raw.resolutions)) {
+    const resolutions = {};
+    for (const [key, value] of Object.entries(raw.resolutions)) {
+      if (typeof key === "string" && key && typeof value === "string") resolutions[key] = value;
+    }
+    if (Object.keys(resolutions).length) next.resolutions = resolutions;
+  }
+  return Object.keys(next).length ? next : null;
+}
+
+export function mergeCanvasVideoParameters(current, patch = {}) {
+  const base = normalizeCanvasVideoParameters(current) || {};
+  const next = { ...base };
+  if (Object.hasOwn(patch, "outputAspectRatio")) {
+    if (typeof patch.outputAspectRatio === "string" && patch.outputAspectRatio.trim()) {
+      next.outputAspectRatio = patch.outputAspectRatio.trim();
+    } else {
+      delete next.outputAspectRatio;
+    }
+  }
+  if (Object.hasOwn(patch, "count")) {
+    const count = Number(patch.count);
+    if (Number.isInteger(count) && count >= 1 && count <= 4) next.count = count;
+    else delete next.count;
+  }
+  if (Object.hasOwn(patch, "resolutions") && patch.resolutions && typeof patch.resolutions === "object") {
+    const merged = { ...(base.resolutions || {}) };
+    for (const [key, value] of Object.entries(patch.resolutions)) {
+      if (typeof key === "string" && key && typeof value === "string") merged[key] = value;
+    }
+    if (Object.keys(merged).length) next.resolutions = merged;
+    else delete next.resolutions;
+  }
+  return normalizeCanvasVideoParameters(next);
+}
+
 // Only authored data is serialized. Plan reference images are resolved again on mount.
 export function captureCanvas(view, prompts) {
   const camera = view.layoutPreview || view;
+  const videoParameters = normalizeCanvasVideoParameters(view.videoParameters);
   return {schema:1, layoutVersion:2, shotId:view.shotId, deselected:view.deselected === true, materialId:view.materialId || null, tab:view.tab,
     x:camera.x, y:camera.y, scale:camera.scale, viewportWidth:view.viewportWidth, viewportHeight:view.viewportHeight,
+    excludedVoicesByShot:view.excludedVoicesByShot,
+    ...(videoParameters ? { videoParameters } : {}),
     offsets:[...(view.offsets || [])], groups:(view.groups || []).map(ids=>[...ids]), prompts:[...prompts],
     nodes:[...(view.nodes?.values() || [])].map(n => ({
       id:n.id, home:n.home, type:n.type, label:n.label, text:n.text, custom:n.custom,
@@ -12,7 +63,7 @@ export function captureCanvas(view, prompts) {
     }))};
 }
 
-export function restoreCanvas(view, draft, plan, prompts, seed) {
+export function restoreCanvas(view, draft, plan, prompts, seed, legacyTailUrl = () => null) {
   const shots = new Map(plan.shotPlan.map(s => [s.shotId,s]));
   const nodes = new Map();
   const defaults = new Map();
@@ -27,10 +78,18 @@ export function restoreCanvas(view, draft, plan, prompts, seed) {
       nodes.set(n.id, {...original, removed:true, targets:new Set()});
       continue;
     }
-    nodes.set(n.id,{...node,text:n.text,choice:n.choice,asset:n.asset,imageTaskId:n.imageTaskId,imagePrompt:n.imagePrompt, imageParameters:n.imageParameters, imageCandidates:n.imageCandidates,
+    let asset = n.asset;
+    if (!asset && isTailDenoiseNode(n)) {
+      const dataUrl = legacyTailUrl(n.home);
+      if (!dataUrl) continue;
+      asset = {mediaType:"image", source:"upload", name:n.label || "尾帧.png", dataUrl};
+    }
+    nodes.set(n.id,{...node,text:n.text,choice:n.choice,asset,imageTaskId:n.imageTaskId,imagePrompt:n.imagePrompt, imageParameters:n.imageParameters, imageCandidates:n.imageCandidates,
       dx:n.dx,dy:n.dy,targets:new Set(n.targets.filter(id => shots.has(id)))});
 
   }
+  view.excludedVoicesByShot = Object.fromEntries(Object.entries(draft.excludedVoicesByShot || {})
+    .filter(([id, voices]) => shots.has(id) && Array.isArray(voices) && voices.every(v => typeof v === "string")));
   view.nodes = nodes;
   view.compactLayout = draft.layoutVersion === undefined;
   const known = id=>(nodes.has(id) && !nodes.get(id).removed) || shots.has(id);
@@ -44,6 +103,19 @@ export function restoreCanvas(view, draft, plan, prompts, seed) {
     view.materialId = !view.deselected && nodes.has(draft.materialId) && !nodes.get(draft.materialId).removed ? draft.materialId : null;
   }
   for (const [key,value] of draft.prompts) if (shots.has(value.shotId)) prompts.set(key,value);
+  const restoredVideoParams = normalizeCanvasVideoParameters(draft.videoParameters);
+  if (restoredVideoParams) {
+    view.videoParameters = restoredVideoParams;
+  } else {
+    const activePrompt = [...prompts.values()].reverse().find(item => item.shotId === draft.shotId);
+    const legacy = normalizeCanvasVideoParameters({
+      outputAspectRatio: activePrompt?.outputAspectRatio,
+      count: activePrompt?.count > 1 ? activePrompt.count : undefined,
+      resolutions: activePrompt?.resolutions
+    });
+    if (legacy) view.videoParameters = legacy;
+    else delete view.videoParameters;
+  }
 }
 
 export async function canvasRequest(action, input, keepalive = false) {

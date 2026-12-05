@@ -712,3 +712,340 @@ test("视频梗缩略图：controller 透传 thumbnailDataUrl，确认条带 thu
     globalThis.Option = originalOption;
   }
 });
+
+test("人物资料库抽屉：支持「+ 添加参考音色」、上传/清除音色、cards 试听播放器、非人物省略音频字段、常驻切换保留音色", async () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const fieldMap = new Map();
+  const container = createFakeEl("aside");
+  container.querySelector = (sel) => {
+    const m = /^\[data-dpl-field="([^"]+)"\]$/.exec(sel);
+    if (m) return fieldMap.get(m[1]) || null;
+    if (sel === ".dp-lib-scroll") return createFakeEl();
+    return null;
+  };
+  const items = [
+    {
+      id: "c-voice",
+      series: "默认系列",
+      kind: "character",
+      subject: "流萤",
+      facet: "参考音色",
+      detail: "温柔轻快",
+      source: "参考音色",
+      terms: ["温柔"],
+      aliases: ["萤宝"],
+      alwaysInclude: false,
+      imageHash: "",
+      imageName: "",
+      imageUrl: "",
+      audioHash: "ah1",
+      audioName: "firefly.mp3",
+      audioMime: "audio/mpeg",
+      audioDurationSeconds: 4.5,
+      audioSizeBytes: 8000,
+      audioUrl: "/api/director-agent/plan/library/audio/c-voice?series=%E9%BB%98%E8%AE%A4%E7%B3%BB%E5%88%97",
+      deleted: false
+    }
+  ];
+  const savedPayloads = [];
+  const drawer = createPlanLibraryDrawer({
+    container,
+    request: async (route, body) => {
+      if (route.startsWith("library/items")) return { ok: true, series: "默认系列", items };
+      if (route === "library/save") {
+        savedPayloads.push(body);
+        return { ok: true, item: { id: "c-saved", ...body } };
+      }
+      return { ok: true };
+    },
+    getSeries: () => "默认系列",
+    prepareAudioFile: async (file) => ({
+      dataUrl: "data:audio/mpeg;base64,AQID",
+      name: file.name,
+      mimeType: "audio/mpeg",
+      durationSeconds: 3.8,
+      sizeBytes: 1024
+    })
+  });
+  drawer.bind();
+  drawer.open("character");
+  await flush();
+
+  // 分组徽标、按钮、内嵌播放器
+  assert.match(container.innerHTML, /1 段音色 · 1 条/u);
+  assert.match(container.innerHTML, /\+ 添加参考音色/u);
+  assert.match(container.innerHTML, /<audio[^>]+src="\/api\/director-agent\/plan\/library\/audio\/c-voice/u);
+
+  // 点击「+ 添加参考音色」避开已有「参考音色」，预填「参考音色 2」
+  await container.dispatch("click", {
+    target: { closest: () => ({ dataset: { dplAction: "add-voice", dplSubject: "流萤" } }) }
+  });
+  assert.match(container.innerHTML, /value="流萤"/u);
+  assert.match(container.innerHTML, /value="参考音色 2"/u);
+  assert.match(container.innerHTML, /data-dpl-audio-file/u);
+
+  // 上传音频并提交
+  await container.dispatch("change", {
+    target: { dataset: { dplAudioFile: "" }, files: [{ name: "happy.mp3", type: "audio/mpeg" }] }
+  });
+  await flush();
+  assert.match(container.innerHTML, /happy\.mp3/u);
+  assert.match(container.innerHTML, /清除音色/u);
+
+  for (const [k, v] of Object.entries({ kind: "character", subject: "流萤", facet: "参考音色 2", detail: "开心语气", termsText: "开心", aliasesText: "" })) {
+    const f = createFakeEl("input");
+    f.value = v;
+    fieldMap.set(k, f);
+  }
+  await container.dispatch("submit", { target: { dataset: { dplForm: "" } } });
+  await flush();
+  assert.equal(savedPayloads.length, 1);
+  assert.equal(savedPayloads[0].audioAction, "replace");
+  assert.equal(savedPayloads[0].audioDataUrl, "data:audio/mpeg;base64,AQID");
+  assert.equal(savedPayloads[0].audioName, "happy.mp3");
+  assert.equal(savedPayloads[0].audioDurationSeconds, 3.8);
+
+  // 点「设为常驻」时保留已有参考音色
+  await container.dispatch("click", {
+    target: { closest: () => ({ dataset: { dplAction: "toggle-always", dplId: "c-voice" } }) }
+  });
+  await flush();
+  assert.equal(savedPayloads.at(-1).audioAction, "keep");
+
+  // 新建一条并将类别切换为 setting，不应提交任何 audio 字段
+  await container.dispatch("click", {
+    target: { closest: () => ({ dataset: { dplAction: "add-voice", dplSubject: "流萤" } }) }
+  });
+  await container.dispatch("change", {
+    target: { dataset: { dplAudioFile: "" }, files: [{ name: "temp.mp3", type: "audio/mpeg" }] }
+  });
+  await flush();
+  for (const [k, v] of Object.entries({ kind: "setting", subject: "世界规则", facet: "气候", detail: "永昼", termsText: "太阳", aliasesText: "" })) {
+    const f = createFakeEl("input");
+    f.value = v;
+    fieldMap.set(k, f);
+  }
+  await container.dispatch("change", {
+    target: { dataset: { dplField: "kind" }, value: "setting" }
+  });
+  await container.dispatch("submit", { target: { dataset: { dplForm: "" } } });
+  await flush();
+  const settingPayload = savedPayloads.at(-1);
+  assert.equal(settingPayload.kind, "setting");
+  assert.equal("audioAction" in settingPayload, false);
+  assert.equal("audioDataUrl" in settingPayload, false);
+});
+
+test("风格圣经抽屉 Tab 与快捷开关：一键启用内置圣经、本集暂停透传 disableStyleBible、默认不污染 libraryControl", async () => {
+  const dom = new Map();
+  const find = (sel) => {
+    if (!dom.has(sel)) dom.set(sel, createFakeEl());
+    return dom.get(sel);
+  };
+  const preset = {
+    id: "comedy-contrast-45ep",
+    title: "45 集高反差轻喜剧圣经（盲评 9.1 分）",
+    summary: "通用喜剧语法",
+    content: "前5秒立钩，结尾回旋镖。"
+  };
+  let savedBible = null;
+  const requests = [];
+  const originalFetch = globalThis.fetch;
+  const originalOption = globalThis.Option;
+  globalThis.Option = function Option(text, value) { return { text, value }; };
+  globalThis.fetch = async (url, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : null;
+    requests.push({ url, body });
+    if (url.endsWith("/series") && !body) {
+      return {
+        ok: true,
+        json: async () => ({
+          ok: true,
+          series: ["默认系列"],
+          meta: { 默认系列: { counts: { character: 0, setting: 0, meme: 0 }, profile: null } },
+          styleBibles: savedBible ? { 默认系列: savedBible } : {},
+          styleBiblePresets: [preset]
+        })
+      };
+    }
+    if (url.endsWith("/series/style-bible")) {
+      savedBible = body.styleBible ? { ...body.styleBible, updatedAt: "2026-12-02T05:00:00Z" } : null;
+      return { ok: true, json: async () => ({ ok: true, series: body.series, styleBible: savedBible }) };
+    }
+    return { ok: true, json: async () => ({ ok: true }) };
+  };
+
+  try {
+    const plan = { pendingKind: "", findMediaById: () => null };
+    const ui = createPlanLibraryUi({
+      find,
+      plan,
+      resetPlan: () => {},
+      canReset: () => true,
+      render: () => ui.draw(false),
+      confirm: () => true
+    });
+    ui.bind();
+    await ui.refresh();
+
+    assert.equal(find("#directorPlanStyleBibleToggle").textContent, "圣经：未配置");
+    assert.equal(ui.libraryControl, undefined);
+
+    const enabled = await ui.quickEnableStyleBible();
+    assert.equal(enabled, true);
+    assert.equal(find("#directorPlanStyleBibleToggle").textContent, "圣经：已启用");
+    assert.equal(ui.styleBibleInfo.enabled, true);
+    assert.equal(ui.libraryControl, undefined);
+
+    // 点击开关临时本集暂停 -> libraryControl 出现 disableStyleBible: true
+    await find("#directorPlanStyleBibleToggle").dispatch("click");
+    assert.equal(find("#directorPlanStyleBibleToggle").textContent, "圣经：本集暂停");
+    assert.deepEqual(ui.libraryControl, { disableStyleBible: true });
+
+    // 再点恢复
+    await find("#directorPlanStyleBibleToggle").dispatch("click");
+    assert.equal(find("#directorPlanStyleBibleToggle").textContent, "圣经：已启用");
+    assert.equal(ui.libraryControl, undefined);
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.Option = originalOption;
+  }
+
+  // Drawer 独立测试：styleBible 标签渲染与清空
+  const drawerEl = createFakeEl("aside");
+  const drawerRequests = [];
+  const drawer = createPlanLibraryDrawer({
+    container: drawerEl,
+    request: async (route, body) => {
+      drawerRequests.push({ route, body });
+      if (route.startsWith("library/items")) return { ok: true, series: "默认系列", items: [] };
+      if (route === "series/style-bible") return { ok: true, series: body.series, styleBible: body.styleBible };
+      return { ok: true };
+    },
+    getSeries: () => "默认系列"
+  });
+  drawer.setStyleBibleInfo(null, [preset]);
+  drawer.bind();
+  drawer.open("styleBible");
+  await new Promise((r) => setTimeout(r, 10));
+  assert.match(drawerEl.innerHTML, /45 集高反差轻喜剧圣经/u);
+  assert.match(drawerEl.innerHTML, /data-dpl-apply-preset="comedy-contrast-45ep"/u);
+
+  await drawerEl.dispatch("click", {
+    target: { closest: () => ({ dataset: { dplApplyPreset: "comedy-contrast-45ep" } }) }
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(drawerRequests.some((r) => r.route === "series/style-bible" && r.body.styleBible?.presetId === "comedy-contrast-45ep"), true);
+  assert.match(drawerEl.innerHTML, /清除圣经/u);
+});
+
+test("createPlanLibraryDrawer：AI 查梗造变体、回填模具字段、勾选变体保存并支持按变体名搜索", async () => {
+  const requests = [];
+  const savedItems = [];
+  const fieldMap = new Map();
+  let variantRows = [];
+  const container = createFakeEl("aside");
+  container.querySelector = (sel) => {
+    const m = /^\[data-dpl-field="([^"]+)"\]$/.exec(sel);
+    if (m) return fieldMap.get(m[1]) || null;
+    if (sel === ".dp-lib-scroll") return createFakeEl();
+    return null;
+  };
+  container.querySelectorAll = (sel) => (sel === "[data-dpl-variant-row]" ? variantRows : []);
+
+  const drawer = createPlanLibraryDrawer({
+    container,
+    getSeries: () => "星铁",
+    getCreatorContext: () => ({ fixedCharacter: "星", vertical: "日常" }),
+    withModelOverrides: (body) => ({ ...body, modelOverrides: { storyPlanner: { provider: "Gemini", model: "gemini-4-argon" } } }),
+    request: async (route, body) => {
+      requests.push({ route, body });
+      if (route.startsWith("library/items")) return { ok: true, series: "星铁", items: savedItems };
+      if (route === "library/meme-research") {
+        return {
+          ok: true,
+          result: {
+            research: {
+              subject: "寿来",
+              origin: "网络谐音召唤梗",
+              meaning: "严肃召唤词配生活小愿望",
+              pattern: "「X来！」——同音替字 + 肃杀腔调",
+              scene: "称重或找大人泡奶时",
+              detail: "刃盯着电子秤严肃低喝一声「瘦来！」。",
+              terms: ["称重", "谐音"],
+              url: "https://example.com/shoulai",
+              knownVariants: ["瘦来！", "财来！"],
+              variants: [
+                { name: "瘦来！", axis: "谐音替字", angle: "肥猫称重", delivery: "刃盯着电子秤严肃喊「瘦来！」。" },
+                { name: "奶来！", axis: "人设错位", angle: "星找小姨泡奶", delivery: "星高举空奶瓶奶声奶气喊「奶来！」。" }
+              ]
+            },
+            grounding: {
+              searched: true,
+              grounded: true,
+              queries: ["寿来 梗 出处"],
+              sources: [{ title: "寿来词条", uri: "https://example.com/shoulai" }]
+            }
+          }
+        };
+      }
+      if (route === "library/save") {
+        const item = { id: "meme-shoulai", deleted: false, ...body };
+        savedItems.splice(0, savedItems.length, item);
+        return { ok: true, item };
+      }
+      return { ok: true };
+    }
+  });
+  drawer.bind();
+  drawer.openCreate("meme");
+  assert.match(container.innerHTML, /AI 查梗 &amp; 造变体/u);
+
+  // 填梗名与补充方向后点击「AI 查梗 & 造变体」
+  fieldMap.set("subject", { value: "寿来" });
+  fieldMap.set("researchHint", { value: "给肥猫称重这集用" });
+  await container.dispatch("click", { target: { closest: () => ({ dataset: { dplAction: "research-meme" } }) } });
+  await new Promise((r) => setTimeout(r, 15));
+
+  const researchReq = requests.find((r) => r.route === "library/meme-research");
+  assert.ok(researchReq);
+  assert.equal(researchReq.body.series, "星铁");
+  assert.equal(researchReq.body.query, "寿来");
+  assert.equal(researchReq.body.hint, "给肥猫称重这集用");
+  assert.equal(researchReq.body.modelOverrides.storyPlanner.provider, "Gemini");
+  assert.match(container.innerHTML, /已联网查证/u);
+  assert.match(container.innerHTML, /寿来词条/u);
+  assert.match(container.innerHTML, /瘦来！/u);
+  assert.match(container.innerHTML, /奶来！/u);
+
+  // 取消勾选第 2 条变体，只保留第 1 条「瘦来！」并点「设为演法」后保存
+  const makeVarRow = (idx, { selected, name, axis, angle, delivery }) => ({
+    dataset: { dplVariantRow: String(idx) },
+    querySelector: (sel) => ({
+      '[data-dpl-var-field="selected"]': { checked: selected },
+      '[data-dpl-var-field="name"]': { value: name },
+      '[data-dpl-var-field="axis"]': { value: axis },
+      '[data-dpl-var-field="angle"]': { value: angle },
+      '[data-dpl-var-field="delivery"]': { value: delivery }
+    })[sel] || null
+  });
+  variantRows = [
+    makeVarRow(0, { selected: true, name: "瘦来！", axis: "谐音替字", angle: "肥猫称重", delivery: "刃盯着电子秤严肃喊「瘦来！」。" }),
+    makeVarRow(1, { selected: false, name: "奶来！", axis: "人设错位", angle: "星找小姨泡奶", delivery: "星高举空奶瓶奶声奶气喊「奶来！」。" })
+  ];
+  fieldMap.clear();
+  await container.dispatch("submit", { target: { dataset: { dplForm: "" } } });
+  await new Promise((r) => setTimeout(r, 15));
+
+  const saveReq = requests.find((r) => r.route === "library/save");
+  assert.ok(saveReq);
+  assert.equal(saveReq.body.meme.pattern, "「X来！」——同音替字 + 肃杀腔调");
+  assert.equal(saveReq.body.meme.variants.length, 1);
+  assert.equal(saveReq.body.meme.variants[0].name, "瘦来！");
+  assert.match(container.innerHTML, /变体：瘦来！/u);
+  assert.match(container.innerHTML, /变形公式 ·/u);
+
+  // 在列表里搜变体名「瘦来」能匹配到「寿来」卡片
+  await container.dispatch("input", { target: { dataset: { dplSearch: "" }, value: "瘦来" } });
+  assert.match(container.innerHTML, /寿来/u);
+});

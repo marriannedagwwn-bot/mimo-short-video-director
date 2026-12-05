@@ -449,6 +449,7 @@
       <div class="modal-panel shot-video-output-panel">
         <div class="sc-prompt-actions">
           <button type="button" id="shotVideoUploadShortcut"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>上传素材</button>
+          <button type="button" id="shotVideoLibraryAudioButton">资料库音色</button>
           <button type="button" data-sc-pick>画布参考</button>
           <button type="button" data-sc-presets="camera">运镜</button>
           <button type="button" data-sc-presets="prompt">预设提示词</button>
@@ -457,10 +458,47 @@
         <textarea class="prompt-preview prompt-preview-editor shot-video-prompt-editor" id="shotVideoPromptPreview" aria-label="本镜视频提示词" placeholder="描述这一镜的画面、动作和声音…" rows="4"></textarea>
         <div class="shot-prompt-edit-preview hidden" id="shotPromptEditPreview" aria-live="polite"></div>
         <p class="story-status" id="shotVideoStatus" aria-live="polite"></p>
+        <input id="shotVideoReferenceInput" type="file" accept="image/*,video/*,audio/*" multiple hidden>
+        <div class="shot-video-reference-list" id="shotVideoReferenceList"></div>
+        <div class="shot-video-h3-panel hidden" id="shotVideoH3Controls">
+          <label class="shot-video-reference-toggle hidden" id="shotVideoLocalH3SkipContextIrRow">
+            <input id="shotVideoLocalH3SkipContextIr" type="checkbox">
+            <span>跳过 MiniMax Context-IR，直接用当前英文 H3 规范提示词交给本地 ComfyUI 出片</span>
+          </label>
+          <div class="shot-video-tts-box" id="shotVideoDialogueDriveBox">
+            <div class="shot-video-tts-head">
+              <strong>对白音频驱动（MiniMax H3 去电音）</strong>
+              <small>先由语音模型生成纯净对白作为 <code>&lt;Audio 1&gt;</code>，避免直出说话带电音。</small>
+            </div>
+            <div class="shot-video-tts-row">
+              <select id="shotVideoTtsProvider" aria-label="对白语音合成引擎"></select>
+              <select id="shotVideoTtsVoice" aria-label="对白音色"></select>
+              <select id="shotVideoTtsSpeed" aria-label="对白语速">
+                <option value="0.9">0.9x</option>
+                <option value="1" selected>1.0x</option>
+                <option value="1.1">1.1x</option>
+                <option value="1.2">1.2x</option>
+              </select>
+            </div>
+            <div class="shot-video-tts-lines hidden" id="shotVideoTtsLines"></div>
+            <label class="shot-video-reference-toggle">
+              <input id="shotVideoTtsVoiceClone" type="checkbox" checked>
+              <span>角色已上传样音时自动克隆音色</span>
+            </label>
+            <div class="shot-video-tts-actions">
+              <button class="outline-button" id="synthesizeShotDialogueAudio" type="button">合成对白驱动音频</button>
+              <button class="outline-button hidden" id="clearShotDialogueDriveAudio" type="button">清除驱动音频</button>
+            </div>
+            <audio class="shot-video-tts-player hidden" id="shotVideoDialogueDrivePlayer" controls></audio>
+            <p class="shot-video-resolution-hint" id="shotVideoTtsStatus"></p>
+          </div>
+        </div>
+        <span id="shotVideoResolutionHint" hidden></span>
         <div class="sc-compose-foot">
           <div class="sc-parameters">
             <button id="shotVideoCanvasModel" class="sc-model-choice" type="button" aria-label="选择视频模型" aria-haspopup="menu" aria-expanded="false"><span>视频模型</span><i class="sc-model-caret" aria-hidden="true"></i></button>
             <button id="shotVideoCanvasParameters" class="sc-model-choice sc-parameter-choice" type="button" aria-label="视频生成参数" aria-haspopup="dialog" aria-expanded="false">生成参数</button>
+            <button id="shotVideoInsertTailFrame" class="sc-model-choice" type="button" disabled>插入尾帧</button>
             <span class="sc-ratio" id="shotVideoCanvasRatio" title="分镜画幅"></span>
           <label class="sc-param" id="shotVideoResolutionField">
             <span>生成分辨率</span>
@@ -476,70 +514,6 @@
             </select>
           </label>
           </div>
-          <details class="sc-advanced"><summary title="参考素材与生成设置" aria-label="参考素材与生成设置"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M3 7h6m4 0h8M3 17h10m4 0h4M13 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm4 10a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z"/></svg></summary>
-            <div class="sc-settings">
-          <p class="modal-meta" id="shotVideoMeta"></p>
-          <div class="field">
-            <span>生成模式</span>
-            <small class="field-hint">全能参考：图片、视频、音频只作参考，不锁定精确首尾帧。</small>
-          </div>
-          <p class="shot-video-resolution-hint" id="shotVideoResolutionHint"></p>
-          <div class="shot-video-all-reference-controls" id="shotVideoAllReferenceControls">
-            <label class="shot-video-reference-toggle">
-              <input id="shotVideoIncludePreviousShotFrames" type="checkbox">
-              <span>把上个镜头内容作为普通参考图</span>
-            </label>
-            <label class="shot-video-reference-toggle">
-              <input id="shotVideoIncludeCharacterReferences" type="checkbox" checked>
-              <span>加入本镜头角色参考图与明确说话人的声音</span>
-            </label>
-            <label class="shot-video-reference-toggle">
-              <input id="shotVideoIncludeLocationReferences" type="checkbox" checked>
-              <span>加入本镜头的场景参考图</span>
-            </label>
-            <div class="shot-video-h3-panel hidden" id="shotVideoH3Controls">
-              <label class="shot-video-reference-toggle hidden" id="shotVideoLocalH3SkipContextIrRow">
-                <input id="shotVideoLocalH3SkipContextIr" type="checkbox">
-                <span>跳过 MiniMax Context-IR，直接用当前英文 H3 规范提示词交给本地 ComfyUI 出片</span>
-              </label>
-              <div class="shot-video-tts-box" id="shotVideoDialogueDriveBox">
-                <div class="shot-video-tts-head">
-                  <strong>对白音频驱动（MiniMax H3 去电音）</strong>
-                  <small>先由语音模型生成纯净对白作为 <code>&lt;Audio 1&gt;</code>，避免直出说话带电音。</small>
-                </div>
-                <div class="shot-video-tts-row">
-                  <select id="shotVideoTtsProvider" aria-label="对白语音合成引擎"></select>
-                  <select id="shotVideoTtsVoice" aria-label="对白音色"></select>
-                  <select id="shotVideoTtsSpeed" aria-label="对白语速">
-                    <option value="0.9">0.9x</option>
-                    <option value="1" selected>1.0x</option>
-                    <option value="1.1">1.1x</option>
-                    <option value="1.2">1.2x</option>
-                  </select>
-                </div>
-                <div class="shot-video-tts-lines hidden" id="shotVideoTtsLines"></div>
-                <label class="shot-video-reference-toggle">
-                  <input id="shotVideoTtsVoiceClone" type="checkbox" checked>
-                  <span>角色已上传样音时自动克隆音色</span>
-                </label>
-                <div class="shot-video-tts-actions">
-                  <button class="outline-button" id="synthesizeShotDialogueAudio" type="button">合成对白驱动音频</button>
-                  <button class="outline-button hidden" id="clearShotDialogueDriveAudio" type="button">清除驱动音频</button>
-                </div>
-                <audio class="shot-video-tts-player hidden" id="shotVideoDialogueDrivePlayer" controls></audio>
-                <p class="shot-video-resolution-hint" id="shotVideoTtsStatus"></p>
-              </div>
-            </div>
-            <label class="shot-video-reference-drop" id="shotVideoReferenceDrop" for="shotVideoReferenceInput">
-              <span>添加全能参考素材</span>
-              <strong>图片、视频或音频</strong>
-              <small>最多 9 图、3 视频、3 音频；视频与音频各自总时长不超过 15 秒。</small>
-            </label>
-            <input id="shotVideoReferenceInput" type="file" accept="image/*,video/*,audio/*" multiple hidden>
-          </div>
-          <div class="shot-video-reference-list" id="shotVideoReferenceList"></div>
-        </div>
-          </details>
           <span class="sc-generate-control">
             <button class="primary-button" id="confirmGenerateShotVideo" type="button" aria-label="生成当前镜头的视频" aria-describedby="shotVideoCreditTip">
               <span>生成视频</span><span class="sc-credit-price" hidden></span>
@@ -595,9 +569,9 @@
         </div>
         <div class="director-agent-modal-tools">
           <label class="dp-series-picker" id="directorPlanSeriesLabel">系列 <select id="directorPlanSeries" aria-label="故事系列"><option>默认系列</option></select></label>
+          <button class="outline-button" id="directorPlanLibraryBtn" type="button" aria-expanded="false">资料库</button>
           <button class="outline-button" id="directorPlanCopy" type="button">复制策划</button>
           <button class="outline-button" id="directorPlanReset" type="button">新建规划</button>
-          <button class="outline-button" id="directorPlanLibraryBtn" type="button" aria-expanded="false">资料库</button>
           <button class="icon-button" id="closeDirectorAgent" type="button" aria-label="关闭导演助手">×</button>
         </div>
       </div>
@@ -609,15 +583,17 @@
             <div class="dp-messages" id="directorPlanMessages" aria-live="polite"></div>
             <div class="dp-composer-shell">
               <div class="dp-quick-row" id="directorPlanQuickRow">
+                <button class="outline-button dp-topics-btn" id="directorPlanSuggestTopics" type="button">AI 帮我想选题</button>
+                <button class="outline-button dp-bible-toggle" id="directorPlanStyleBibleToggle" type="button" aria-pressed="false" title="切换或配置本系列的风格圣经">圣经：未配置</button>
                 <button class="outline-button" id="directorPlanBringLeft" type="button">带入左侧已有正文</button>
                 <button class="outline-button" id="directorPlanDelegateAll" type="button">剩下的交给 AI，直接写故事</button>
+                <button class="outline-button dp-meme-toggle" id="directorPlanMemeToggle" type="button" aria-pressed="false" title="默认仅在点名「必用」或 AI 想选题时参考系列梗；点此可在本集完全停用梗">梗：按需</button>
+                <span class="dp-pinned-memes" id="directorPlanPinnedMemes" hidden></span>
               </div>
               <div class="dp-library-question" id="directorPlanLibraryQuestion" hidden>
-                <button class="outline-button dp-meme-toggle" id="directorPlanMemeToggle" type="button" aria-pressed="false" title="切换本集是否自动参考系列梗">梗：自动</button>
-                <span class="dp-pinned-memes" id="directorPlanPinnedMemes" hidden></span>
+                <span class="dp-library-queue-badge" id="directorPlanLibraryCount" hidden></span>
                 <img id="directorPlanLibraryThumb" alt="待保存的参考图" hidden>
                 <div class="dp-library-proposal"><strong id="directorPlanLibraryText"></strong><small id="directorPlanLibraryDetail"></small></div>
-                <span class="dp-library-queue-badge" id="directorPlanLibraryCount" hidden></span>
                 <div class="dp-library-question-actions">
                   <button type="button" class="outline-button dp-lib-yes" id="directorPlanLibraryYes">保存</button>
                   <button type="button" class="outline-button" id="directorPlanLibraryEdit">改一下</button>
@@ -639,9 +615,9 @@
           <aside class="dp-sheet-col" id="directorPlanSheet" aria-label="实时策划单"></aside>
         </div>
         <div class="dp-draft-view hidden" id="directorPlanDraftView"></div>
+        <aside class="dp-library-drawer hidden" id="directorPlanLibraryDrawer" aria-label="系列资料与梗库" aria-hidden="true"></aside>
       </section>
 
-        <aside class="dp-library-drawer hidden" id="directorPlanLibraryDrawer" aria-label="系列资料与梗库" aria-hidden="true"></aside>
       <section class="director-edit-pane hidden" id="directorEditPane">
         <div class="director-edit-head">
           <p class="director-agent-entry" id="directorAgentEntry"></p>

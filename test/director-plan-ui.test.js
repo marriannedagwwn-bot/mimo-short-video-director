@@ -29,6 +29,8 @@ test("UI 布局规范：顶栏与分镜画布去掉旧导演助手按钮，右�
   assert.match(html, /class="director-agent-fab" id="directorAgentToggle"/u);
   assert.match(html, /class="modal-backdrop director-agent-backdrop hidden" id="directorAgentPanel"/u);
   for (const id of [
+    "directorPlanSuggestTopics",
+    "directorPlanStyleBibleToggle",
     "directorPlanLibraryBtn",
     "directorPlanMemeToggle",
     "directorPlanPinnedMemes",
@@ -47,7 +49,8 @@ test("UI 布局规范：顶栏与分镜画布去掉旧导演助手按钮，右�
     "director-plan-state.js",
     "director-plan-controller.js",
     "director-plan-ui.js",
-    "director-plan-library-drawer.js"
+    "director-plan-library-drawer.js",
+    "library-image-picker.js"
   ]) {
     const src = await fs.readFile(new URL(`../public/${file}`, import.meta.url), "utf8");
     assert.equal(/\b(?:localStorage|sessionStorage|indexedDB)\s*\./u.test(src), false, file);
@@ -315,4 +318,217 @@ test("系列用梗控制与成稿采纳上报：默认不传 libraryControl，�
     episodeTitle: "奶茶铺奇遇",
     memeIds: ["meme-1"]
   });
+});
+
+test("分镜角色参考图接入「从资料库选图」：渲染入口按钮并把选中资料图签发写入 Animation Plan", async () => {
+  const prevDoc = globalThis.document;
+  const bodyChildren = [];
+  const makeEl = (tag = "div") => {
+    const listeners = new Map();
+    const attrs = new Map();
+    const el = {
+      tagName: tag.toUpperCase(),
+      innerHTML: "",
+      textContent: "",
+      className: "",
+      dataset: {},
+      classList: { add() {}, remove() {}, contains: () => false, toggle() {} },
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => attrs.get(k) ?? null,
+      addEventListener: (t, fn) => {
+        if (!listeners.has(t)) listeners.set(t, []);
+        listeners.get(t).push(fn);
+      },
+      dispatch: async (t, ev = {}) => {
+        for (const fn of listeners.get(t) || []) await fn({ preventDefault() {}, ...ev });
+      },
+      append: (...nodes) => bodyChildren.push(...nodes),
+      remove: () => { el.removed = true; },
+      querySelector: () => null,
+      querySelectorAll: () => []
+    };
+    return el;
+  };
+  globalThis.document = {
+    body: makeEl("body"),
+    createElement: (tag) => makeEl(tag),
+    addEventListener() {},
+    removeEventListener() {}
+  };
+
+  class FakeFileReader {
+    addEventListener(type, fn) {
+      if (type === "load") this._onload = fn;
+    }
+    readAsDataURL() {
+      this.result = "data:image/png;base64,AQID";
+      this._onload?.();
+    }
+  }
+
+  try {
+    const requests = [];
+    const customFetch = async (url, options = {}) => {
+      const body = options.body ? JSON.parse(options.body) : null;
+      requests.push({ url, body });
+      if (url === "/api/director-agent/plan/series") {
+        return { ok: true, status: 200, json: async () => ({ ok: true, series: ["默认系列"] }) };
+      }
+      if (url.startsWith("/api/director-agent/plan/library/items")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            series: "默认系列",
+            items: [
+              {
+                id: "lib-char-1",
+                series: "默认系列",
+                kind: "character",
+                subject: "角色甲",
+                facet: "学生服版",
+                detail: "蓝白水手服",
+                imageName: "jiaxue.png",
+                imageUrl: "/api/director-agent/plan/library/image/lib-char-1?series=%E9%BB%98%E8%AE%A4%E7%B3%BB%E5%88%97",
+                deleted: false
+              }
+            ]
+          })
+        };
+      }
+      if (url.startsWith("/api/director-agent/plan/library/image/")) {
+        return { ok: true, status: 200, blob: async () => new Blob(["png"], { type: "image/png" }) };
+      }
+      if (url === "/api/production/artifact/commit") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            run: {
+              projectId: "project",
+              runId: "run",
+              latestArtifacts: {
+                "animationPlan:V2": { artifactId: "animationPlan:V2", revision: 2, content: body.content }
+              }
+            }
+          })
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    };
+
+    const app = await loadAppUi({
+      story: true,
+      plan: true,
+      fetch: customFetch,
+      globals: { FileReader: FakeFileReader }
+    });
+    app.browserWorkspaceForTest.adopt({ id: "ws-lib-pick", generation: 1 });
+    app.state.production.artifacts["animationPlan:V2"] = {
+      artifactId: "animationPlan:V2",
+      revision: 1,
+      status: "current",
+      dependencies: [{ artifactId: "fullStory:V2", revision: 1 }]
+    };
+    const plan = app.state.animationPlans.V2;
+    plan.characterReferencePrompts[0].characterName = "角色甲";
+    app.renderAnimationPlan(plan);
+    assert.match(app.elements.animationPlan.innerHTML, /data-character-reference-library="0"/u);
+    assert.match(app.elements.animationPlan.innerHTML, /从资料库选图/u);
+
+    const pickPromise = app.pickCharacterReferenceFromLibrary(0);
+    await new Promise((r) => setTimeout(r, 15));
+    const modal = bodyChildren[0];
+    assert.ok(modal);
+    await modal.dispatch("click", {
+      target: { closest: (sel) => sel === "[data-lib-picker-pick]" ? { dataset: { libPickerPick: "lib-char-1" } } : null }
+    });
+    await pickPromise;
+
+    const commitReq = requests.find((r) => r.url === "/api/production/artifact/commit");
+    assert.ok(commitReq);
+    const updatedRole = commitReq.body.content.characterReferencePrompts[0];
+    assert.equal(updatedRole.referenceImageAdded, true);
+    assert.equal(updatedRole.referenceImageName, "jiaxue.png");
+    assert.equal(updatedRole.referenceImageDataUrl, "data:image/png;base64,AQID");
+    assert.match(updatedRole.referenceImageNotes, /来自系列资料库（默认系列 · 角色甲 \/ 学生服版）/u);
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test("AI 批量出选题全流程：请求出题、换一批自动传 excludeTitles、选中直接出完整剧本", async () => {
+  const topic1 = {
+    id: "T1",
+    title: "小满：这次考试绝对不偏科",
+    tagline: "考前信誓旦旦押对全部语文题，结果拿错成数学卷子",
+    openingHook: "小满自信合上笔记本说稳了，转身抽屉露出数学草稿本",
+    coreConflict: "监考老师来回巡视时小满强装镇定口算",
+    endingTwist: "交卷铃响小满把准考证翻过来发现走错考场",
+    cast: ["小满", "小姨"],
+    estimatedSeconds: 60,
+    narrativeMode: "dramatic"
+  };
+  const topic2 = { ...topic1, id: "T2", title: "小姨的秘制减肥水" };
+  const topic3 = { ...topic1, id: "T3", title: "深夜零食柜守卫战" };
+  const topic4 = { ...topic1, id: "T4", title: "谁把作业塞进猫窝了" };
+
+  let topicCall = 0;
+  const network = stubFetch({
+    "/api/director-agent/plan/topics": (body) => {
+      topicCall += 1;
+      return {
+        ok: true,
+        result: {
+          topics: topicCall === 1 ? [topic1, topic2] : [topic3, topic4],
+          styleBible: { presetId: "comedy-contrast-45ep", title: "45 集高反差轻喜剧圣经（盲评 9.1 分）" }
+        },
+        usage: { calls: 1, promptTokens: 40, completionTokens: 60, totalTokens: 100 }
+      };
+    },
+    "/api/director-agent/plan/draft": () => ({
+      ok: true,
+      result: {
+        draft: {
+          title: topic1.title,
+          storyText: "**1　内　教室　日　（0–30 秒）**\n\n小满自信合上笔记本。\n\n> 小满：稳了。",
+          estimatedSeconds: 60,
+          suggestedFixedCharacter: "",
+          suggestedVertical: "",
+          dialogueLines: [{ speaker: "小满", line: "稳了。" }],
+          aiFilledDetails: [],
+          notes: [],
+          styleBible: { presetId: "comedy-contrast-45ep", title: "45 集高反差轻喜剧圣经（盲评 9.1 分）" }
+        }
+      },
+      usage: { calls: 1, promptTokens: 50, completionTokens: 80, totalTokens: 130 }
+    })
+  });
+
+  const app = await loadAppUi({ fetch: network.fetch, confirm: () => true });
+  app.browserWorkspaceForTest.adopt({ id: "ws-topics", generation: 1 });
+  app.setSourceLoadingForTest(false);
+  app.setDirectorAgentStartedForTest(true);
+  app.elements.fixedCharacter.value = "小满，学生";
+  app.elements.vertical.value = "校园日常喜剧";
+
+  const firstTopics = await app.requestDirectorPlanTopics({ direction: "校园日常", count: 2 });
+  assert.equal(firstTopics.length, 2);
+  assert.equal(network.requests[0].path, "/api/director-agent/plan/topics");
+  assert.equal("libraryControl" in network.requests[0].body, false);
+  assert.match(app.elements.directorPlanMessages.innerHTML, /小满：这次考试绝对不偏科/u);
+  assert.match(app.elements.directorPlanMessages.innerHTML, /已按《45 集高反差轻喜剧圣经/u);
+
+  const moreTopics = await app.requestDirectorPlanTopics({ more: true, count: 2 });
+  assert.equal(moreTopics.length, 2);
+  assert.deepEqual(network.requests[1].body.excludeTitles, ["小满：这次考试绝对不偏科", "小姨的秘制减肥水"]);
+
+  const firstMsgId = app.directorPlan.messages.find((m) => Array.isArray(m.topics)).id;
+  await app.pickDirectorPlanTopic(firstMsgId, "T1", { autoDraft: true });
+  assert.equal(network.requests[2].path, "/api/director-agent/plan/draft");
+  assert.equal(app.directorPlan.planState.workingTitle, topic1.title);
+  assert.equal(app.directorPlan.draft.title, topic1.title);
+  assert.match(app.elements.directorPlanDraftView.innerHTML, /已按圣经《45 集高反差轻喜剧圣经/u);
 });

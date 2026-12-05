@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "internal://director-plan-topics-strict",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["topics"],
+  "properties": {
+    "topics": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 6,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "title",
+          "tagline",
+          "openingHook",
+          "coreConflict",
+          "endingTwist",
+          "cast",
+          "estimatedSeconds",
+          "narrativeMode"
+        ],
+        "properties": {
+          "id": { "type": "string", "pattern": "\\S", "maxLength": 24 },
+          "title": { "type": "string", "pattern": "\\S", "maxLength": 60 },
+          "tagline": { "type": "string", "pattern": "\\S", "maxLength": 160 },
+          "openingHook": { "type": "string", "pattern": "\\S", "maxLength": 220 },
+          "coreConflict": { "type": "string", "pattern": "\\S", "maxLength": 260 },
+          "endingTwist": { "type": "string", "pattern": "\\S", "maxLength": 220 },
+          "cast": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 6,
+            "items": { "type": "string", "pattern": "\\S", "maxLength": 40 }
+          },
+          "estimatedSeconds": { "type": "integer", "minimum": 15, "maximum": 300 },
+          "narrativeMode": { "type": "string", "enum": ["dramatic", "slice_of_life"] }
+        }
+      }
+    }
+  }
+}

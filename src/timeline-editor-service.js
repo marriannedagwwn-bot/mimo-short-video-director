@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { ProductionStateError } from "./production-lineage.js";
 import { replaceFile } from "./atomic-file.js";
 import { renderSubtitleCopy } from "./canvas-subtitles.js";
+import { renderUpscaledVideo } from "./canvas-upscale.js";
 import { GeminiClient } from "./gemini-client.js";
 import {
   TIMELINE_AI_ACTION_IDS,
@@ -1078,17 +1079,47 @@ export function createTimelineEditorService({
     }));
   }
 
+  async function upscaleVideo(input) {
+    const ctx = await resolveContext(input);
+    const source = await resolveTrustedTimelineMediaPath({
+      url: input.url,
+      videoOutputRoot: ctx.videoOutputRoot,
+      videoPublicBasePath: ctx.videoPublicBasePath,
+      allowedExts: [".mp4", ".mov", ".webm"]
+    });
+    const shotTag = typeof input.shotId === "string" && SEGMENT_RE.test(input.shotId) ? input.shotId : "shot";
+    const prefix = `${ctx.revision}-${String(ctx.artifact.contentDigest || "").slice(0, 12)}`;
+    return renderUpscaledVideo(source, {
+      engine: input.engine,
+      resolution: input.resolution,
+      preset: input.preset
+    }, (file, metadata) => store.withRunLock(ctx.projectId, ctx.runId, async () => {
+      await resolveContext(input);
+      const name = `${prefix}-${shotTag}-upscale-${metadata.resolution}-${randomUUID()}.mp4`;
+      await fs.mkdir(ctx.videoOutputRoot, { recursive: true });
+      const dest = path.join(ctx.videoOutputRoot, name);
+      // The temporary encode and the Run can live on different volumes.
+      try { await fs.copyFile(file, dest); }
+      catch (error) { await fs.rm(dest, { force: true }); throw error; }
+      return {
+        url: `${ctx.videoPublicBasePath}/${encodeURIComponent(name)}`,
+        ...metadata
+      };
+    }));
+  }
+
   async function request(action, input = {}) {
     if (action === "load") return load(input);
     if (action === "save") return save(input);
     if (action === "probe") return probe(input);
     if (action === "upload-bgm") return uploadBgm(input);
     if (action === "remove-subtitles") return removeSubtitles(input);
+    if (action === "upscale-video") return upscaleVideo(input);
     if (action === "upload-video") return uploadVideo(input);
     if (action === "review") return review(input);
     if (action === "export") return exportVideo(input);
     fail(`未知的时间轴接口：${action}`, 404, "TIMELINE_ROUTE_NOT_FOUND");
   }
 
-  return { request, load, save, probe, uploadBgm, uploadVideo, review, exportVideo };
+  return { request, load, save, probe, uploadBgm, uploadVideo, upscaleVideo, review, exportVideo };
 }

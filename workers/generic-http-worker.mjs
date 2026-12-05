@@ -164,6 +164,7 @@ async function executeRequest(request, options, config) {
   if (request.parameters?.skipContextIr === true && config.videoProvider !== "LocalH3") {
     throw new Error("skipContextIr 仅支持本地 H3（LocalH3）。");
   }
+  if (config.videoProvider === "Lovart") throw new Error("请从本机画布使用已授权的 Lovart 账号生成，以便确认积分报价。");
   if (config.videoProvider === "LibTV") {
     const { generateLibTvVideo } = await import("../src/libtv-media.js");
     const directory = path.dirname(path.resolve(options.output));

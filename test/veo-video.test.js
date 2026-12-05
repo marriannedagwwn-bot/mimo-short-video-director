@@ -117,9 +117,10 @@ test("veoReferenceIssue 与 veoDurationConstraintIssue：正例、Lite 拒参考
   // Lite 拒绝任何参考图
   assert.match(veoReferenceIssue([{ mediaType: "image", mimeType: "image/png" }], { model: VEO_LITE_MODEL }), /Lite.*不支持参考图/u);
 
-  // >3 张或上一镜 5 帧拒绝
-  assert.match(veoReferenceIssue([{ mediaType: "image", mimeType: "image/png", referenceCount: 5 }], { model: VEO_DEFAULT_MODEL }), /最多支持 3 张参考图/u);
-  assert.match(veoReferenceIssue([{ mediaType: "image", mimeType: "image/png" }], { model: VEO_DEFAULT_MODEL, extraImageCount: 5 }), /当前共 6 张/u);
+  // 普通参考图与上一镜尾帧共用三张额度。
+  const photo = { mediaType: "image", mimeType: "image/png" };
+  assert.equal(veoReferenceIssue([photo, photo], { model: VEO_DEFAULT_MODEL, extraImageCount: 1 }), "");
+  assert.match(veoReferenceIssue([photo, photo, photo], { model: VEO_DEFAULT_MODEL, extraImageCount: 1 }), /当前共 4 张/u);
   assert.equal(VEO_MAX_REFERENCE_IMAGES, 3);
 
   // 音频 / 视频 / GIF / 超 20 MiB 拒绝

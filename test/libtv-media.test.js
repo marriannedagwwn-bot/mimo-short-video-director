@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
@@ -59,6 +61,9 @@ function installLibTvMock(t, hooks = {}) {
       if (hooks.onToolCall) {
         const override = await hooks.onToolCall({ name, args, authHeader, calls, tokenGrants });
         if (override === 401) return new Response("Unauthorized", { status: 401 });
+        if (override instanceof Error) return respond({jsonrpc:"2.0",id:rpc.id,result:{
+          isError:true,content:[{type:"text",text:override.message}]
+        }});
         if (override !== undefined) {
           calls.push({ name, args, authHeader });
           return respond({ jsonrpc: "2.0", id: rpc.id, result: { content: [], structuredContent: override } });
@@ -139,6 +144,88 @@ function installLibTvMock(t, hooks = {}) {
   };
 }
 
+test("LibTV 返回 DOMAIN_METHOD_UNSUPPORTED 后只查询本次参考节点与视频订单", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "mimo-libtv-readback-"));
+  const oldDir = process.env.LIBTV_AUTH_DIR;
+  process.env.LIBTV_AUTH_DIR = root;
+  t.after(async () => {
+    if (oldDir === undefined) delete process.env.LIBTV_AUTH_DIR; else process.env.LIBTV_AUTH_DIR = oldDir;
+    await fs.rm(root,{recursive:true,force:true});
+  });
+  let writes = 0, unavailable = "", mismatchedFile = false;
+  let originalOrder = "original-order";
+  let failedReadsRemaining = 0;
+  let ambiguous = false;
+  const nodes = [];
+  const mock = installLibTvMock(t, {onToolCall({name,args}) {
+    if (name === "upload_media" || name === "generate_video") {
+      writes++;
+      if (name !== unavailable) nodes.push({name:args.name,type:args.mediaType || "video",nodeId:"node-" + writes});
+      return Error("DOMAIN_METHOD_UNSUPPORTED: Unknown pure domain method");
+    }
+    if (name === "list_projects") return {data:{total:2,projectMetaList:["older", "project"].map(uuid => ({name:"MiMo 导演 · run",uuid}))}};
+    if (name === "read_project") {
+      if (failedReadsRemaining > 0) {
+        failedReadsRemaining--;
+        return Error("DOMAIN_METHOD_UNSUPPORTED: Unknown pure domain method");
+      }
+      return {nodes: args.projectId === "older" && !ambiguous ? [] : nodes};
+    }
+    if (name === "read_node") {
+      const video = nodes.find(n => n.nodeId === args.node).type === "video";
+      return {node:{data:{originalUrl:"https://mock.liblib.art/" + (video || mismatchedFile ? "video" : "image"),
+        ...(video ? {taskInfo:{taskId:originalOrder}} : {})}}};
+    }
+  }});
+  const {startLibTvLogin,finishLibTvLogin} = await import("../src/libtv-connection.js");
+  const url = new URL(await startLibTvLogin(4173));
+  await finishLibTvLogin(new URLSearchParams({code:"fixture",state:url.searchParams.get("state")}));
+  const ref = path.join(root,"reference.png");
+  await fs.writeFile(ref,png);
+  const {generateLibTvVideo,recoverLibTvShotVideo} = await import("../src/libtv-media.js");
+  const {runWithDurableTaskContext} = await import("../src/durable-task-context.js");
+  const request = {model:mock.videoModel,parameters:{shotId:"A01",candidateIndex:0,durationSeconds:4,aspectRatio:"16:9"},
+    inputArtifacts:[{path:ref,mediaType:"image"}],prompt:"镜头",outputPath:path.join(root,"result.mp4")};
+  const taskId = "task-readback";
+  let storedProject;
+  const receipt = await runWithDurableTaskContext({taskId,heartbeat: ({libTvProjectId}) => { storedProject = libTvProjectId; }}, () => generateLibTvVideo(request,"run"));
+  assert.equal(receipt.taskId,"original-order");
+  assert.equal(storedProject,receipt.projectId);
+  assert.deepEqual(await fs.readFile(request.outputPath),mp4);
+  assert.equal(writes,2);
+  const recover = (options = {}) => recoverLibTvShotVideo({taskId,runId:"run",shotId:"A01",...options,outputPathForCandidate:() => path.join(root,"recovered.mp4")});
+  const lookupStart = mock.calls.length;
+  assert.equal((await recover()).videos[0].receipt.taskId,originalOrder);
+  assert.deepEqual(mock.calls.slice(lookupStart).map(c => c.name),["list_projects","read_project","read_project","read_node","task_status"]);
+  const {serializeServerError} = await import("../src/server-error.js");
+  const publicError = (status, code) => error => {
+    const response = serializeServerError(error);
+    assert.equal(response.status, status);
+    assert.equal(response.body.code, code);
+    assert.equal(response.body.error, error.message);
+    return true;
+  };
+  await assert.rejects(recover({shotId:"A02"}),publicError(404,"LIBTV_RECOVER_NODE_NOT_FOUND"));
+  failedReadsRemaining = 1;
+  assert.equal((await recover({projectId:storedProject})).videos[0].receipt.taskId,originalOrder);
+  failedReadsRemaining = 2;
+  await assert.rejects(recover({projectId:storedProject}),publicError(503,"LIBTV_RECOVER_LOOKUP_UNAVAILABLE"));
+  assert.equal(failedReadsRemaining,0);
+  ambiguous = true;
+  await assert.rejects(recover(),publicError(409,"LIBTV_RECOVER_NODE_AMBIGUOUS"));
+  assert.equal((await recover({projectId:storedProject})).videos[0].receipt.taskId,originalOrder);
+  ambiguous = false;
+  originalOrder = "";
+  await assert.rejects(recover(),publicError(409,"LIBTV_RECOVER_ORDER_MISSING"));
+  originalOrder = "original-order";
+  unavailable = "generate_video";
+  await assert.rejects(generateLibTvVideo(request,"run"),/暂未查到本次视频订单/);
+  assert.equal(writes,4);
+  mismatchedFile = true;
+  await assert.rejects(generateLibTvVideo(request,"run"),/本次生成尚未提交/);
+  assert.equal(writes,5);
+});
+
 test("LibTV 通过 OAuth + MCP 从角色图到带图视频，下载到镜头候选；异常不重复提交", async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "mimo-libtv-test-"));
   const originalAuthDir = process.env.LIBTV_AUTH_DIR;
@@ -199,6 +286,100 @@ test("LibTV 通过 OAuth + MCP 从角色图到带图视频，下载到镜头候�
   const rejected = async name => name === "task_status" ? { outcome: "SUCCEEDED" } : { node: { data: { taskInfo: { taskId: "other" } } } };
   await assert.rejects(readLibTvGeneration(rejected, "project", { task_id: "video", nodeId: "video" }, new AbortController().signal), /另一笔任务/u);
   assert.equal(calls.filter(row => row.name === "generate_video").length, 1);
+
+  await t.test("资料库的音色标签在上传票据和音频节点中都有 WAV 扩展名", async () => {
+    const wavPath = path.join(root, "voice.wav");
+    execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "sine=duration=3", wavPath]);
+    const wav = await fs.readFile(wavPath);
+    await generateShotVideo({ ...options, referenceAssets: [
+      ...options.referenceAssets,
+      { name: "星 · 参考音色", mediaType: "audio", dataUrl: "data:audio/wav;base64," + wav.toString("base64"), source: "upload" }
+    ] });
+    assert.equal(calls.filter(row => row.name === "upload_ticket").at(-1).args.file_name, "星 · 参考音色.wav");
+    const upload = calls.filter(row => row.name === "upload_media").at(-1).args;
+    assert.equal(upload.mediaType, "audio");
+    assert.match(upload.name, /^星 · 参考音色-[0-9a-f]{8}\.wav$/u);
+    assert.deepEqual(getStoredUpload(), wav);
+    assert.equal(calls.filter(row => row.name === "generate_video").at(-1).args.referenceAudioNodes.length, 1);
+  });
+});
+
+test("LibTV 连镜实际上传原尺寸 PNG，末帧像素、参考图编号和回执对应同一张图", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "mimo-libtv-tail-"));
+  const originalAuthDir = process.env.LIBTV_AUTH_DIR;
+  process.env.LIBTV_AUTH_DIR = root;
+  t.after(async () => {
+    if (originalAuthDir === undefined) delete process.env.LIBTV_AUTH_DIR;
+    else process.env.LIBTV_AUTH_DIR = originalAuthDir;
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  const { startLibTvLogin, finishLibTvLogin } = await import("../src/libtv-connection.js");
+  const { generateShotVideo } = await import("../src/shot-video-generator.js");
+  const { calls, videoModel, getStoredUpload } = installLibTvMock(t);
+  const login = new URL(await startLibTvLogin(4173));
+  await finishLibTvLogin(new URLSearchParams({ code: "mock-code", state: login.searchParams.get("state") }));
+  const sourcePath = path.join(root, "A02.mp4");
+  execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=960x540:r=2:d=1", "-c:v", "mpeg4", sourcePath]);
+  const options = {
+    shot: { shotId: "A03", durationSeconds: 4, videoPrompt: "切到手绘纸船的特写。" },
+    videoProvider: "LibTV", videoModel, generationMode: "all_reference", aspectRatio: "16:9", outputRoot: path.join(root, "out"),
+    continuityReferenceMode: "previous_shot_frames",
+    trustedPreviousShotReference: { sourceShotId: "A02", sourcePath },
+    referenceAssets: [{ source: "upload", mediaType: "image", name: "boat.png", dataUrl: "data:image/png;base64," + png.toString("base64") }],
+    videoOutputProbe: async () => ({ durationSeconds: 4, width: 960, height: 540 })
+  };
+  const result = await generateShotVideo(options);
+  const uploaded = getStoredUpload();
+  assert.deepEqual(uploaded.subarray(0, 8), png);
+  assert.deepEqual([uploaded.readUInt32BE(16), uploaded.readUInt32BE(20)], [960, 540]);
+  const frameHash = ["-frames:v", "1", "-pix_fmt", "rgb24", "-f", "hash", "-"];
+  const actual = execFileSync("ffmpeg", ["-v", "error", "-i", "pipe:0", ...frameHash], { input: uploaded });
+  const expected = execFileSync("ffmpeg", ["-v", "error", "-ss", "0.5", "-i", sourcePath, ...frameHash]);
+  assert.deepEqual(actual, expected);
+  assert.deepEqual(result.continuityReferenceReceipt.frames, [{ timestampSeconds: 0.5, sha256: createHash("sha256").update(uploaded).digest("hex") }]);
+  assert.equal(calls.filter(call => call.name === "upload_ticket").at(-1).args.file_name, "A02-tail.png");
+  const { args } = calls.find(call => call.name === "generate_video");
+  assert.equal(args.intent, "reference");
+  assert.deepEqual(args.referenceImageNodes, ["reference-image", "reference-image-2"]);
+  assert.match(args.prompt, /参考图2 是上一镜 A02 的尾帧，只参考开场时人物的相对位置、姿态和道具状态/u);
+  assert.doesNotMatch(args.prompt, /用它承接场景、道具与光线|以角色参考图为准/u);
+  assert.ok(args.prompt.endsWith(result.sourceVideoPrompt));
+  await t.test("降噪后的 JPEG 只上传一次，回执同时保留原始尾帧和降噪图摘要", async () => {
+    const { editTailFrame } = await import("../src/tail-frame-denoise.js");
+    const edited = execFileSync("ffmpeg", [
+      "-v", "error", "-f", "lavfi", "-i", "color=blue:s=960x540", "-frames:v", "1", "-c:v", "mjpeg", "-f", "image2pipe", "-"
+    ]);
+    const editedPath = path.join(root, "edited.jpg");
+    const clean = await editTailFrame({
+      reference: options.trustedPreviousShotReference, setting: { provider: "GeminiImage", model: "fixture" }, runId: "fixture",
+      client: { async generateImagesStream(input, emit) {
+        assert.equal(input.count, 1);
+        assert.equal(input.size, "16:9");
+        assert.equal(input.referenceImageDataUrl, "data:image/png;base64," + uploaded.toString("base64"));
+        await emit({ type: "image_generation.partial_succeeded", b64_json: edited.toString("base64") });
+      } },
+      async persist(event) {
+        await fs.writeFile(editedPath, Buffer.from(event.b64_json, "base64"));
+        return { path: editedPath, url: "/edited.jpg", filename: "edited.jpg" };
+      },
+      assertCurrent: async () => {}
+    });
+    const request = {
+      ...options,
+      trustedPreviousShotReference: { ...options.trustedPreviousShotReference, denoised: { ...clean, path: editedPath } }
+    };
+    const generated = await generateShotVideo(request);
+    assert.deepEqual(getStoredUpload(), edited);
+    assert.deepEqual(calls.filter(call => call.name === "upload_ticket").at(-1).args.file_name, "A02-tail-denoised.jpg");
+    assert.equal(calls.filter(call => call.name === "generate_video").at(-1).args.referenceImageNodes.length, 2);
+    assert.equal(generated.continuityReferenceReceipt.rawFrameSha256, result.continuityReferenceReceipt.frames[0].sha256);
+    assert.deepEqual(generated.continuityReferenceReceipt.frames, [{ timestampSeconds: 0.5, sha256: createHash("sha256").update(edited).digest("hex") }]);
+    await fs.appendFile(editedPath, "changed");
+    const submits = calls.filter(call => call.name === "generate_video").length;
+    await assert.rejects(generateShotVideo(request), /降噪图片已变化/u);
+    assert.equal(calls.filter(call => call.name === "generate_video").length, submits);
+  });
+
 });
 
 test("LibTV 同画布多镜头共享参考图、多候选、重生成与同镜重名参考图不触发 NODE_NAME_CONFLICT", async t => {

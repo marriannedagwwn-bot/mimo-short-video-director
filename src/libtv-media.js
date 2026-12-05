@@ -1,9 +1,12 @@
 import { isMediaOutputAspectRatio } from "../public/animation-plan-settings.js";
 import fs from "node:fs/promises";
+import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { currentDurableTaskContext, beforeDurableProviderCall } from "./durable-task-context.js";
 import { withLibTv } from "./libtv-connection.js";
+import { ProductionStateError } from "./production-lineage.js";
+import { ModelPipelineError } from "./model-errors.js";
 import { geminiImageAspectRatioFromSize } from "../public/gemini-image-models.js";
 
 const digest = value => createHash("sha256").update(value).digest("hex");
@@ -35,6 +38,29 @@ async function projectFor(call, runId) {
   await call("target_project", { projectId: project.projectId });
   return project.projectId;
 }
+
+// Some LibTV deployments report an unsupported method after a canvas write.
+// Look for the node from this exact request before interpreting the failure.
+async function findLibTvWrittenNode(call, args, type) {
+  const {nodes} = await call("read_project", {projectId:args.projectId});
+  const matches = (nodes || []).filter(node => node.type === type && node.name === args.name);
+  if (matches.length !== 1) return null;
+  const id = matches[0].nodeId || matches[0].id;
+  if (!id) return null;
+  const {node} = await call("read_node", {projectId:args.projectId, node:id});
+  return node?.data ? {id, data:node.data} : null;
+}
+
+const unsupportedDomainMethod = error => /\bDOMAIN_METHOD_UNSUPPORTED\b/.test(error?.message || "");
+
+function libTvMediaUrl(data) {
+  for (const source of [data?.originalUrl, data?.url]) {
+    const values = Array.isArray(source) ? source : [source];
+    const url = values.find(value => typeof value === "string" && value.trim());
+    if (url) return url;
+  }
+}
+
 export async function attachLibTvMedia(call, projectId, bytes, filename, mediaType, key, signal) {
   const sha1 = createHash("sha1").update(bytes).digest("hex");
   const ticket = await call("upload_ticket", { projectId, file_name: filename, file_size: bytes.length, sha1_hex: sha1, part_size: partSize });
@@ -57,7 +83,19 @@ export async function attachLibTvMedia(call, projectId, bytes, filename, mediaTy
   };
   for (;;) {
     signal.throwIfAborted();
-    const receipt = await call("upload_media", args);
+    let receipt;
+    try {
+      receipt = await call("upload_media", args);
+    } catch (error) {
+      if (!unsupportedDomainMethod(error)) throw error;
+      const node = await findLibTvWrittenNode(call, args, mediaType);
+      const source = libTvMediaUrl(node?.data);
+      if (source) {
+        const file = await fetch(remoteUrl(source), {redirect:"error", signal});
+        if (file.ok && createHash("sha1").update(Buffer.from(await file.arrayBuffer())).digest("hex") === sha1) return node.id;
+      }
+      throw Error("LibTV 挂载参考素材时返回 DOMAIN_METHOD_UNSUPPORTED，未能在原项目核实「" + filename + "」。本次生成尚未提交。", {cause:error});
+    }
     if (receipt.status === "completed" && receipt.nodeId) return receipt.nodeId;
     if (!/audit_pending|pending|processing|reviewing|auditing|unknown|submitted/i.test(receipt.status || "")) {
       throw new Error("LibTV 无法挂载参考素材 · " + (receipt.message || receipt.status));
@@ -85,7 +123,7 @@ export async function readLibTvGeneration(call, projectId, receipt, signal) {
   }
   const data = (await call("read_node", { projectId, node })).node?.data;
   if (String(data?.taskInfo?.taskId) !== String(taskId)) throw new Error("LibTV 节点已换成另一笔任务，无法绑定到本次生成。");
-  const raw = data.originalUrl?.find(Boolean) || data.url?.find(Boolean);
+  const raw = libTvMediaUrl(data);
   if (!raw) throw new Error("LibTV 任务已完成，尚未返回媒体文件。");
   const result = await fetch(remoteUrl(raw), { redirect: "error", signal });
   if (!result.ok) throw new Error("下载 LibTV 结果失败（HTTP " + result.status + "）。");
@@ -124,6 +162,7 @@ export const libTvImageClient = {
       const projectId = await projectFor(call, request.libTvRunId || key);
       const { inputContract: contract } = await call("get_model", { model: request.model });
       if (contract?.modality !== "image") throw new Error("所选模型不支持 LibTV 生图。");
+      if (request.requireReferenceEdit && !contract.parameterSchemas?.edit) throw new Error("所选 LibTV 图片模型不支持参考图编辑。");
       const refs = [];
       if (request.referenceImageDataUrl) {
         const match = /^data:image\/(png|jpeg|webp);base64,(.+)$/isu.exec(request.referenceImageDataUrl);
@@ -153,11 +192,21 @@ export const libTvImageClient = {
     });
   }
 };
+function libTvReferenceFilename(asset) {
+  const label = asset.filename || path.basename(asset.path);
+  // The prepared file's extension comes from the data URL's MIME type. Library labels can be extensionless.
+  const extension = path.extname(asset.path).toLowerCase();
+  const labelExtension = path.extname(label).toLowerCase().replace(/^\.jpeg$/u, ".jpg");
+  if (!extension || extension === ".bin" || labelExtension === extension) return label;
+  return label + extension;
+}
+
 export async function generateLibTvVideo(request, runId, uploaded = new Map(), assertCurrent = async () => {}) {
   const { key, signal } = execution();
   return withLibTv(async callTool => {
     const call = (name, args) => callTool(name, args, { signal });
     const projectId = await projectFor(call, runId || key);
+    await currentDurableTaskContext()?.heartbeat?.({libTvProjectId: projectId});
     const { inputContract: contract } = await call("get_model", { model: request.model });
     const intent = request.inputArtifacts.length ? "reference" : "generate";
     const schema = contract?.parameterSchemas?.[intent];
@@ -170,7 +219,7 @@ export async function generateLibTvVideo(request, runId, uploaded = new Map(), a
       let node = uploaded.get(cacheKey);
       if (!node) {
         const bytes = await fs.readFile(asset.path);
-        node = await attachLibTvMedia(call, projectId, bytes, asset.filename || "参考图.png", asset.mediaType, key + "-ref-" + i, signal);
+        node = await attachLibTvMedia(call, projectId, bytes, libTvReferenceFilename(asset), asset.mediaType, key + "-ref-" + i, signal);
         uploaded.set(cacheKey, node);
       }
       refs[asset.mediaType].push(node);
@@ -182,9 +231,19 @@ export async function generateLibTvVideo(request, runId, uploaded = new Map(), a
     currentDurableTaskContext()?.providerRequestStarted?.();
     const videoKey = key + "-video-" + request.parameters.candidateIndex;
     const candidateNumber = (Number(request.parameters.candidateIndex) || 0) + 1;
-    const receipt = await call("generate_video", { projectId, name: libTvNodeName(request.parameters.shotId + "-" + candidateNumber, videoKey), model: contract.model,
+    const args = { projectId, name: libTvNodeName(request.parameters.shotId + "-" + candidateNumber, videoKey), model: contract.model,
       prompt: [...lines, request.prompt].join("\n"), params, run: true, intent, referenceImageNodes: refs.image, referenceVideoNodes: refs.video,
-      referenceAudioNodes: refs.audio, idempotencyKey: videoKey });
+      referenceAudioNodes: refs.audio, idempotencyKey: videoKey };
+    let receipt;
+    try {
+      receipt = await call("generate_video", args);
+    } catch (error) {
+      if (!unsupportedDomainMethod(error)) throw error;
+      const node = await findLibTvWrittenNode(call, args, "video");
+      const taskId = node?.data.taskInfo?.taskId;
+      if (!taskId) throw Error("LibTV 提交视频时返回 DOMAIN_METHOD_UNSUPPORTED，原项目里暂未查到本次视频订单。可稍后点「重新获取结果」查询。", {cause:error});
+      receipt = {task_id:String(taskId), nodeId:node.id};
+    }
     const response = await readLibTvGeneration(call, projectId, receipt, signal);
     await assertCurrent();
     await fs.writeFile(request.outputPath, response.body, { signal });
@@ -192,13 +251,29 @@ export async function generateLibTvVideo(request, runId, uploaded = new Map(), a
   });
 }
 
-// Read-only zero-credit recovery for a failed/disconnected LibTV shotVideo task:
+async function existingLibTvProjects(call, runId) {
+  const name = "MiMo 导演 · " + runId;
+  const ids = new Set();
+  const pageSize = 100;
+  for (let page = 1; ; page++) {
+    const {data} = await call("list_projects", {name, page, pageSize});
+    if (!Array.isArray(data?.projectMetaList)) {
+      throw new ProductionStateError("LibTV 未返回项目列表，暂时无法查询视频。", {code:"LIBTV_RECOVER_LOOKUP_UNAVAILABLE", httpStatus:502});
+    }
+    const rows = data.projectMetaList;
+    for (const row of rows) if (row.name === name && row.uuid) ids.add(row.uuid);
+    if (rows.length < pageSize || page * pageSize >= data.total) return [...ids];
+  }
+}
+
+// Read-only recovery for a failed/disconnected LibTV shotVideo task:
 // Looks up the deterministic node(s) created by that taskId on the run's LibTV canvas,
 // verifies task_status === SUCCEEDED, and downloads the already-generated MP4 without re-submitting.
 export async function recoverLibTvShotVideo({
   runId,
   taskId,
   shotId,
+  projectId: originalProjectId,
   candidateCount = 1,
   outputPathForCandidate
 }) {
@@ -206,10 +281,20 @@ export async function recoverLibTvShotVideo({
   const key = "mimo-" + String(taskId || "").trim();
   const count = Math.max(1, Math.min(4, Math.round(Number(candidateCount) || 1)));
   return withLibTv(async callTool => {
-    const call = (name, args) => callTool(name, args, { signal });
-    const projectId = await projectFor(call, runId);
-    const projectData = await call("read_project", { projectId });
-    const nodes = Array.isArray(projectData?.nodes) ? projectData.nodes : [];
+    const call = async (name, args) => {
+      // Only read operations reach this recovery path.
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await callTool(name, args, { signal });
+        } catch (error) {
+          if (!unsupportedDomainMethod(error)) throw error;
+          if (attempt > 0) throw new ModelPipelineError("LibTV 查询接口暂时不可用（DOMAIN_METHOD_UNSUPPORTED）。请稍后重新获取结果。", {
+            code: "LIBTV_RECOVER_LOOKUP_UNAVAILABLE", category: "provider", origin: "provider", httpStatus: 503, retryable: true, cause: error
+          });
+          await delay(400, undefined, { signal });
+        }
+      }
+    };
 
     const expectedNames = [];
     for (let i = 0; i < count; i += 1) {
@@ -220,39 +305,55 @@ export async function recoverLibTvShotVideo({
       });
     }
 
-    const matched = expectedNames.map((item) => {
-      const node = nodes.find((n) => n?.type === "video" && String(n?.name || "") === item.name);
-      return node ? { ...item, nodeId: node.nodeId || node.id } : null;
-    }).filter(Boolean);
-
-    if (!matched.length) {
-      const err = new Error(`未在 LibTV 画布中找到 ${shotId} 该次任务对应的视频节点（预期名称：${expectedNames[0].name}）。`);
-      err.code = "LIBTV_RECOVER_NODE_NOT_FOUND";
-      err.httpStatus = 404;
-      throw err;
+    const projectIds = originalProjectId ? [originalProjectId] : await existingLibTvProjects(call, runId);
+    const matched = [];
+    for (const projectId of projectIds) {
+      const {nodes} = await call("read_project", {projectId});
+      if (!Array.isArray(nodes)) throw new ProductionStateError("LibTV 未返回节点列表，暂时无法查询视频。", {
+        code: "LIBTV_RECOVER_LOOKUP_UNAVAILABLE", httpStatus: 502
+      });
+      for (const item of expectedNames) {
+        for (const node of nodes.filter(node => node?.type === "video" && node.name === item.name)) {
+          if (node.nodeId || node.id) matched.push({...item, nodeId: node.nodeId || node.id, projectId});
+        }
+      }
     }
 
+    if (!matched.length) {
+      throw new ProductionStateError(`LibTV 暂未找到 ${shotId} 本次提交的视频节点，目前没有可取回的视频。`, {
+        code: "LIBTV_RECOVER_NODE_NOT_FOUND", httpStatus: 404
+      });
+    }
+    if (new Set(matched.map(item => item.candidateIndex)).size !== matched.length ||
+        matched.some(item => item.projectId !== matched[0].projectId)) {
+      throw new ProductionStateError("LibTV 返回多个匹配的项目或节点，无法确定原视频。", {
+        code: "LIBTV_RECOVER_NODE_AMBIGUOUS", httpStatus: 409
+      });
+    }
+
+    const projectId = matched[0].projectId;
     const recovered = [];
     for (const item of matched) {
       const full = await call("read_node", { projectId, node: item.nodeId });
       const data = full?.node?.data || {};
       const remoteTaskId = String(data?.taskInfo?.taskId || "").trim();
-      if (remoteTaskId) {
-        const status = await call("task_status", { project_id: projectId, task_id: remoteTaskId });
-        if (status?.outcome !== "SUCCEEDED") {
-          if (status?.error || status?.outcome || status?.readiness === "TERMINAL_READY") {
-            const err = new Error(`LibTV 远端任务未成功：${status?.error?.message || status?.result || status?.outcome || "生成失败"}`);
-            err.code = "LIBTV_RECOVER_REMOTE_FAILED";
-            err.httpStatus = 409;
-            throw err;
-          }
-          const err = new Error("LibTV 远端视频仍在生成中，请稍后再点重试获取。");
-          err.code = "LIBTV_RECOVER_STILL_RUNNING";
-          err.httpStatus = 409;
-          throw err;
-        }
+      if (!remoteTaskId || remoteTaskId.startsWith("cop_")) {
+        throw new ProductionStateError("LibTV 原节点还没有可核实的视频订单，请稍后重新获取结果。", {
+          code: "LIBTV_RECOVER_ORDER_MISSING", httpStatus: 409
+        });
       }
-      let rawUrl = data.originalUrl?.find?.(Boolean) || data.url?.find?.(Boolean) || "";
+      const status = await call("task_status", { project_id: projectId, task_id: remoteTaskId });
+      if (status?.outcome !== "SUCCEEDED") {
+        if (status?.error || status?.outcome || status?.readiness === "TERMINAL_READY") {
+          throw new ProductionStateError(`LibTV 远端任务未成功：${status?.error?.message || status?.result || status?.outcome || "生成失败"}`, {
+            code: "LIBTV_RECOVER_REMOTE_FAILED", httpStatus: 409
+          });
+        }
+        throw new ProductionStateError("LibTV 远端视频仍在生成中，请稍后重新获取结果。", {
+          code: "LIBTV_RECOVER_STILL_RUNNING", httpStatus: 409
+        });
+      }
+      let rawUrl = libTvMediaUrl(data);
       if (!rawUrl && typeof data?.taskInfo?.taskResult === "string") {
         try {
           const parsed = JSON.parse(data.taskInfo.taskResult);
@@ -260,10 +361,9 @@ export async function recoverLibTvShotVideo({
         } catch { /* ignore */ }
       }
       if (!rawUrl) {
-        const err = new Error("LibTV 远端任务已完成，但尚未返回可下载的视频地址，请稍后再试。");
-        err.code = "LIBTV_RECOVER_URL_MISSING";
-        err.httpStatus = 409;
-        throw err;
+        throw new ProductionStateError("LibTV 远端任务已完成，但尚未返回可下载的视频地址，请稍后再试。", {
+          code: "LIBTV_RECOVER_URL_MISSING", httpStatus: 409
+        });
       }
       const res = await fetch(remoteUrl(rawUrl), { redirect: "error", signal });
       if (!res.ok) {
@@ -276,7 +376,7 @@ export async function recoverLibTvShotVideo({
         outputPath,
         receipt: {
           provider: "LibTV",
-          taskId: remoteTaskId || `recovered-${item.nodeId}`,
+          taskId: remoteTaskId,
           projectId,
           nodeId: item.nodeId,
           resolution: String(data?.params?.resolution || "")

@@ -7,6 +7,7 @@ import { storyboardReviewPrompt } from "../src/storyboard-review.js";
 import { shotVideoPromptViolations, singleShotPromptInput } from "../src/storyboard-workflow.js";
 import { storyboardShotCharacterNames } from "../public/storyboard-plan.js";
 import { missingShotCharacterReferenceNames, shotRelatedCharacterReferences } from "../public/shot-reference-images.js";
+import { promptImageRole } from "../public/shot-prompt-images.js";
 
 // 4.0 单镜视频提示词按 ai-video-prompt 的写法组织（2026-10-12）。写法本身是提示词约束，
 // 这里锁的是能确定性判定的部分：两条新判据（出镜角色名、素材编号）、单镜专用的重试、
@@ -88,6 +89,19 @@ test("分镜设计、审阅与三类单镜写稿都锁定核心道具正向状�
   const review = storyboardReviewPrompt({ input: designInput, plan });
   assert.match(review, /关键道具外观\/满空\/摆放姿态、光源与门窗的开关状态/);
   assert.match(review, /回切同机位或切近景\/特写时的人物左中右站位、朝向与背景主光方位/);
+});
+
+test("带 tailFrameSource 的画布节点识别为 continuity，且三类单镜写稿都带看尾帧第0秒起步指引", async () => {
+  assert.equal(promptImageRole({ asset: { tailFrameSource: { shotId: "A01" } } }), "continuity");
+  assert.equal(promptImageRole({ asset: { name: "普通图.png" } }), "image");
+  const { plan } = await storyboardFixture();
+  for (const provider of ["LibTV", "Veo", "LocalH3"]) {
+    const prompt = shotPrompt(singleShotPromptInput(plan, plan.shotPlan[1].shotId, { provider }), { referenceRoles: ["continuity", "character"] });
+    assert.match(prompt, /「上一镜尾帧」展示的是上一镜实际生成的结尾画面/);
+    assert.match(prompt, /写本镜第0秒以及每个尾帧人物\/道具在本场首次接续出现的那一拍时/);
+    assert.match(prompt, /先写明尾帧里的初始姿态与原本朝向，再写转头或推进动作/);
+    assert.match(prompt, /若尾帧中道具的可见形态与分镜非核心静态描写有细微出入/);
+  }
 });
 
 function scriptedClient(workflow, responses) {
@@ -439,6 +453,7 @@ test("看图起草将画布连线对应的参考图发给写稿模型，带图�
   assert.ok(shotPrompt(projected,{referenceRoles:["character"]}).includes(originalCamera));
   assert.ok(cameraPrompt.includes('"camera":"以选定取景图的摄影机高度'));
   assert.ok(!shotPrompt(projected,{referenceRoles:["character"]}).includes("storyboardEditingNotes"));
+  assert.doesNotMatch(cameraPrompt, /明确标作站位参考/);
   assert.equal(originalBeat.camera,originalCamera);
   const {videoPrompt} = await workflow.createShotVideoPrompt(input);
   const attach = (id, fields) => ({type:"image", id, home:shotId, targets:new Set([shotId]), ...fields});
@@ -447,12 +462,13 @@ test("看图起草将画布连线对应的参考图发给写稿模型，带图�
     attach("native",{slot:{type:"角色",name:"阿岚"},slotImage:uri("AQ==")}),
     attach("pano",{asset:{name:"客厅",projection:"equirectangular",dataUrl:uri("Ag==")}}),
     attach("view",{home:"A07",asset:{name:"A07-全景视角.png",dataUrl:uri("Aw==")}}),
+    attach("blocking",{asset:{name:"两人站位参考.jpg",dataUrl:uri("Bg==")}}),
     attach("unlinked",{targets:new Set(["A99"]),asset:{dataUrl:uri("BA==")}}),
     attach("removed",{removed:true,asset:{dataUrl:uri("BQ==")}}),
     attach("pending",{type:"image"}), attach("text",{type:"text",text:"草稿"})
   ];
   const images = connectedPromptImages(new Map(refs.map(n=>[n.id,n])),shotId);
-  assert.deepEqual(images.map(i=>i.role),["character","panorama","view"]);
+  assert.deepEqual(images.map(i=>i.role),["character","panorama","view","image"]);
   assert.ok(!samePromptImages(images,images.slice(1)));
   const referenceImages = images.map(({role,name,url}) => ({role,name,dataUrl:url}));
   const referenceImagesDigest = await promptImagesDigest(referenceImages);
@@ -467,6 +483,8 @@ test("看图起草将画布连线对应的参考图发给写稿模型，带图�
     assert.deepEqual(request.frames.map(f=>f.dataUrl),referenceImages.map(f=>f.dataUrl));
     assert.match(request.frames[1].label,/720°.*客厅/);
     assert.match(request.frames[2].label,/用户选定/);
+    assert.match(request.frames[3].label,/参考图片.*两人站位参考/);
+    assert.match(request.prompt,/站位参考.*相对位置和朝向.*反打时按新视线换算/);
     assert.match(request.prompt,/正常透视/);
     assert.match(request.prompt,/首次出镜就写出图上可见的头相对于身体的大小/);
     assert.match(request.prompt,/视角决定摄影机高度、朝向/);

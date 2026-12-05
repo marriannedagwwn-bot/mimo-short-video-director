@@ -2,6 +2,7 @@
 // 严格纯内存状态，不写入任何浏览器存储。
 
 const VALID_KINDS = new Set(["character", "setting", "meme"]);
+const VALID_TABS = new Set(["character", "setting", "meme", "styleBible"]);
 
 export function createPlanLibraryDrawer({
   container,
@@ -15,7 +16,9 @@ export function createPlanLibraryDrawer({
   onDataChanged = () => {},
   onVisibilityChange = () => {},
   onMemeChanged = () => {},
+  withModelOverrides = (body) => body,
   prepareImageFile = null,
+  prepareAudioFile = null,
   confirm = (msg) => (typeof window !== "undefined" && typeof window.confirm === "function" ? window.confirm(msg) : true)
 }) {
   let open = false;
@@ -27,6 +30,9 @@ export function createPlanLibraryDrawer({
   let mode = "list";
   let items = [];
   let seriesProfile = null;
+  let seriesStyleBible = null;
+  let styleBiblePresets = [];
+  let styleBibleForm = null;
   let statusText = "";
   let statusTone = "";
   let form = null;
@@ -65,6 +71,9 @@ export function createPlanLibraryDrawer({
         ...(item.aliases || []),
         item.meme?.origin,
         item.meme?.scene,
+        item.meme?.meaning,
+        item.meme?.pattern,
+        ...(item.meme?.variants || []).flatMap((v) => [v?.name, v?.axis, v?.angle, v?.delivery]),
         item.meme?.title,
         item.meme?.videoName
       ]
@@ -102,11 +111,38 @@ export function createPlanLibraryDrawer({
     onVisibilityChange(open);
   }
 
+  function resetStyleBibleForm(source = seriesStyleBible) {
+    styleBibleForm = source
+      ? {
+          presetId: source.presetId || "",
+          title: source.title || "",
+          content: source.content || "",
+          enabled: source.enabled !== false
+        }
+      : {
+          presetId: "",
+          title: "",
+          content: "",
+          enabled: true
+        };
+  }
+
+  function syncStyleBibleDomInputs() {
+    if (!container || activeTab !== "styleBible" || !styleBibleForm) return;
+    const titleEl = container.querySelector('[data-dpl-sb-field="title"]');
+    const contentEl = container.querySelector('[data-dpl-sb-field="content"]');
+    const enabledEl = container.querySelector('[data-dpl-sb-field="enabled"]');
+    if (titleEl) styleBibleForm.title = titleEl.value || "";
+    if (contentEl) styleBibleForm.content = contentEl.value || "";
+    if (enabledEl) styleBibleForm.enabled = Boolean(enabledEl.checked);
+  }
+
   function openList(tab) {
-    if (VALID_KINDS.has(tab)) activeTab = tab;
+    if (VALID_TABS.has(tab)) activeTab = tab;
     mode = "list";
     form = null;
     onOfferSaved = null;
+    if (activeTab === "styleBible") resetStyleBibleForm();
     setStatus("");
     setDrawerVisible(true);
     void loadItems();
@@ -141,6 +177,11 @@ export function createPlanLibraryDrawer({
       alwaysInclude: false,
       origin: "作者提供",
       scene: "",
+      meaning: "",
+      pattern: "",
+      variants: [],
+      researchHint: "",
+      researchInfo: null,
       url: "",
       initialUrl: "",
       title: "",
@@ -150,6 +191,12 @@ export function createPlanLibraryDrawer({
       imageName: "",
       dataUrl: "",
       previewUrl: "",
+      audioAction: "clear",
+      audioName: "",
+      audioDataUrl: "",
+      audioPreviewUrl: "",
+      audioDurationSeconds: 0,
+      audioSizeBytes: 0,
       conflict: null
     };
     setDrawerVisible(true);
@@ -164,6 +211,26 @@ export function createPlanLibraryDrawer({
     openCreate("character", {
       subject: cleanSubject,
       facet: hasDefaultLook ? "" : "默认形象"
+    });
+  }
+
+  function openCreateVoiceForCharacter(subject) {
+    const cleanSubject = String(subject || "").trim();
+    const usedFacets = new Set(
+      items
+        .filter((item) => !item.deleted && item.kind === "character" && item.subject === cleanSubject)
+        .map((item) => String(item.facet || "").trim())
+        .filter(Boolean)
+    );
+    let facet = "参考音色";
+    if (usedFacets.has(facet)) {
+      let n = 2;
+      while (usedFacets.has(`参考音色 ${n}`)) n += 1;
+      facet = `参考音色 ${n}`;
+    }
+    openCreate("character", {
+      subject: cleanSubject,
+      facet
     });
   }
 
@@ -186,6 +253,17 @@ export function createPlanLibraryDrawer({
       alwaysInclude: Boolean(item.alwaysInclude),
       origin: item.meme?.origin || "作者提供",
       scene: item.meme?.scene || "",
+      meaning: item.meme?.meaning || "",
+      pattern: item.meme?.pattern || "",
+      variants: (Array.isArray(item.meme?.variants) ? item.meme.variants : []).map((v) => ({
+        name: v?.name || "",
+        axis: v?.axis || "",
+        angle: v?.angle || "",
+        delivery: v?.delivery || "",
+        selected: true
+      })),
+      researchHint: "",
+      researchInfo: null,
       url: item.meme?.url || "",
       initialUrl: item.meme?.url || "",
       title: item.meme?.title || "",
@@ -195,6 +273,12 @@ export function createPlanLibraryDrawer({
       imageName: item.imageName || "",
       dataUrl: "",
       previewUrl: item.imageUrl || "",
+      audioAction: item.kind === "character" && item.audioUrl ? "keep" : "clear",
+      audioName: item.kind === "character" ? (item.audioName || "") : "",
+      audioDataUrl: "",
+      audioPreviewUrl: item.kind === "character" ? (item.audioUrl || "") : "",
+      audioDurationSeconds: item.kind === "character" ? (Number(item.audioDurationSeconds) || 0) : 0,
+      audioSizeBytes: item.kind === "character" ? (Number(item.audioSizeBytes) || 0) : 0,
       conflict: null
     };
     setDrawerVisible(true);
@@ -221,6 +305,17 @@ export function createPlanLibraryDrawer({
       alwaysInclude: Boolean(offer.alwaysInclude),
       origin: offer.meme?.origin || "作者提供",
       scene: offer.meme?.scene || "",
+      meaning: offer.meme?.meaning || "",
+      pattern: offer.meme?.pattern || "",
+      variants: (Array.isArray(offer.meme?.variants) ? offer.meme.variants : []).map((v) => ({
+        name: v?.name || "",
+        axis: v?.axis || "",
+        angle: v?.angle || "",
+        delivery: v?.delivery || "",
+        selected: true
+      })),
+      researchHint: "",
+      researchInfo: null,
       url: offer.meme?.url || "",
       initialUrl: offer.meme?.url || "",
       title: offer.meme?.title || "",
@@ -230,6 +325,12 @@ export function createPlanLibraryDrawer({
       imageName: offer.imageName || offer.previousImage || "",
       dataUrl: offer.dataUrl || "",
       previewUrl: offer.dataUrl || "",
+      audioAction: "clear",
+      audioName: "",
+      audioDataUrl: "",
+      audioPreviewUrl: "",
+      audioDurationSeconds: 0,
+      audioSizeBytes: 0,
       conflict: null
     };
     setDrawerVisible(true);
@@ -258,11 +359,32 @@ export function createPlanLibraryDrawer({
       ...(form.imageAction === "replace" ? { dataUrl: form.dataUrl, imageName: form.imageName } : {}),
       ...(overwrite ? { overwrite: true } : {})
     };
+    if (kind === "character") {
+      const audioAction = ["keep", "replace", "clear"].includes(form.audioAction) ? form.audioAction : "clear";
+      payload.audioAction = audioAction;
+      if (audioAction === "replace") {
+        payload.audioDataUrl = form.audioDataUrl;
+        payload.audioName = form.audioName;
+        payload.audioDurationSeconds = Number(form.audioDurationSeconds) || 0;
+      }
+    }
     if (kind === "meme") {
       const nextUrl = form.url.trim();
+      const selectedVariants = (Array.isArray(form.variants) ? form.variants : [])
+        .filter((v) => v && v.selected !== false && String(v.name || "").trim() && String(v.delivery || "").trim())
+        .slice(0, 8)
+        .map((v) => ({
+          name: String(v.name || "").trim(),
+          axis: String(v.axis || "").trim(),
+          angle: String(v.angle || "").trim(),
+          delivery: String(v.delivery || "").trim()
+        }));
       payload.meme = {
         origin: form.origin.trim() || "作者提供",
         scene: form.scene.trim(),
+        meaning: form.meaning.trim(),
+        pattern: form.pattern.trim(),
+        variants: selectedVariants,
         url: nextUrl,
         ...(form.videoName ? { videoName: form.videoName } : {}),
         ...(nextUrl && nextUrl === form.initialUrl && form.title ? { title: form.title } : {}),
@@ -288,14 +410,118 @@ export function createPlanLibraryDrawer({
     }
     if (val("origin") !== undefined) form.origin = val("origin");
     if (val("scene") !== undefined) form.scene = val("scene");
+    if (val("meaning") !== undefined) form.meaning = val("meaning");
+    if (val("pattern") !== undefined) form.pattern = val("pattern");
+    if (val("researchHint") !== undefined) form.researchHint = val("researchHint");
     if (val("url") !== undefined) form.url = val("url");
     if (val("status") !== undefined) form.status = val("status");
+    const variantRows = container.querySelectorAll?.("[data-dpl-variant-row]") || [];
+    if (variantRows.length && Array.isArray(form.variants)) {
+      variantRows.forEach((row) => {
+        const idx = Number(row.dataset?.dplVariantRow);
+        if (!Number.isInteger(idx) || !form.variants[idx]) return;
+        const selEl = row.querySelector('[data-dpl-var-field="selected"]');
+        const nameEl = row.querySelector('[data-dpl-var-field="name"]');
+        const axisEl = row.querySelector('[data-dpl-var-field="axis"]');
+        const angleEl = row.querySelector('[data-dpl-var-field="angle"]');
+        const deliveryEl = row.querySelector('[data-dpl-var-field="delivery"]');
+        if (selEl) form.variants[idx].selected = Boolean(selEl.checked);
+        if (nameEl) form.variants[idx].name = nameEl.value || "";
+        if (axisEl) form.variants[idx].axis = axisEl.value || "";
+        if (angleEl) form.variants[idx].angle = angleEl.value || "";
+        if (deliveryEl) form.variants[idx].delivery = deliveryEl.value || "";
+      });
+    }
+  }
+
+  async function researchMeme() {
+    if (busy || !form || form.kind !== "meme") return;
+    syncFormDomInputs();
+    const query = form.subject.trim();
+    if (!query) {
+      setStatus("请先填写梗名（如：寿来），再点「AI 查梗 & 造变体」。", "error");
+      draw();
+      return;
+    }
+    busy = true;
+    setStatus(`正在查证「${query}」的出处并结合本系列班底生成变体…`);
+    draw();
+    try {
+      const hint = form.researchHint.trim();
+      const body = withModelOverrides({
+        series: currentSeries(),
+        query,
+        ...(hint ? { hint } : {}),
+        ...(form.isEdit ? {
+          existingMeme: {
+            subject: query,
+            origin: form.origin.trim(),
+            scene: form.scene.trim(),
+            detail: form.detail.trim(),
+            meaning: form.meaning.trim(),
+            pattern: form.pattern.trim()
+          }
+        } : {}),
+        creatorContext: getCreatorContext()
+      });
+      const res = await request("library/meme-research", body);
+      const payload = res.result || res;
+      const researched = payload.research;
+      const grounding = payload.grounding || null;
+      if (!researched) throw new Error("查梗接口未返回有效结果");
+      form.subject = query || researched.subject || "";
+      form.origin = researched.origin || form.origin;
+      form.meaning = researched.meaning || form.meaning;
+      form.pattern = researched.pattern || form.pattern;
+      form.scene = researched.scene || form.scene;
+      form.detail = researched.detail || form.detail;
+      const mergedTerms = [...new Set([...splitWords(form.termsText), ...(researched.terms || [])])].slice(0, 12);
+      form.termsText = mergedTerms.join("、");
+      if (!form.url.trim() && researched.url) form.url = researched.url;
+      const existingSelected = (form.variants || []).filter((v) => v && v.selected !== false && (v.name?.trim() || v.delivery?.trim()));
+      const seen = new Set(existingSelected.map((v) => `${v.name.trim()}::${v.delivery.trim()}`));
+      const appended = (researched.variants || [])
+        .filter((v) => {
+          const key = `${String(v.name || "").trim()}::${String(v.delivery || "").trim()}`;
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        })
+        .map((v) => ({
+          name: v.name || "",
+          axis: v.axis || "",
+          angle: v.angle || "",
+          delivery: v.delivery || "",
+          selected: true
+        }));
+      form.variants = [...existingSelected, ...appended].slice(0, 8);
+      form.researchInfo = {
+        grounding,
+        knownVariants: Array.isArray(researched.knownVariants) ? researched.knownVariants : []
+      };
+      const variantCount = (researched.variants || []).length;
+      if (grounding?.grounded) {
+        const srcCount = grounding.sources?.length || 0;
+        setStatus(`已联网查证「${form.subject}」并生成 ${variantCount} 条本系列变体（引用 ${srcCount} 条来源），可勾选或微调后保存。`, "ok");
+      } else {
+        setStatus(`已生成「${form.subject}」的梗模具与 ${variantCount} 条变体${grounding?.notice ? `（${grounding.notice}）` : ""}，核对后保存即可。`, "ok");
+      }
+    } catch (error) {
+      setStatus(`查梗失败 · ${error.message}`, "error");
+    } finally {
+      busy = false;
+      draw();
+    }
   }
 
   async function submitForm(overwrite = false) {
     if (busy || !form) return;
     syncFormDomInputs();
     const payload = buildSavePayload(overwrite);
+    if (payload.kind === "character" && payload.audioAction === "replace" && payload.subject && !payload.detail) {
+      payload.detail = `${payload.subject} 的参考音色（${payload.audioName || form.facet}）`;
+      payload.source = payload.source || payload.detail;
+    }
     if (!payload.subject || !payload.facet || !payload.detail) {
       setStatus("名称、栏位与详细内容不能为空。", "error");
       draw();
@@ -349,6 +575,28 @@ export function createPlanLibraryDrawer({
     }
   }
 
+  async function saveStyleBiblePayload(payload, okMessage = "已保存本系列风格圣经。") {
+    if (busy) return;
+    busy = true;
+    setStatus("");
+    draw();
+    try {
+      const res = await request("series/style-bible", {
+        series: currentSeries(),
+        styleBible: payload
+      });
+      seriesStyleBible = res.styleBible || null;
+      resetStyleBibleForm(seriesStyleBible);
+      setStatus(okMessage, "ok");
+      await onDataChanged();
+    } catch (error) {
+      setStatus(`风格圣经保存失败 · ${error.message}`, "error");
+    } finally {
+      busy = false;
+      draw();
+    }
+  }
+
   async function mutateItem(action, item) {
     if (busy || !item) return;
     if (action === "toggle-pin") {
@@ -378,7 +626,8 @@ export function createPlanLibraryDrawer({
           terms: item.terms || [],
           aliases: item.aliases || [],
           alwaysInclude: !item.alwaysInclude,
-          imageAction: "keep"
+          imageAction: "keep",
+          ...(item.kind === "character" ? { audioAction: "keep" } : {})
         });
         if (res.conflict) {
           setStatus("这条资料刚被更新，已刷新最新内容。", "warn");
@@ -401,6 +650,9 @@ export function createPlanLibraryDrawer({
           meme: {
             origin: item.meme?.origin || "作者提供",
             scene: item.meme?.scene || "",
+            meaning: item.meme?.meaning || "",
+            pattern: item.meme?.pattern || "",
+            variants: Array.isArray(item.meme?.variants) ? item.meme.variants : [],
             url: item.meme?.url || "",
             status: nextStatus
           },
@@ -497,6 +749,48 @@ export function createPlanLibraryDrawer({
     }
   }
 
+  function clearFormAudio() {
+    if (!form) return;
+    form.audioAction = "clear";
+    form.audioDataUrl = "";
+    form.audioPreviewUrl = "";
+    form.audioName = "";
+    form.audioDurationSeconds = 0;
+    form.audioSizeBytes = 0;
+  }
+
+  async function applyAudioFile(file) {
+    if (!file || !form || busy) return;
+    if (form.kind !== "character") {
+      setStatus("仅人物资料可附带参考音色。", "error");
+      draw();
+      return;
+    }
+    if (typeof prepareAudioFile !== "function") {
+      setStatus("当前环境不支持读取音频文件。", "error");
+      draw();
+      return;
+    }
+    busy = true;
+    setStatus("");
+    draw();
+    try {
+      const prepared = await prepareAudioFile(file);
+      form.audioAction = "replace";
+      form.audioDataUrl = prepared.dataUrl;
+      form.audioPreviewUrl = prepared.dataUrl;
+      form.audioName = prepared.name || file.name || "参考音色";
+      form.audioDurationSeconds = Number(prepared.durationSeconds) || 0;
+      form.audioSizeBytes = Number(prepared.sizeBytes) || 0;
+      setStatus(`已读取参考音色：${form.audioName}${form.audioDurationSeconds ? `（${form.audioDurationSeconds.toFixed(1)} 秒）` : ""}`, "ok");
+    } catch (error) {
+      setStatus(error.message || "音频处理失败", "error");
+    } finally {
+      busy = false;
+      draw();
+    }
+  }
+
   function draw() {
     if (!container) return;
     if (!open) {
@@ -542,13 +836,24 @@ export function createPlanLibraryDrawer({
 
   function listHtml(disabledAll) {
     const pinnedSet = new Set(getPinnedMemeIds());
+    const bibleLabel = seriesStyleBible
+      ? (seriesStyleBible.enabled ? "风格圣经 ✓" : "风格圣经（停用）")
+      : "风格圣经";
     const tabs = [
       ["character", `人物 (${tabCount("character")})`],
       ["setting", `设定 (${tabCount("setting")})`],
-      ["meme", `梗 (${tabCount("meme")})`]
+      ["meme", `梗 (${tabCount("meme")})`],
+      ["styleBible", bibleLabel]
     ]
       .map(([kind, label]) => `<button type="button" class="dp-lib-tab${activeTab === kind ? " is-active" : ""}" data-dpl-tab="${kind}" role="tab" aria-selected="${activeTab === kind}">${escapeHtml(label)}</button>`)
       .join("");
+
+    if (activeTab === "styleBible") {
+      return `<div class="dp-lib-toolbar">
+        <div class="dp-lib-tabs" role="tablist">${tabs}</div>
+      </div>
+      <div class="dp-lib-scroll">${styleBibleTabHtml(disabledAll)}</div>`;
+    }
 
     const list = filteredItems();
     const cardsHtml = loading
@@ -571,6 +876,42 @@ export function createPlanLibraryDrawer({
     <div class="dp-lib-scroll">${cardsHtml}</div>`;
   }
 
+  function styleBibleTabHtml(disabledAll) {
+    if (!styleBibleForm) resetStyleBibleForm();
+    const presetCards = (styleBiblePresets || []).map((preset) => `
+      <div class="dp-lib-preset-card">
+        <div class="dp-lib-preset-copy">
+          <strong>${escapeHtml(preset.title)}</strong>
+          <small>${escapeHtml(preset.summary || "")}</small>
+        </div>
+        <div class="dp-lib-preset-actions">
+          <button type="button" class="outline-button" data-dpl-load-preset="${escapeHtml(preset.id)}"${disabledAll ? " disabled" : ""}>填入编辑器</button>
+          <button type="button" class="outline-button dp-lib-yes" data-dpl-apply-preset="${escapeHtml(preset.id)}"${disabledAll ? " disabled" : ""}>一键启用</button>
+        </div>
+      </div>
+    `).join("");
+    const len = [...String(styleBibleForm.content || "").trim()].length;
+    return `<div class="dp-lib-bible-pane">
+      <p class="dp-lib-img-tip">把整套系列的「喜剧节奏、冷热温差、钩子配方、去 AI 说教红线」存成圣经；出选题、聊剧情和出完整剧本时会自动遵守。更换任意新角色仍可迁移生效。</p>
+      ${presetCards ? `<div class="dp-lib-preset-list">${presetCards}</div>` : ""}
+      <form class="dp-lib-form dp-lib-bible-form" data-dpl-bible-form>
+        <label class="dp-lib-check"><input type="checkbox" data-dpl-sb-field="enabled"${styleBibleForm.enabled ? " checked" : ""}${disabledAll ? " disabled" : ""}> 本系列默认启用风格圣经</label>
+        <label class="field">
+          <span>圣经名称</span>
+          <input type="text" data-dpl-sb-field="title" maxlength="80" value="${escapeHtml(styleBibleForm.title)}" placeholder="如：45 集高反差轻喜剧圣经"${disabledAll ? " disabled" : ""}>
+        </label>
+        <label class="field">
+          <span>圣经正文 <small>${len} / 12000 字</small></span>
+          <textarea data-dpl-sb-field="content" rows="11" maxlength="12000" placeholder="填写跨集复用的核心风格规则、前 5 秒立钩手法、升级模式、台词红线与禁区…"${disabledAll ? " disabled" : ""}>${escapeHtml(styleBibleForm.content)}</textarea>
+        </label>
+        <div class="dp-lib-form-actions">
+          ${seriesStyleBible ? `<button type="button" class="text-button is-danger" data-dpl-action="clear-style-bible"${disabledAll ? " disabled" : ""}>清除圣经</button>` : ""}
+          <button type="submit" class="outline-button dp-lib-yes"${disabledAll ? " disabled" : ""}>${busy ? "保存中…" : "保存风格圣经"}</button>
+        </div>
+      </form>
+    </div>`;
+  }
+
   function renderListBody(list, pinnedSet, disabledAll) {
     if (!list.length) {
       return `<p class="dp-lib-empty">${searchQuery.trim() ? "没有匹配当前搜索词的条目。" : "这一栏还没有资料；聊天中介绍或点「+ 新建」即可加入。"}</p>`;
@@ -585,15 +926,21 @@ export function createPlanLibraryDrawer({
       groups.get(key).push(item);
     }
     const rankSlot = (row) => {
-      if (row.deleted) return 3;
+      if (row.deleted) return 4;
       if (row.facet === "默认形象") return 0;
       if (row.imageUrl) return 1;
-      return 2;
+      if (row.audioUrl) return 2;
+      return 3;
     };
     const groupHtml = [...groups.entries()].map(([subject, rows]) => {
       const sorted = [...rows].sort((a, b) => rankSlot(a) - rankSlot(b));
       const photoCount = sorted.filter((row) => !row.deleted && row.imageUrl).length;
-      const countLabel = photoCount > 0 ? `${photoCount} 套造型图 · ${sorted.length} 条` : `${sorted.length} 条`;
+      const voiceCount = sorted.filter((row) => !row.deleted && row.audioUrl).length;
+      const countLabel = [
+        photoCount > 0 ? `${photoCount} 套造型图` : "",
+        voiceCount > 0 ? `${voiceCount} 段音色` : "",
+        `${sorted.length} 条`
+      ].filter(Boolean).join(" · ");
       const aliases = [...new Set(sorted.flatMap((row) => row.aliases || []))];
       const aliasTags = aliases.map((a) => `<span class="dp-lib-tag is-alias">别名：${escapeHtml(a)}</span>`).join("");
       return `<section class="dp-lib-char-group">
@@ -603,7 +950,10 @@ export function createPlanLibraryDrawer({
             <span class="dp-lib-badge">${escapeHtml(countLabel)}</span>
             ${aliasTags}
           </div>
-          <button type="button" class="outline-button dp-lib-add-look" data-dpl-action="add-look" data-dpl-subject="${escapeHtml(subject)}"${disabledAll ? " disabled" : ""}>+ 添加新造型</button>
+          <div class="dp-lib-char-group-actions">
+            <button type="button" class="outline-button dp-lib-add-look" data-dpl-action="add-look" data-dpl-subject="${escapeHtml(subject)}"${disabledAll ? " disabled" : ""}>+ 添加新造型</button>
+            <button type="button" class="outline-button dp-lib-add-voice" data-dpl-action="add-voice" data-dpl-subject="${escapeHtml(subject)}"${disabledAll ? " disabled" : ""}>+ 添加参考音色</button>
+          </div>
         </header>
         <ul class="dp-lib-char-slots">${sorted.map((item) => cardHtml(item, pinnedSet, disabledAll, { grouped: true })).join("")}</ul>
       </section>`;
@@ -630,8 +980,16 @@ export function createPlanLibraryDrawer({
       ? `<a class="dp-lib-thumb" href="${escapeHtml(item.imageUrl)}" target="_blank" rel="noopener"><img src="${escapeHtml(item.imageUrl)}" alt="" loading="lazy"></a>`
       : "";
 
+    const audioBlock = item.kind === "character" && item.audioUrl
+      ? `<div class="dp-lib-audio-row">
+          <span class="dp-lib-audio-meta">🎙 ${escapeHtml(item.audioName || "参考音色")}${item.audioDurationSeconds ? ` · ${escapeHtml(Number(item.audioDurationSeconds).toFixed(1))} 秒` : ""}</span>
+          <audio class="dp-lib-audio-player" controls preload="metadata" src="${escapeHtml(item.audioUrl)}" aria-label="试听 ${escapeHtml(item.subject)} 参考音色"></audio>
+        </div>`
+      : "";
+
     const memeDetails = item.kind === "meme"
       ? `<div class="dp-lib-meme-meta">
+          ${item.meme?.pattern ? `<small class="dp-lib-meme-pattern">变形公式 · ${escapeHtml(item.meme.pattern)}</small>` : ""}
           <small>适用情境 · ${escapeHtml(item.meme?.scene || "未填写")}</small>
           <small>出处 · ${escapeHtml([item.meme?.origin, item.meme?.videoName].filter(Boolean).join(" · ") || "作者提供")}${/^https?:\/\//iu.test(item.meme?.url || "") ? ` · <a href="${escapeHtml(item.meme.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(item.meme.title || "打开链接")}</a>` : ""}</small>
         </div>`
@@ -639,6 +997,7 @@ export function createPlanLibraryDrawer({
 
     const tags = [
       ...(grouped ? [] : (item.aliases || []).map((a) => `<span class="dp-lib-tag is-alias">别名：${escapeHtml(a)}</span>`)),
+      ...(item.kind === "meme" ? (item.meme?.variants || []).map((v) => `<span class="dp-lib-tag is-variant" title="${escapeHtml(v.delivery || "")}">变体：${escapeHtml(v.name)}</span>`) : []),
       ...(item.terms || []).map((t) => `<span class="dp-lib-tag">${escapeHtml(t)}</span>`)
     ].join("");
 
@@ -674,6 +1033,7 @@ export function createPlanLibraryDrawer({
             <div class="dp-lib-badges">${badges.join("")}</div>
           </div>
           <p class="dp-lib-detail">${escapeHtml(item.detail)}</p>
+          ${audioBlock}
           ${memeDetails}
           ${tags ? `<div class="dp-lib-tags">${tags}</div>` : ""}
         </div>
@@ -703,6 +1063,14 @@ export function createPlanLibraryDrawer({
         </div>`
       : `<span class="dp-lib-img-empty">未附带图片（可选，支持选文件或直接 Ctrl/Cmd+V 粘贴）</span>`;
 
+    const audioPreviewHtml = form.audioPreviewUrl
+      ? `<div class="dp-lib-audio-preview">
+          <span class="dp-lib-audio-meta">🎙 ${escapeHtml(form.audioName || "已附音色")}${form.audioDurationSeconds ? ` · ${escapeHtml(Number(form.audioDurationSeconds).toFixed(1))} 秒` : ""}</span>
+          <audio class="dp-lib-audio-player" controls preload="metadata" src="${escapeHtml(form.audioPreviewUrl)}" aria-label="试听已选参考音色"></audio>
+          <button type="button" class="text-button" data-dpl-action="clear-audio"${disabledAll ? " disabled" : ""}>清除音色</button>
+        </div>`
+      : `<span class="dp-lib-img-empty">未附带参考音色（可选，支持 MP3/M4A/WAV，2–15 秒，≤ 8MB）</span>`;
+
     return `<form class="dp-lib-form" data-dpl-form>
       <div class="dp-lib-form-head">
         <strong>${form.isEdit ? "编辑资料" : onOfferSaved ? "调整后再保存" : "新建系列资料"}</strong>
@@ -728,15 +1096,70 @@ export function createPlanLibraryDrawer({
       </div>
       ${isChar ? `<div class="dp-lib-facet-chips" aria-label="常用栏位预设">
         <span class="dp-lib-facet-label">常用栏位：</span>
-        ${["默认形象", "睡衣版", "学生服版", "便服版", "性格与关系"].map((preset) =>
+        ${["默认形象", "参考音色", "睡衣版", "学生服版", "便服版", "性格与关系"].map((preset) =>
           `<button type="button" class="dp-lib-facet-chip${form.facet === preset ? " is-active" : ""}" data-dpl-facet-preset="${escapeHtml(preset)}"${disabledAll ? " disabled" : ""}>${escapeHtml(preset)}</button>`
         ).join("")}
       </div>` : ""}
+      ${isMeme ? `
+        <div class="dp-lib-research-box">
+          <div class="dp-lib-research-row">
+            <input type="text" data-dpl-field="researchHint" maxlength="400" value="${escapeHtml(form.researchHint || "")}" placeholder="想结合的场景或角色（可选，如：给肥猫称重 / 找小姨泡奶）"${disabledAll ? " disabled" : ""}>
+            <button type="button" class="outline-button dp-lib-research-btn" data-dpl-action="research-meme"${disabledAll ? " disabled" : ""}>${busy ? "查梗中…" : "AI 查梗 &amp; 造变体"}</button>
+          </div>
+          ${form.researchInfo ? (() => {
+            const g = form.researchInfo.grounding || {};
+            const known = form.researchInfo.knownVariants || [];
+            const badge = g.grounded
+              ? `<span class="dp-lib-badge is-always">已联网查证${g.sources?.length ? ` · ${g.sources.length} 条来源` : ""}</span>`
+              : `<span class="dp-lib-badge">未联网核验</span>`;
+            const sourcesHtml = (g.sources || []).slice(0, 4)
+              .map((s) => `<a href="${escapeHtml(s.uri)}" target="_blank" rel="noopener noreferrer">${escapeHtml(truncate(s.title || s.uri, 28))}</a>`)
+              .join(" · ");
+            const knownHtml = known.length
+              ? `<div class="dp-lib-research-known"><small>圈内常见变体：</small>${known.map((k) => `<span class="dp-lib-tag">${escapeHtml(k)}</span>`).join("")}</div>`
+              : "";
+            return `<div class="dp-lib-research-meta">
+              <div class="dp-lib-research-badges">${badge}${g.notice ? `<small>${escapeHtml(g.notice)}</small>` : ""}</div>
+              ${sourcesHtml ? `<div class="dp-lib-research-sources"><small>参考来源：</small>${sourcesHtml}</div>` : ""}
+              ${knownHtml}
+            </div>`;
+          })() : `<small class="dp-lib-img-tip">填好「梗名」（如：寿来），点右侧按钮即可联网查出处、拆出变形公式，并结合本系列人物生成变体。</small>`}
+        </div>
+      ` : ""}
       <label class="field">
         <span>${isMeme ? "可以怎么演 / 怎么说" : "完整设定内容"}</span>
         <textarea data-dpl-field="detail" rows="3" maxlength="700" placeholder="${isMeme ? "具体怎么融入动作或对白…" : "完整独立的一条设定，方便后续跨集复用…"}"${disabledAll ? " disabled" : ""}>${escapeHtml(form.detail)}</textarea>
       </label>
       ${isMeme ? `
+        <div class="dp-lib-form-grid">
+          <label class="field">
+            <span>梗义与笑点机制（可选）</span>
+            <input type="text" data-dpl-field="meaning" maxlength="400" value="${escapeHtml(form.meaning || "")}" placeholder="原义是什么、反差笑点在哪？"${disabledAll ? " disabled" : ""}>
+          </label>
+          <label class="field">
+            <span>变形公式 / 可替换槽位（可选）</span>
+            <input type="text" data-dpl-field="pattern" maxlength="400" value="${escapeHtml(form.pattern || "")}" placeholder="如：「X来！」——同音替字 + 严肃召唤配日常愿望"${disabledAll ? " disabled" : ""}>
+          </label>
+        </div>
+        <div class="dp-lib-variants-box">
+          <div class="dp-lib-variants-head">
+            <span>本系列变体（${(form.variants || []).filter((v) => v.selected !== false).length} / 8，点名用梗时带给编剧）</span>
+            <button type="button" class="text-button" data-dpl-action="add-variant"${disabledAll || (form.variants || []).length >= 8 ? " disabled" : ""}>+ 添加变体</button>
+          </div>
+          ${(form.variants || []).length ? `<div class="dp-lib-variants-list">${(form.variants || []).map((v, idx) => `
+            <div class="dp-lib-variant-row" data-dpl-variant-row="${idx}">
+              <div class="dp-lib-variant-top">
+                <label class="dp-lib-check"><input type="checkbox" data-dpl-var-field="selected"${v.selected !== false ? " checked" : ""}${disabledAll ? " disabled" : ""}></label>
+                <input type="text" class="dp-lib-var-name" data-dpl-var-field="name" maxlength="60" value="${escapeHtml(v.name || "")}" placeholder="变体名（如：瘦来！）"${disabledAll ? " disabled" : ""}>
+                <input type="text" class="dp-lib-var-axis" data-dpl-var-field="axis" maxlength="30" value="${escapeHtml(v.axis || "")}" placeholder="手法（如：谐音替字）"${disabledAll ? " disabled" : ""}>
+                <button type="button" class="text-button" data-dpl-action="apply-variant" data-dpl-var-idx="${idx}" title="把这条变体的演法填入上方默认演法"${disabledAll ? " disabled" : ""}>设为演法</button>
+                <button type="button" class="text-button is-danger" data-dpl-action="remove-variant" data-dpl-var-idx="${idx}" aria-label="删除变体"${disabledAll ? " disabled" : ""}>×</button>
+              </div>
+              <input type="text" data-dpl-var-field="angle" maxlength="160" value="${escapeHtml(v.angle || "")}" placeholder="适配本系列哪位角色或生活场景（可选）"${disabledAll ? " disabled" : ""}>
+              <input type="text" data-dpl-var-field="delivery" maxlength="260" value="${escapeHtml(v.delivery || "")}" placeholder="1–2 句具体可拍的动作或台词示范（必填）"${disabledAll ? " disabled" : ""}>
+            </div>
+          `).join("")}</div>` : `<small class="dp-lib-img-tip">暂无变体；可点上方「AI 查梗 & 造变体」自动生成，或手动添加。</small>`}
+        </div>
         <label class="field">
           <span>适用情境（必填）</span>
           <input type="text" data-dpl-field="scene" maxlength="500" value="${escapeHtml(form.scene)}" placeholder="什么处境下会想到用这个梗？"${disabledAll ? " disabled" : ""}>
@@ -770,7 +1193,14 @@ export function createPlanLibraryDrawer({
         </label>
         ${previewHtml}
       </div>
-      ${isChar ? `<p class="dp-lib-img-tip">每套服装/造型单独建一个栏位（如「默认形象」「学生服版」），剧情提到对应服装时 AI 会自动切换送图。</p>` : ""}
+      ${isChar ? `<div class="dp-lib-audio-box">
+        <label class="outline-button dp-lib-upload-btn">
+          选择参考音色
+          <input type="file" accept=".mp3,.m4a,.wav,audio/mpeg,audio/mp4,audio/wav,audio/x-wav" data-dpl-audio-file hidden${disabledAll ? " disabled" : ""}>
+        </label>
+        ${audioPreviewHtml}
+      </div>
+      <p class="dp-lib-img-tip">每套服装/造型或情绪音色可单独建一个栏位（如「默认形象」「学生服版」「参考音色」），剧情和画布可分别选用。</p>` : ""}
       ${conflictHtml}
       <div class="dp-lib-form-actions">
         <button type="button" class="outline-button" data-dpl-action="cancel-form"${disabledAll ? " disabled" : ""}>取消</button>
@@ -784,8 +1214,29 @@ export function createPlanLibraryDrawer({
     bound = true;
 
     container.addEventListener("click", (event) => {
-      const target = event.target?.closest?.("[data-dpl-action], [data-dpl-tab], [data-dpl-facet-preset]");
+      const target = event.target?.closest?.("[data-dpl-action], [data-dpl-tab], [data-dpl-facet-preset], [data-dpl-load-preset], [data-dpl-apply-preset]");
       if (!target) return;
+      if (target.dataset?.dplLoadPreset !== undefined) {
+        const preset = (styleBiblePresets || []).find((p) => p.id === target.dataset.dplLoadPreset);
+        if (preset) {
+          styleBibleForm = { presetId: preset.id, title: preset.title, content: preset.content, enabled: true };
+          setStatus(`已载入模板「${preset.title}」，可直接微调后保存。`, "ok");
+          draw();
+        }
+        return;
+      }
+      if (target.dataset?.dplApplyPreset !== undefined) {
+        const preset = (styleBiblePresets || []).find((p) => p.id === target.dataset.dplApplyPreset);
+        if (preset) {
+          void saveStyleBiblePayload({
+            presetId: preset.id,
+            title: preset.title,
+            content: preset.content,
+            enabled: true
+          }, `已保存并启用风格圣经《${preset.title}》！`);
+        }
+        return;
+      }
       if (target.dataset?.dplFacetPreset !== undefined && form) {
         syncFormDomInputs();
         form.facet = target.dataset.dplFacetPreset;
@@ -796,6 +1247,7 @@ export function createPlanLibraryDrawer({
       const tab = target.dataset?.dplTab;
       if (tab) {
         activeTab = tab;
+        if (tab === "styleBible") resetStyleBibleForm();
         setStatus("");
         draw();
         return;
@@ -804,8 +1256,12 @@ export function createPlanLibraryDrawer({
       const id = target.dataset?.dplId;
       if (action === "close") return close();
       if (action === "refresh") return void loadItems();
+      if (action === "clear-style-bible") {
+        return void saveStyleBiblePayload(null, "已清除本系列风格圣经。");
+      }
       if (action === "new") return openCreate(activeTab);
       if (action === "add-look") return openCreateForCharacter(target.dataset?.dplSubject || "");
+      if (action === "add-voice") return openCreateVoiceForCharacter(target.dataset?.dplSubject || "");
       if (action === "cancel-form") {
         mode = "list";
         form = null;
@@ -819,6 +1275,40 @@ export function createPlanLibraryDrawer({
         form.dataUrl = "";
         form.previewUrl = "";
         form.imageName = "";
+        return draw();
+      }
+      if (action === "clear-audio" && form) {
+        syncFormDomInputs();
+        clearFormAudio();
+        return draw();
+      }
+      if (action === "research-meme" && form) {
+        return void researchMeme();
+      }
+      if (action === "add-variant" && form) {
+        syncFormDomInputs();
+        if (!Array.isArray(form.variants)) form.variants = [];
+        if (form.variants.length < 8) {
+          form.variants.push({ name: "", axis: "谐音替字", angle: "", delivery: "", selected: true });
+        }
+        return draw();
+      }
+      if (action === "remove-variant" && form) {
+        syncFormDomInputs();
+        const idx = Number(target.dataset?.dplVarIdx);
+        if (Number.isInteger(idx) && Array.isArray(form.variants)) {
+          form.variants.splice(idx, 1);
+        }
+        return draw();
+      }
+      if (action === "apply-variant" && form) {
+        syncFormDomInputs();
+        const idx = Number(target.dataset?.dplVarIdx);
+        const picked = Number.isInteger(idx) ? form.variants?.[idx] : null;
+        if (picked?.delivery?.trim()) {
+          form.detail = picked.delivery.trim();
+          setStatus(`已将变体「${picked.name || `#${idx + 1}`}」填入默认演法。`, "ok");
+        }
         return draw();
       }
       if (action === "save-overwrite") return void submitForm(true);
@@ -856,6 +1346,7 @@ export function createPlanLibraryDrawer({
         syncFormDomInputs();
         if (form.kind === "meme") form.facet = "用梗";
         else if (form.facet === "用梗") form.facet = form.kind === "character" ? "默认形象" : "";
+        if (form.kind !== "character") clearFormAudio();
         form.conflict = null;
         draw();
         return;
@@ -863,6 +1354,11 @@ export function createPlanLibraryDrawer({
       if (target?.dataset?.dplFile !== undefined) {
         const file = target.files?.[0];
         if (file) void applyImageFile(file);
+        return;
+      }
+      if (target?.dataset?.dplAudioFile !== undefined) {
+        const file = target.files?.[0];
+        if (file) void applyAudioFile(file);
       }
     });
 
@@ -870,6 +1366,25 @@ export function createPlanLibraryDrawer({
       if (event.target?.dataset?.dplForm !== undefined) {
         event.preventDefault();
         void submitForm(false);
+        return;
+      }
+      if (event.target?.dataset?.dplBibleForm !== undefined) {
+        event.preventDefault();
+        syncStyleBibleDomInputs();
+        if (!styleBibleForm?.title?.trim()) {
+          setStatus("请填写圣经名称。", "error");
+          return draw();
+        }
+        if (!styleBibleForm?.content?.trim()) {
+          setStatus("请填写圣经正文内容。", "error");
+          return draw();
+        }
+        void saveStyleBiblePayload({
+          presetId: styleBibleForm.presetId || "",
+          title: styleBibleForm.title.trim(),
+          content: styleBibleForm.content.trim(),
+          enabled: Boolean(styleBibleForm.enabled)
+        });
       }
     });
 
@@ -897,6 +1412,12 @@ export function createPlanLibraryDrawer({
     draw,
     setSeriesProfile(profile) {
       seriesProfile = profile || null;
+      if (open) draw();
+    },
+    setStyleBibleInfo(styleBible, presets = []) {
+      seriesStyleBible = styleBible || null;
+      styleBiblePresets = Array.isArray(presets) ? presets : [];
+      if (activeTab !== "styleBible" || !open) resetStyleBibleForm(seriesStyleBible);
       if (open) draw();
     },
     refreshIfOpen() {

@@ -33,6 +33,36 @@ export function classifyShotVideoToast(message, tone, { shotId } = {}) {
 }
 
 /**
+ * Build toast payload for canvas slot auto-fill and slot-wide image replacement.
+ */
+export function formatSlotSyncToast(filled, { sourceNode = null, skipped = [], replaced = false } = {}) {
+  const updatedList = Array.isArray(filled) ? filled : [];
+  const skippedList = Array.isArray(skipped) ? skipped : [];
+  if (!updatedList.length && !skippedList.length) return null;
+  const shots = [...new Set(updatedList.map(item => item.shotId))];
+  const skippedShots = [...new Set(skippedList.map(item => item.shotId))];
+  const names = [...new Set([...updatedList, ...skippedList].map(item => item.slotName).filter(Boolean))];
+  const subject = sourceNode?.slot?.name || (names.length === 1 ? names[0] : "");
+  let message;
+  if (!shots.length && skippedShots.length) {
+    message = subject
+      ? `「${subject}」仅替换当前节点，${skippedShots.join("、")} 正在生成已跳过`
+      : `仅替换当前节点，${skippedShots.join("、")} 正在生成已跳过`;
+  } else {
+    const verb = replaced ? "同步替换" : "自动填充";
+    message = subject
+      ? `「${subject}」已${verb}到 ${shots.join("、")}`
+      : `已将 ${names.slice(0, 3).join("、")}${names.length > 3 ? "等" : ""} ${verb}到 ${shots.join("、")}（共 ${updatedList.length} 个节点）`;
+    if (skippedShots.length) message += `，${skippedShots.join("、")} 正在生成已跳过`;
+  }
+  return {
+    key: "canvas-slot-autofill",
+    tone: skippedShots.length ? "warn" : "ready",
+    message
+  };
+}
+
+/**
  * Return SVG icon markup for a toast tone.
  */
 export function toastIconMarkup(tone) {
@@ -91,7 +121,7 @@ export function createCanvasToastController({ container, maxVisible = 4, setTime
 
   function evictIfFull() {
     while (entries.length >= maxVisible) {
-      const victim = entries.find(item => item.tone !== "loading") || entries[0];
+      const victim = entries.find(item => item.duration > 0) || entries[0];
       if (!victim) break;
       removeEntry(victim);
     }
@@ -169,10 +199,10 @@ export function createCanvasToastController({ container, maxVisible = 4, setTime
     return entry.id;
   }
 
-  function dismiss(keyOrId) {
+  function dismiss(keyOrId, { keepError = false } = {}) {
     if (!keyOrId) return;
     for (const entry of [...entries]) {
-      if (entry.key === keyOrId || entry.id === keyOrId) removeEntry(entry);
+      if ((entry.key === keyOrId || entry.id === keyOrId) && !(keepError && entry.tone === "error")) removeEntry(entry);
     }
   }
 
