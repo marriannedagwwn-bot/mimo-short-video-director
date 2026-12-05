@@ -7,7 +7,7 @@ import { currentDurableTaskContext, durableTaskHeartbeat } from "./durable-task-
 import { fullStoryCharacterFacts } from "./full-story-contract.js";
 import { storyCharacterNames, fullStoryCharacterRegistryInput, mergeFullStoryCharacterRegistry, mockFullStoryCharacterRegistry } from "./full-story-character-registry.js";
 import { fullStoryCharacterRegistryPrompt } from "./full-story-character-registry-prompt.js";
-import { STORYBOARD_LOCKED_DIALOGUE_KEPT_CONTENT, isMiniMaxH3PromptTarget, storyboardPrompt, storyboardPromptWithLockedDialogue, storyboardRetryPrompt, storyboardReviewRetryPrompt, storyboardSystem, shotPrompt, shotPromptRetryPrompt } from "./storyboard-prompts.js";
+import { STORYBOARD_LOCKED_DIALOGUE_KEPT_CONTENT, SHOT_PROMPT_REVIEW_DIMENSIONS, isMiniMaxH3PromptTarget, storyboardPrompt, storyboardPromptWithLockedDialogue, storyboardRetryPrompt, storyboardReviewRetryPrompt, storyboardSystem, shotPrompt, shotPromptRetryPrompt, shotPromptFinalReviewSystem, shotPromptFinalReviewPrompt, shotPromptFinalReviewRetryPrompt } from "./storyboard-prompts.js";
 import { STORY_MODE_FULL_TEXT, normalizeStyleBibleAttachment } from "../public/story-entry.js";
 import { ModelPipelineError } from "./model-errors.js";
 import { storyboardReviewPrompt, validateStoryboardReview } from "./storyboard-review.js";
@@ -442,18 +442,166 @@ function demoShotVideoPrompt(projected) {
     + (projected.backgroundMusicMode === "none" ? `\n${NO_BACKGROUND_MUSIC_SENTENCE}` : "");
 }
 
+function resolveShotVideoPromptStageSettings(workflow, input) {
+  const hasShotPromptOverride = Boolean(input?.modelOverrides?.shotVideoPrompt || input?.modelSelection?.shotVideoPrompt);
+  const useShotPromptStage = workflow.hasExplicitShotVideoPromptDefault !== false || hasShotPromptOverride;
+  return workflow.resolveStage(useShotPromptStage ? "shotVideoPrompt" : "animationPlan", input);
+}
+
+function shotPromptReferenceFrames(images = []) {
+  return images.map(({ role, name, dataUrl, cameraBeat }) => ({
+    label: `${promptImageRoles[role]}${cameraBeat ? " · 专用于 " + rangeLabel(cameraBeat) : ""} · ${name}`,
+    dataUrl
+  }));
+}
+
+function normalizeShotPromptReviewStatus(value) {
+  const raw = String(value || "").trim().toLowerCase();
+  if (raw === "fixed" || raw === "已修" || raw === "modified") return "fixed";
+  if (raw === "warning" || raw === "warn" || raw === "提醒" || raw === "警告") return "warning";
+  return "pass";
+}
+
+function normalizeShotPromptReviewResult(candidate, projected) {
+  if (!candidate || typeof candidate !== "object") {
+    throw new OutputContractError("单镜提示词终审返回必须是 JSON 对象", [{ code: "SHOT_PROMPT_REVIEW_INVALID", path: "", reason: "终审结果不是对象" }]);
+  }
+  const issues = shotVideoPromptViolations({ videoPrompt: candidate.videoPrompt }, projected);
+  const rawList = Array.isArray(candidate.auditChecklist) ? candidate.auditChecklist : [];
+  const auditChecklist = rawList
+    .filter(item => item && typeof item === "object")
+    .map((item, index) => ({
+      dimension: String(item.dimension || SHOT_PROMPT_REVIEW_DIMENSIONS[index] || `检查项 ${index + 1}`).trim(),
+      status: normalizeShotPromptReviewStatus(item.status),
+      detail: String(item.detail || "通过").trim() || "通过"
+    }))
+    .filter(item => item.dimension);
+  if (!auditChecklist.length) {
+    issues.push({ code: "SHOT_PROMPT_REVIEW_CHECKLIST_MISSING", path: "auditChecklist", reason: "终审结果缺少 auditChecklist 排雷清单" });
+  }
+  const connectionWarnings = [...new Set(
+    (Array.isArray(candidate.connectionWarnings) ? candidate.connectionWarnings : [])
+      .map(entry => String(entry || "").trim())
+      .filter(Boolean)
+  )];
+  if (issues.length) throw new OutputContractError(issues.map(entry => entry.reason).join("；"), issues);
+  return {
+    videoPrompt: String(candidate.videoPrompt).trim(),
+    auditChecklist,
+    connectionWarnings
+  };
+}
+
+function demoReviewSingleShotPrompt(projected, draftPrompt, images = []) {
+  let videoPrompt = String(draftPrompt || "").trim();
+  const connectionWarnings = [];
+  const checklist = [];
+  checklist.push({ dimension: SHOT_PROMPT_REVIEW_DIMENSIONS[0], status: "pass", detail: "通过" });
+
+  const hasContinuity = images.some(image => image.role === "continuity");
+  const transitionType = String(projected?.shot?.transitionIn?.type || "");
+  if (hasContinuity && (transitionType === "cut" || transitionType === "start")) {
+    const warn = "检测到本镜连接了上一镜尾帧，但分镜为硬切/新起场，建议确认是否需要断开尾帧再生成视频。";
+    connectionWarnings.push(warn);
+    checklist.push({ dimension: SHOT_PROMPT_REVIEW_DIMENSIONS[1], status: "warning", detail: warn });
+  } else {
+    checklist.push({ dimension: SHOT_PROMPT_REVIEW_DIMENSIONS[1], status: "pass", detail: "通过" });
+  }
+
+  let fixedText = false;
+  if (/“啵”地浮现/u.test(videoPrompt)) {
+    videoPrompt = videoPrompt.replace(/“啵”地浮现/gu, "轻快浮现");
+    fixedText = true;
+  }
+  checklist.push({
+    dimension: SHOT_PROMPT_REVIEW_DIMENSIONS[2],
+    status: fixedText ? "fixed" : "pass",
+    detail: fixedText ? "已移除气泡框前的带引号拟声词“啵”，防止画进对话框。" : "通过"
+  });
+
+  let fixedExpr = false;
+  const negPattern = /不眯眼、不鼓腮帮子、不皱眉、不哭/gu;
+  if (negPattern.test(videoPrompt)) {
+    videoPrompt = videoPrompt.replace(negPattern, "眼睛睁得圆圆亮晶晶、眉毛高高舒展放松、嘴角柔和微扬、神情平和天真");
+    fixedExpr = true;
+  }
+  checklist.push({
+    dimension: SHOT_PROMPT_REVIEW_DIMENSIONS[3],
+    status: fixedExpr ? "fixed" : "pass",
+    detail: fixedExpr ? "已将负向表情禁用词改写为正向舒展表情词。" : "通过"
+  });
+  checklist.push({ dimension: SHOT_PROMPT_REVIEW_DIMENSIONS[4], status: "pass", detail: "通过" });
+  checklist.push({ dimension: SHOT_PROMPT_REVIEW_DIMENSIONS[5], status: "pass", detail: "通过" });
+  return { videoPrompt, auditChecklist: checklist, connectionWarnings };
+}
+
+export async function reviewSingleShotPrompt(workflow, input) {
+  const { plan, shotId, planDigest, target } = input;
+  const draftPrompt = String(input?.draftPrompt || "").trim();
+  if (!draftPrompt) throw new InputError("请先填写或生成本镜提示词后再进行终审。");
+  const projected = singleShotPromptInput(plan, shotId, target, input.styleBible);
+  const settings = resolveShotVideoPromptStageSettings(workflow, input);
+  const images = input.referenceImages || [];
+  if (images.length && workflow.hasLiveClient && settings.provider === "DeepSeek") {
+    throw new InputError("本镜连接了参考图。请在模型设置中为「单镜视频提示词」选择支持图片输入的写稿模型。");
+  }
+  const frames = shotPromptReferenceFrames(images);
+  const referenceRoles = images.map(image => image.role);
+  const referenceLabels = frames.map(frame => frame.label);
+  let reviewed;
+  if (!workflow.hasLiveClient) {
+    reviewed = normalizeShotPromptReviewResult(demoReviewSingleShotPrompt(projected, draftPrompt, images), projected);
+  } else {
+    workflow.assertStageClient(settings, "单镜提示词终审");
+    reviewed = await call(
+      workflow,
+      settings,
+      "shotVideoPrompt",
+      shotPromptFinalReviewPrompt(projected, draftPrompt, { referenceRoles, referenceLabels }),
+      value => normalizeShotPromptReviewResult(value, projected),
+      {
+        systemPrompt: shotPromptFinalReviewSystem,
+        frames,
+        retryPromptFor: shotPromptFinalReviewRetryPrompt
+      }
+    );
+  }
+  const reviewer = {
+    provider: settings.provider,
+    model: settings.model,
+    ...(settings.thinkingLevel ? { thinkingLevel: settings.thinkingLevel } : {})
+  };
+  const fixedCount = reviewed.auditChecklist.filter(item => item.status === "fixed").length;
+  const warningCount = reviewed.auditChecklist.filter(item => item.status === "warning").length + reviewed.connectionWarnings.length;
+  return {
+    shotId,
+    planDigest,
+    target: structuredClone(target),
+    reviewer,
+    ...(images.length && input.referenceImagesDigest ? { referenceImagesDigest: input.referenceImagesDigest } : {}),
+    initialVideoPrompt: draftPrompt,
+    videoPrompt: reviewed.videoPrompt,
+    finalReview: {
+      applied: true,
+      checklist: reviewed.auditChecklist,
+      connectionWarnings: reviewed.connectionWarnings,
+      fixedCount,
+      warningCount,
+      reviewer
+    }
+  };
+}
+
 export async function createSingleShotPrompt(workflow, input) {
   const { plan, shotId, planDigest, target } = input;
   const projected = singleShotPromptInput(plan, shotId, target, input.styleBible);
-  const hasShotPromptOverride = Boolean(input?.modelOverrides?.shotVideoPrompt || input?.modelSelection?.shotVideoPrompt);
-  const useShotPromptStage = workflow.hasExplicitShotVideoPromptDefault !== false || hasShotPromptOverride;
-  const settings = workflow.resolveStage(useShotPromptStage ? "shotVideoPrompt" : "animationPlan", input);
+  const settings = resolveShotVideoPromptStageSettings(workflow, input);
   const images = input.referenceImages || [];
   if (images.length && (!workflow.hasLiveClient || settings.provider === "DeepSeek")) {
     throw new InputError("本镜连接了参考图。请在模型设置中为「单镜视频提示词」选择支持图片输入的写稿模型。");
   }
   const timedViews = images.filter(i=>i.role==="view" && i.cameraBeat).map(i=>i.cameraBeat);
-  const frames = images.map(({role, name, dataUrl, cameraBeat}) => ({label: `${promptImageRoles[role]}${cameraBeat ? " · 专用于 "+rangeLabel(cameraBeat) : ""} · ${name}`, dataUrl}));
+  const frames = shotPromptReferenceFrames(images);
   let result;
   if (!workflow.hasLiveClient) {
     result = { videoPrompt: demoShotVideoPrompt(projected) };
@@ -472,6 +620,15 @@ export async function createSingleShotPrompt(workflow, input) {
         systemPrompt: timedViews.length ? storyboardSystem+"\n按每张取景图标明的时间段独立写出该段的机位、可见陈设与建筑边界。切换到下一段时换用它自己的机位；无对应图时遵照分镜。" : storyboardSystem + "\n用户选定的取景图决定开场与主要动作的机位。各段沿图中同一视线拍摄，可按切点取近。分镜中的表演、动作与台词仍须保留。"
       } : {}) });
   }
+  let finalVideoPrompt = result.videoPrompt;
+  let initialVideoPrompt = null;
+  let finalReview = null;
+  if (input.enableFinalReview === true) {
+    const reviewed = await reviewSingleShotPrompt(workflow, { ...input, draftPrompt: result.videoPrompt });
+    initialVideoPrompt = result.videoPrompt;
+    finalVideoPrompt = reviewed.videoPrompt;
+    finalReview = reviewed.finalReview;
+  }
   return {
     schemaVersion: SHOT_VIDEO_PROMPT_VERSION,
     shotId,
@@ -483,7 +640,9 @@ export async function createSingleShotPrompt(workflow, input) {
       ...(settings.thinkingLevel ? { thinkingLevel: settings.thinkingLevel } : {})
     },
     ...(images.length ? { referenceImagesDigest: input.referenceImagesDigest } : {}),
-    videoPrompt: result.videoPrompt
+    videoPrompt: finalVideoPrompt,
+    ...(initialVideoPrompt !== null ? { initialVideoPrompt } : {}),
+    ...(finalReview ? { finalReview } : {})
   };
 }
 

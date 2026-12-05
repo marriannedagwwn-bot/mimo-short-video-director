@@ -201,7 +201,8 @@ test("视频入口的完整剧情、角色边界与 4.0 分镜提示词与改动
   // 有情节触发的表演补上反应前的状态与发生时机。
   // 2026-12-04：directorGuidance 补充室内 Q 版防监控大广角、对话禁止连续 3 镜以上单人正面站桩对口型、不硬插无信息静止家具空镜，按同一份输入重算。
   // 移除误入第 6–8 条开头的源码行号，保留规则正文。
-  assert.equal(sha(storyboardPrompt({ durationWindow: { min: 51, max: 69 }, targetDurationSeconds: 60, targetAspectRatio: "16:9", fullStory: {} })), "2bd298e9b6b61d0e0810c719fc741edeac9a4e1da43f8dea3420acc1e8feb2c6");
+  // 2026-12-06（LibTV A01/A02/A08 实测）：directorGuidance 补充闪回强视觉时空区分、单拍精简碎音效/气泡文字禁朗读、禁用综艺电子贴片音、禁止实景硬叠漫画放射线/速度线，以及 propAndStateGuide 补充覆盖空场景图旧陈设与地标锚定人物躺卧朝向，按同一份输入重算。
+  assert.equal(sha(storyboardPrompt({ durationWindow: { min: 51, max: 69 }, targetDurationSeconds: 60, targetAspectRatio: "16:9", fullStory: {} })), "ee820112ad8401a16666e57749d14da57be9aad4451009876ddc4848cbb64a03");
 });
 
 test("角色边界的共用判断规则仍逐字出现在视频版提示词里（防漂移）", () => {

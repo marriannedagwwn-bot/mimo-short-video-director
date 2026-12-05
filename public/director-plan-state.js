@@ -79,7 +79,7 @@ const PLAN_STATE_KEYS = [
   "openingPremises", "confirmed", "delegated", "lockedDialogue", "openTopics", "beatPreview"
 ];
 const TURN_INPUT_KEYS = ["creatorContext", "planState", "history", "userInput", "media", "modelOverrides"];
-const DRAFT_INPUT_KEYS = ["creatorContext", "planState", "draftFormat", "existingDraft", "revisionInstruction", "media", "modelOverrides"];
+const DRAFT_INPUT_KEYS = ["creatorContext", "planState", "draftFormat", "existingDraft", "revisionInstruction", "media", "modelOverrides", "enableFinalReview"];
 const TOPICS_INPUT_KEYS = ["creatorContext", "direction", "count", "excludeTitles", "modelOverrides"];
 const QUESTION_ANSWER_KEYS = ["questionId", "header", "question", "choiceType", "selectedOptionId", "selectedLabel", "text"];
 const ASPECT_RATIOS = new Set(["", "16:9", "9:16"]);
@@ -234,7 +234,7 @@ export function normalizeDirectorPlanTurnInput(input, originalVideos) {
 }
 
 export function normalizeDirectorPlanDraftInput(input, originalVideos) {
-  exactKeys(input, "请求", DRAFT_INPUT_KEYS, { optional: ["creatorContext", "draftFormat", "existingDraft", "revisionInstruction", "media", "modelOverrides"] });
+  exactKeys(input, "请求", DRAFT_INPUT_KEYS, { optional: ["creatorContext", "draftFormat", "existingDraft", "revisionInstruction", "media", "modelOverrides", "enableFinalReview"] });
   const creatorContext = normalizeDirectorPlanCreatorContext(input.creatorContext);
   const planState = normalizeDirectorPlanState(input.planState);
   const draftFormat = input.draftFormat === undefined || input.draftFormat === null || input.draftFormat === ""
@@ -248,6 +248,10 @@ export function normalizeDirectorPlanDraftInput(input, originalVideos) {
   if (revisionInstruction && !existingDraft) {
     throw new DirectorPlanInputError("提供了 revisionInstruction 时必须同时提供 existingDraft");
   }
+  if (input.enableFinalReview !== undefined && typeof input.enableFinalReview !== "boolean") {
+    throw new DirectorPlanInputError("enableFinalReview 必须是布尔值");
+  }
+  const enableFinalReview = Boolean(input.enableFinalReview);
   const media = normalizeDirectorPlanMedia(input.media, originalVideos);
   if (!planState.premise && !planState.confirmed.length && !existingDraft) {
     throw new DirectorPlanInputError("至少需要一句话想法、已确认决定或现有成稿，才能生成完整故事");
@@ -258,6 +262,7 @@ export function normalizeDirectorPlanDraftInput(input, originalVideos) {
     draftFormat,
     existingDraft,
     revisionInstruction,
+    enableFinalReview,
     media
   };
 }

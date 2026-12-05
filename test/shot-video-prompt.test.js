@@ -495,3 +495,89 @@ test("看图起草将画布连线对应的参考图发给写稿模型，带图�
   assert.equal(result.referenceImagesDigest,referenceImagesDigest);
   assert.ok(!JSON.stringify(result).includes("data:image"));
 });
+
+test("分镜与三类单镜写稿：闪回强视觉区分、正向舒展表情防反向皱眉、精简碎音效与气泡文字禁朗读", async () => {
+  const { plan } = await storyboardFixture();
+  const designInput = { durationWindow: { min: 51, max: 69 }, targetDurationSeconds: 60, targetAspectRatio: "16:9", fullStory: {} };
+  const design = storyboardPrompt(designInput);
+  assert.match(design, /第0秒由纯白画面快速淡入，全段蒙上柔和低饱和暖白柔焦薄雾滤镜与四角乳白晕影/u);
+  assert.match(design, /每拍只留 1–2 个决定节奏的核心声音/u);
+  assert.match(design, /木鱼急刹.*电子警报哔.*问号叮咚/u);
+  assert.match(design, /禁止在人物身后硬叠漫画冲击放射线、速度线、集中线/u);
+  assert.match(design, /文字仅作画面图形显示、不朗读出声/u);
+
+  for (const provider of ["LibTV", "Veo", "LocalH3"]) {
+    const prompt = shotPrompt(singleShotPromptInput(plan, plan.shotPlan[0].shotId, { provider }));
+    assert.match(prompt, /闪回|fades in quickly from soft white/u);
+    assert.match(prompt, /正向视觉词|严格使用正向表情词/u);
+    assert.match(prompt, /不朗读出声|never spoken aloud/u);
+    assert.match(prompt, /0\.x 秒碎吸气/u);
+    assert.match(prompt, /木鱼急刹.*电子警报哔/u);
+    assert.match(prompt, /拟声词.*不加引号|拟声词严禁加引号/u);
+    assert.match(prompt, /定格.*持续点头|持续点头.*多余人声|持续点头.*额外人声/u);
+
+    const withCharImg = shotPrompt(singleShotPromptInput(plan, plan.shotPlan[0].shotId, { provider }), { referenceRoles: ["character"] });
+    assert.match(withCharImg, /明确覆盖并舍弃 characterReferences 或 visibleAction/u);
+  }
+});
+
+test("单镜提示词终审：自动/手动两步排雷、角色图与尾帧告警及硬校验拦截重试", async () => {
+  const { workflow: demoFlow, plan } = await storyboardFixture();
+  const { shotId } = shotWithDialogueAndCharacters(plan);
+  const projected = singleShotPromptInput(plan, shotId, TARGET);
+  const baseDraft = `${storyboardShotCharacterNames(projected.shot).join("、")}。${projected.shot.beats.flatMap((row) => row.dialogue.map((entry) => entry.text)).join("；")}不眯眼、不鼓腮帮子、不皱眉、不哭。“啵”地浮现气泡框。${NO_BACKGROUND_MUSIC_SENTENCE}`;
+
+  // 1) 演示模式手动终审：自动修掉负向表情词与“啵”地浮现，并在硬切/新起场连尾帧时给出连线提醒
+  const demoReviewed = await demoFlow.reviewShotVideoPrompt({
+    plan, shotId, planDigest: "digest", target: TARGET, draftPrompt: baseDraft,
+    referenceImages: [{ role: "continuity", name: "A01-尾帧.png", dataUrl: "data:image/jpeg;base64,/9j/AA==" }],
+    referenceImagesDigest: "img-digest"
+  });
+  assert.equal(demoReviewed.initialVideoPrompt, baseDraft);
+  assert.doesNotMatch(demoReviewed.videoPrompt, /不眯眼、不鼓腮帮子、不皱眉、不哭/u);
+  assert.doesNotMatch(demoReviewed.videoPrompt, /“啵”地浮现/u);
+  assert.match(demoReviewed.videoPrompt, /眼睛睁得圆圆亮晶晶/u);
+  assert.equal(demoReviewed.finalReview.applied, true);
+  assert.equal(demoReviewed.finalReview.checklist.length, 6);
+  if (projected.shot.transitionIn?.type === "cut" || projected.shot.transitionIn?.type === "start") {
+    assert.ok(demoReviewed.finalReview.connectionWarnings.length >= 1);
+  }
+
+  // 2) 真实模型链路：enableFinalReview=true 走「起草 → 终审」两步，且终审若漏角色名会被硬校验打回重试
+  const { workflow: liveFlow } = await storyboardFixture();
+  const validDraft = `${storyboardShotCharacterNames(projected.shot).join("、")}。${projected.shot.beats.flatMap((row) => row.dialogue.map((entry) => entry.text)).join("；")}3头身旧文案。${NO_BACKGROUND_MUSIC_SENTENCE}`;
+  const validPolished = validDraft.replace("3头身旧文案", "2头身参考图对齐");
+  const requests = scriptedClient(liveFlow, [
+    { videoPrompt: validDraft },
+    // 终审第 1 次故意漏掉角色名，验证硬校验会拦下并重试
+    { auditChecklist: [{ dimension: "参考图视觉对齐", status: "fixed", detail: "改为2头身" }], connectionWarnings: [], videoPrompt: `坏稿${NO_BACKGROUND_MUSIC_SENTENCE}` },
+    // 终审第 2 次合规通过并带出连线警告
+    {
+      auditChecklist: [
+        { dimension: "参考图视觉对齐", status: "fixed", detail: "已按角色参考图将 3头身 改为 2头身" },
+        { dimension: "尾帧连线与空间承接", status: "warning", detail: "建议先断开上一镜尾帧" }
+      ],
+      connectionWarnings: ["建议先断开上一镜尾帧再生成视频"],
+      videoPrompt: validPolished
+    }
+  ]);
+  const autoResult = await liveFlow.createShotVideoPrompt({
+    plan, shotId, planDigest: "digest", target: TARGET, enableFinalReview: true,
+    referenceImages: [
+      { role: "character", name: "流萤", dataUrl: "data:image/jpeg;base64,/9j/AA==" },
+      { role: "continuity", name: "A01-尾帧.png", dataUrl: "data:image/jpeg;base64,/9j/BB==" }
+    ],
+    referenceImagesDigest: "img-digest-2"
+  });
+  assert.equal(requests.length, 3);
+  assert.match(requests[1].prompt, /终稿审稿导演/u);
+  assert.match(requests[1].prompt, /原位光洁无该物.*场景地标/u);
+  assert.match(requests[1].prompt, /绝不只往后挪 0\.2 秒/u);
+  assert.equal(requests[1].frames.length, 2);
+  assert.match(requests[2].prompt, /确定性校验拦下了/u);
+  assert.equal(autoResult.initialVideoPrompt, validDraft);
+  assert.equal(autoResult.videoPrompt, validPolished);
+  assert.equal(autoResult.finalReview.applied, true);
+  assert.equal(autoResult.finalReview.fixedCount, 1);
+  assert.deepEqual(autoResult.finalReview.connectionWarnings, ["建议先断开上一镜尾帧再生成视频"]);
+});

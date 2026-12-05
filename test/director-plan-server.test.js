@@ -17,27 +17,34 @@ import { GEMINI_4_STAGE_DEFAULTS } from "../public/gemini-models.js";
 import { createDirectorPlanController } from "../public/director-plan-controller.js";
 import { createEmptyDirectorPlanState } from "../public/director-plan-state.js";
 import {
+  DIRECTOR_PLAN_DRAFT_AUDIT_DIMENSIONS,
   STORY_PLANNER_STAGE,
   ensureDirectorPlanDraftContract,
+  ensureDirectorPlanDraftPolishContract,
   ensureDirectorPlanTopicsContract,
   ensureDirectorPlanTurnContract
 } from "../src/director-plan.js";
 import { BUILTIN_STYLE_BIBLE_PRESETS } from "../src/director-plan-style-bibles.js";
 import {
   DIRECTOR_PLAN_DRAFT_MARKER,
+  DIRECTOR_PLAN_DRAFT_POLISH_MARKER,
+  DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT,
   DIRECTOR_PLAN_SYSTEM_PROMPT,
   DIRECTOR_PLAN_TOPICS_SYSTEM_PROMPT,
   DIRECTOR_PLAN_TURN_MARKER,
+  directorPlanDraftPolishPrompt,
   directorPlanDraftPrompt,
   directorPlanTopicsPrompt,
   directorPlanTurnPrompt
 } from "../src/director-plan-prompts.js";
 import {
   directorPlanDraftModelSchema,
+  directorPlanDraftPolishModelSchema,
   directorPlanTopicsModelSchema,
   directorPlanTurnModelSchema
 } from "../src/contracts/director-plan-model-schema.js";
 import {
+  directorPlanDraftPolishStrictSchema,
   directorPlanDraftStrictSchema,
   directorPlanTurnStrictSchema
 } from "../src/contracts/contract-validator.js";
@@ -208,7 +215,8 @@ test("故事规划原视频：超过 8 MiB 的文件与第二个视频按原字�
 test("模型侧 Schema 从严格 Schema 派生且只用 MiMo 实测过关键字", () => {
   for (const [schema, strictFn] of [
     [directorPlanTurnModelSchema(), directorPlanTurnStrictSchema],
-    [directorPlanDraftModelSchema(), directorPlanDraftStrictSchema]
+    [directorPlanDraftModelSchema(), directorPlanDraftStrictSchema],
+    [directorPlanDraftPolishModelSchema(), directorPlanDraftPolishStrictSchema]
   ]) {
     const keywords = new Set();
     const walk = (node) => {
@@ -1074,4 +1082,152 @@ test("45 集喜剧机关卡精炼注入构思三入口（查梗/选题/Turn）�
   assert.ok(topicsPrompt.includes("暗箱假成功与延迟揭底"));
   const draftPrompt = directorPlanDraftPrompt({ creatorContext, planState: createEmptyDirectorPlanState() });
   assert.ok(!draftPrompt.includes("暗箱假成功与延迟揭底"), "成稿硬规则保持精炼，不重复堆叠构思机关卡");
+});
+
+test("成稿两步终审（Script Doctor）：五维清单校验、锁定台词被误删时带诊断重试、风格圣经自适应与演示模式", async () => {
+  const lockedLine = "别怕，毛巾在这。";
+  const planState = {
+    ...createEmptyDirectorPlanState(),
+    workingTitle: "雨夜的猫",
+    narrativeMode: "dramatic",
+    premise: "阿岚在雨夜救小猫",
+    confirmed: [{ id: "D1", topic: "起点", statement: "雨夜发现小猫" }],
+    lockedDialogue: [lockedLine]
+  };
+  const initialDraftAnswer = {
+    title: "雨夜的猫",
+    storyText: "**1　外　楼道口　雨夜　（0–30 秒）**\n\n今天雨真大。阿岚递出干毛巾。\n\n> 阿岚：别怕，毛巾在这。\n> 阿岚：哇，真是太暖心了！",
+    estimatedSeconds: 30,
+    suggestedFixedCharacter: "",
+    suggestedVertical: "",
+    dialogueLines: [
+      { speaker: "阿岚", line: lockedLine },
+      { speaker: "阿岚", line: "哇，真是太暖心了！" }
+    ],
+    aiFilledDetails: ["补了干毛巾"],
+    notes: ["初稿完成"]
+  };
+  const baseAuditItems = DIRECTOR_PLAN_DRAFT_AUDIT_DIMENSIONS.map((dimension, index) => ({
+    dimension,
+    status: index >= 3 ? "revised" : "passed",
+    finding: index >= 3 ? `发现第 ${index + 1} 项问题` : "通过",
+    action: index >= 3 ? `完成第 ${index + 1} 项精修` : "无须修改"
+  }));
+
+  // 1. 契约校验：重复维度拒收，合法五维输出按标准顺序归位
+  assert.throws(
+    () => ensureDirectorPlanDraftPolishContract({
+      ...initialDraftAnswer,
+      auditSummary: "完成排雷",
+      auditItems: [baseAuditItems[0], baseAuditItems[0], baseAuditItems[2], baseAuditItems[3], baseAuditItems[4]]
+    }, { creatorContext, planState }),
+    (err) => err instanceof OutputContractError && err.details.some((d) => d.code === "DIRECTOR_PLAN_POLISH_DUPLICATE_DIMENSION")
+  );
+
+  // 2. 真实两步流：第 1 次终审误删锁定台词被拦截并带诊断重试，第 2 次补回并通过
+  const polishDropLocked = {
+    ...initialDraftAnswer,
+    auditSummary: "已砍掉废话台词",
+    auditItems: baseAuditItems,
+    storyText: "**1　外　楼道口　雨夜　（0–24 秒）**\n\n阿岚直接蹲下递出干毛巾，小猫蹭了蹭毛巾定格。",
+    estimatedSeconds: 24,
+    dialogueLines: []
+  };
+  const polishGood = {
+    ...initialDraftAnswer,
+    auditSummary: "砍掉开场天气废话与结尾嘴替总结，保留锁定台词",
+    auditItems: [...baseAuditItems].reverse(),
+    storyText: "**1　外　楼道口　雨夜　（0–24 秒）**\n\n暴雨砸在屋檐上，阿岚蹲下递出干毛巾。\n\n> 阿岚：别怕，毛巾在这。\n\n小猫迟疑一秒，一头钻进毛巾里，静音一秒定格。",
+    estimatedSeconds: 24,
+    dialogueLines: [{ speaker: "阿岚", line: lockedLine }]
+  };
+  const { workflow, requests } = liveWorkflow([initialDraftAnswer, polishDropLocked, polishGood]);
+  const res = await workflow.createDirectorPlanDraft({
+    creatorContext,
+    planState,
+    draftFormat: "sceneScript",
+    enableFinalReview: true
+  });
+  assert.equal(requests.length, 3, "初稿 1 次 + 终审被拦 1 次 + 带诊断重试 1 次");
+  assert.equal(requests[1].systemPrompt, DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT);
+  assert.match(requests[1].prompt, new RegExp(DIRECTOR_PLAN_DRAFT_POLISH_MARKER, "u"));
+  assert.match(requests[2].prompt, /DIRECTOR_PLAN_LOCKED_DIALOGUE_MISSING/u);
+  assert.equal(res.draft.storyText, polishGood.storyText);
+  assert.equal(res.draft.initialDraft.storyText, initialDraftAnswer.storyText);
+  assert.equal(res.draft.finalReview.revisedCount, 2);
+  assert.deepEqual(res.draft.finalReview.auditItems.map((i) => i.dimension), DIRECTOR_PLAN_DRAFT_AUDIT_DIMENSIONS);
+  assert.equal(res.metadata.storyPlanner.providerCalls, 3);
+  assert.equal(res.metadata.storyPlanner.steps[0].step, "draft");
+  assert.equal(res.metadata.storyPlanner.steps[0].providerCalls, 1);
+  assert.equal(res.metadata.storyPlanner.steps[1].step, "finalReview");
+  assert.equal(res.metadata.storyPlanner.steps[1].providerCalls, 2);
+
+  // 3. 风格圣经自适应：挂载轻喜剧圣经启用 Q 版符号与急刹；非喜剧生活流不强塞 Q 版符号
+  const comedyPrompt = directorPlanDraftPolishPrompt({
+    creatorContext,
+    planState,
+    initialDraft: initialDraftAnswer,
+    styleBible: { presetId: "comedy-contrast-45ep", title: BUILTIN_STYLE_BIBLE_PRESETS[0].title }
+  });
+  assert.match(comedyPrompt, /空白圆圈眼、蚊香眼/u);
+  assert.match(comedyPrompt, /伪冷幽默|谜语人尾句/u);
+  const quietPrompt = directorPlanDraftPolishPrompt({
+    creatorContext: { ...creatorContext, vertical: "写实温情短片", characterArtStyle: "水彩手绘" },
+    planState: { ...planState, narrativeMode: "slice_of_life" },
+    initialDraft: initialDraftAnswer,
+    styleBible: null
+  });
+  assert.doesNotMatch(quietPrompt, /空白圆圈眼、蚊香眼/u);
+
+  // 4. 非法 enableFinalReview 类型拒收
+  await assert.rejects(
+    workflow.createDirectorPlanDraft({ creatorContext, planState, enableFinalReview: "yes" }),
+    (err) => err instanceof InputError && /enableFinalReview/u.test(err.message)
+  );
+
+  // 5. 演示模式也返回五维清单与初稿备份，调用次数为 0
+  const demoWf = new WorkflowService({ clients: {}, stageDefaults: {} });
+  const demoRes = await demoWf.createDirectorPlanDraft({
+    creatorContext,
+    planState,
+    enableFinalReview: true
+  });
+  assert.equal(demoRes.metadata.storyPlanner.providerCalls, 0);
+  assert.equal(demoRes.draft.finalReview.auditItems.length, 5);
+  assert.ok(demoRes.draft.initialDraft.storyText);
+});
+
+test("故事规划中止传播：在 runWithDurableTaskContext 中 abort 会立刻中断进行中的成稿两步终审且不重试也不跑第 2 步", async () => {
+  const { runWithDurableTaskContext, durableProviderAbortSignal } = await import("../src/durable-task-context.js");
+  const controller = new AbortController();
+  let calls = 0;
+  const started = Promise.withResolvers();
+  const client = {
+    requestCompletion: async () => {
+      calls += 1;
+      const signal = durableProviderAbortSignal(null);
+      started.resolve();
+      await new Promise((_, reject) => {
+        if (signal.aborted) return reject(signal.reason);
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    }
+  };
+  const workflow = new WorkflowService({
+    clients: { MiMo: client },
+    stageDefaults: { storyPlanner: { provider: "MiMo", model: "mimo-v2.6-pro", maxCompletionTokens: 32768 } }
+  });
+  const planState = {
+    ...createEmptyDirectorPlanState(),
+    premise: "雨夜救猫",
+    confirmed: [{ id: "D1", topic: "起点", statement: "雨夜发现小猫" }]
+  };
+  const abortErr = Object.assign(new Error("请求已被用户停止"), { name: "AbortError", code: "CLIENT_REQUEST_ABORTED" });
+  const runPromise = runWithDurableTaskContext({ signal: controller.signal }, () =>
+    workflow.createDirectorPlanDraft({ creatorContext, planState, enableFinalReview: true })
+  );
+  await started.promise;
+  controller.abort(abortErr);
+  await assert.rejects(runPromise, (err) => err?.code === "CLIENT_REQUEST_ABORTED");
+  assert.equal(calls, 1, "中止后不得触发 coordinator 重试，也不得进入第 2 步终审");
 });

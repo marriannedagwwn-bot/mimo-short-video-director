@@ -52,6 +52,38 @@ async function findLibTvWrittenNode(call, args, type) {
 }
 
 const unsupportedDomainMethod = error => /\bDOMAIN_METHOD_UNSUPPORTED\b/.test(error?.message || "");
+const taskContextUnavailable = error => /\bTASK_CONTEXT_UNAVAILABLE\b/.test(error?.message || "");
+
+function libTvNodeMediaUrl(data) {
+  const direct = libTvMediaUrl(data);
+  if (direct) return direct;
+  if (typeof data?.taskInfo?.taskResult === "string") {
+    try {
+      const parsed = JSON.parse(data.taskInfo.taskResult);
+      return parsed?.videos?.[0]?.originalPath || parsed?.videos?.[0]?.previewPath || "";
+    } catch { /* ignore */ }
+  }
+  return "";
+}
+
+function libTvNodeRecoveryStatus(data, rawUrl) {
+  const info = data?.taskInfo || {};
+  const failedReason = String(info.failedReason || "").trim();
+  const statusNum = Number(info.status);
+  if (statusNum === 3 || failedReason) {
+    return { outcome: "FAILED", error: { message: failedReason || "生成失败" } };
+  }
+  if (info.loading === true || statusNum === 0 || statusNum === 1) {
+    return { outcome: "" };
+  }
+  if (statusNum === 2 && info.loading === false) {
+    return { outcome: "SUCCEEDED", hasUrl: Boolean(rawUrl) };
+  }
+  throw new ProductionStateError(
+    `LibTV 无法通过 task_status 查询跨会话任务（TASK_CONTEXT_UNAVAILABLE），且画布节点状态无法唯一判定（status=${String(info.status ?? "")}）。`,
+    { code: "LIBTV_RECOVER_STATUS_UNKNOWN", httpStatus: 502 }
+  );
+}
 
 function libTvMediaUrl(data) {
   for (const source of [data?.originalUrl, data?.url]) {
@@ -342,7 +374,16 @@ export async function recoverLibTvShotVideo({
           code: "LIBTV_RECOVER_ORDER_MISSING", httpStatus: 409
         });
       }
-      const status = await call("task_status", { project_id: projectId, task_id: remoteTaskId });
+      let rawUrl = libTvNodeMediaUrl(data);
+      let status;
+      try {
+        status = await call("task_status", { project_id: projectId, task_id: remoteTaskId });
+      } catch (error) {
+        if (!taskContextUnavailable(error)) throw error;
+        // LibTV MCP 的 task_status 只查当前服务端会话发起的订单；服务重启或换会话后返回
+        // TASK_CONTEXT_UNAVAILABLE，官方提示改读 read_node 结果核验，不可重复提交。
+        status = libTvNodeRecoveryStatus(data, rawUrl);
+      }
       if (status?.outcome !== "SUCCEEDED") {
         if (status?.error || status?.outcome || status?.readiness === "TERMINAL_READY") {
           throw new ProductionStateError(`LibTV 远端任务未成功：${status?.error?.message || status?.result || status?.outcome || "生成失败"}`, {
@@ -353,13 +394,7 @@ export async function recoverLibTvShotVideo({
           code: "LIBTV_RECOVER_STILL_RUNNING", httpStatus: 409
         });
       }
-      let rawUrl = libTvMediaUrl(data);
-      if (!rawUrl && typeof data?.taskInfo?.taskResult === "string") {
-        try {
-          const parsed = JSON.parse(data.taskInfo.taskResult);
-          rawUrl = parsed?.videos?.[0]?.originalPath || parsed?.videos?.[0]?.previewPath || "";
-        } catch { /* ignore */ }
-      }
+      if (!rawUrl) rawUrl = libTvNodeMediaUrl(data);
       if (!rawUrl) {
         throw new ProductionStateError("LibTV 远端任务已完成，但尚未返回可下载的视频地址，请稍后再试。", {
           code: "LIBTV_RECOVER_URL_MISSING", httpStatus: 409
@@ -367,7 +402,9 @@ export async function recoverLibTvShotVideo({
       }
       const res = await fetch(remoteUrl(rawUrl), { redirect: "error", signal });
       if (!res.ok) {
-        throw new Error(`下载 LibTV 远端视频失败（HTTP ${res.status}）。`);
+        throw new ModelPipelineError(`下载 LibTV 远端视频失败（HTTP ${res.status}）。`, {
+          code: "LIBTV_RECOVER_DOWNLOAD_FAILED", category: "provider", origin: "provider", httpStatus: 502, retryable: true
+        });
       }
       const outputPath = outputPathForCandidate(item.candidateIndex);
       await fs.writeFile(outputPath, res.body, { signal });
@@ -379,7 +416,7 @@ export async function recoverLibTvShotVideo({
           taskId: remoteTaskId,
           projectId,
           nodeId: item.nodeId,
-          resolution: String(data?.params?.resolution || "")
+          resolution: String(data?.params?.resolution || data?.params?.settings?.resolution || "")
         }
       });
     }

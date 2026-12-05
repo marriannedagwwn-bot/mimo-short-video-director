@@ -40,6 +40,10 @@ const directorPlanDraftSchema = JSON.parse(fs.readFileSync(
   new URL("./schemas/director-plan-draft-strict.schema.json", import.meta.url),
   "utf8"
 ));
+const directorPlanDraftPolishSchema = JSON.parse(fs.readFileSync(
+  new URL("./schemas/director-plan-draft-polish-strict.schema.json", import.meta.url),
+  "utf8"
+));
 const directorPlanTopicsSchema = JSON.parse(fs.readFileSync(
   new URL("./schemas/director-plan-topics-strict.schema.json", import.meta.url),
   "utf8"
@@ -60,6 +64,7 @@ const validateFullStoryPromiseCheck = ajv.compile(fullStoryPromiseCheckSchema);
 const validateDirectorAgentTurn = ajv.compile(directorAgentTurnSchema);
 const validateDirectorPlanTurn = ajv.compile(directorPlanTurnSchema);
 const validateDirectorPlanDraft = ajv.compile(directorPlanDraftSchema);
+const validateDirectorPlanDraftPolish = ajv.compile(directorPlanDraftPolishSchema);
 const validateDirectorPlanTopics = ajv.compile(directorPlanTopicsSchema);
 const validateStoryCandidate = ajv.compile({
   $schema: storyCandidatesSchema.$schema,
@@ -224,6 +229,17 @@ export function validateDirectorPlanDraftStrict(value) {
   return validateStrictContract(validateDirectorPlanDraft, value, {
     codePrefix: "DIRECTOR_PLAN_DRAFT_SCHEMA",
     label: "Director Plan Draft"
+  });
+}
+
+export function directorPlanDraftPolishStrictSchema() {
+  return structuredClone(directorPlanDraftPolishSchema);
+}
+
+export function validateDirectorPlanDraftPolishStrict(value) {
+  return validateStrictContract(validateDirectorPlanDraftPolish, value, {
+    codePrefix: "DIRECTOR_PLAN_DRAFT_POLISH_SCHEMA",
+    label: "Director Plan Draft Polish"
   });
 }
 

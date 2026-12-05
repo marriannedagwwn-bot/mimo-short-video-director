@@ -45,15 +45,16 @@ export function createPlanLibraryUi({
     picker.value = series;
   }
 
-  async function request(route, body) {
+  async function request(route, body, { signal } = {}) {
     const response = await fetcher(
       "/api/director-agent/plan/" + route,
       body === undefined
-        ? {}
+        ? (signal ? { signal } : {})
         : {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(body)
+            body: JSON.stringify(body),
+            ...(signal ? { signal } : {})
           }
     );
     const data = await response.json().catch(() => ({}));

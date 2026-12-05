@@ -22,8 +22,6 @@ export function renderDirectorAgentStatus(elements, { entry, steps, busy }) {
 // 免得用户往上翻看历史时被定时刷新拽回底部。
 export function renderDirectorAgentMessages(elements, { messages, pendingTurn }, { scrollToEnd = false } = {}) {
   elements.messages.innerHTML = directorAgentMessagesHtml(messages, { pendingTurn });
-  elements.send.disabled = pendingTurn;
-  elements.send.textContent = pendingTurn ? "等回复…" : "发送";
   if (scrollToEnd) elements.messages.scrollTop = elements.messages.scrollHeight;
 }
 
@@ -37,7 +35,7 @@ export function directorAgentStepsHtml(steps = []) {
 export function directorAgentMessagesHtml(messages = [], { pendingTurn = false } = {}) {
   const body = messages.map(messageHtml).join("");
   return pendingTurn
-    ? `${body}<div class="agent-message agent-message-agent agent-message-waiting"><span class="agent-message-who">导演助手</span><p>正在想…</p></div>`
+    ? `${body}<div class="agent-message agent-message-agent agent-message-waiting"><div class="dp-msg-waiting-row"><div><span class="agent-message-who">导演助手</span><p>正在想…</p></div><button type="button" class="outline-button dp-stop-inline-btn" data-agent-stop-pending aria-label="停止回复">■ 停止</button></div></div>`
     : body;
 }
 

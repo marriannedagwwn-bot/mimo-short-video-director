@@ -24,6 +24,7 @@ export function createPlanLibraryDrawer({
   let open = false;
   let loading = false;
   let busy = false;
+  let researchAbortController = null;
   let activeTab = "character";
   let searchQuery = "";
   let includeArchived = false;
@@ -435,6 +436,10 @@ export function createPlanLibraryDrawer({
   }
 
   async function researchMeme() {
+    if (researchAbortController) {
+      researchAbortController.abort();
+      return;
+    }
     if (busy || !form || form.kind !== "meme") return;
     syncFormDomInputs();
     const query = form.subject.trim();
@@ -443,6 +448,8 @@ export function createPlanLibraryDrawer({
       draw();
       return;
     }
+    const controller = new AbortController();
+    researchAbortController = controller;
     busy = true;
     setStatus(`正在查证「${query}」的出处并结合本系列班底生成变体…`);
     draw();
@@ -464,7 +471,7 @@ export function createPlanLibraryDrawer({
         } : {}),
         creatorContext: getCreatorContext()
       });
-      const res = await request("library/meme-research", body);
+      const res = await request("library/meme-research", body, { signal: controller.signal });
       const payload = res.result || res;
       const researched = payload.research;
       const grounding = payload.grounding || null;
@@ -507,8 +514,13 @@ export function createPlanLibraryDrawer({
         setStatus(`已生成「${form.subject}」的梗模具与 ${variantCount} 条变体${grounding?.notice ? `（${grounding.notice}）` : ""}，核对后保存即可。`, "ok");
       }
     } catch (error) {
-      setStatus(`查梗失败 · ${error.message}`, "error");
+      if (error?.name === "AbortError" || controller.signal.aborted) {
+        setStatus("已停止查梗。", "");
+      } else {
+        setStatus(`查梗失败 · ${error.message}`, "error");
+      }
     } finally {
+      if (researchAbortController === controller) researchAbortController = null;
       busy = false;
       draw();
     }
@@ -1104,7 +1116,7 @@ export function createPlanLibraryDrawer({
         <div class="dp-lib-research-box">
           <div class="dp-lib-research-row">
             <input type="text" data-dpl-field="researchHint" maxlength="400" value="${escapeHtml(form.researchHint || "")}" placeholder="想结合的场景或角色（可选，如：给肥猫称重 / 找小姨泡奶）"${disabledAll ? " disabled" : ""}>
-            <button type="button" class="outline-button dp-lib-research-btn" data-dpl-action="research-meme"${disabledAll ? " disabled" : ""}>${busy ? "查梗中…" : "AI 查梗 &amp; 造变体"}</button>
+            <button type="button" class="outline-button dp-lib-research-btn${researchAbortController ? " is-stop" : ""}" data-dpl-action="research-meme"${disabledAll && !researchAbortController ? " disabled" : ""}>${researchAbortController ? "■ 停止查梗" : busy ? "查梗中…" : "AI 查梗 &amp; 造变体"}</button>
           </div>
           ${form.researchInfo ? (() => {
             const g = form.researchInfo.grounding || {};

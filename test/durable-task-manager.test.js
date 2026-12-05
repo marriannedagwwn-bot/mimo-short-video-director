@@ -2081,3 +2081,43 @@ test("a queued heartbeat from an old Full Story attempt cannot mutate its resume
     }
   });
 });
+
+test("animationPlan supports terminate mid-stream, aborts provider signal, releases claims, and rejects pause/resume", async () => {
+  await withManager(async ({ productionStore, taskStore, manager }) => {
+    const run = await productionStore.createRun({ projectId: "project-anim-terminate" });
+    let capturedSignal = null;
+    const started = Promise.withResolvers();
+    const created = await manager.createTask({
+      ...run,
+      kind: "animationPlan",
+      targetArtifactIds: ["animationPlan:V1"],
+      execute: async (_input, context) => {
+        capturedSignal = context.signal;
+        await context.beforeProviderCall("storyboardDesign", 10_000);
+        context.providerRequestStarted();
+        started.resolve();
+        await signalWait(context.signal);
+      }
+    });
+    const args = { ...run, taskId: created.task.taskId };
+    await within(() => started.promise);
+    assert.ok(capturedSignal && !capturedSignal.aborted);
+
+    await assert.rejects(
+      () => manager.controlTask({ ...args, action: "pause" }),
+      (error) => error.code === "TASK_CONTROL_UNSUPPORTED" && error.httpStatus === 409
+    );
+    await assert.rejects(
+      () => manager.controlTask({ ...args, action: "resume" }),
+      (error) => error.code === "TASK_CONTROL_UNSUPPORTED" && error.httpStatus === 409
+    );
+
+    const terminated = await manager.controlTask({ ...args, action: "terminate" });
+    assert.equal(capturedSignal.aborted, true);
+    assert.equal(capturedSignal.reason?.code, "ANIMATION_PLAN_TERMINATED");
+    assert.equal(terminated.status, "cancelled");
+    assert.equal(terminated.error?.code, "ANIMATION_PLAN_TERMINATED");
+    await waitUntil(() => manager.pools.workflow.running, (count) => count === 0);
+    assert.deepEqual((await taskStore.readIndex(run.projectId, run.runId)).claims, {});
+  });
+});

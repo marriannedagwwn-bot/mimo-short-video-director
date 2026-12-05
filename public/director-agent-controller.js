@@ -209,6 +209,13 @@ export function createDirectorAgentController({ maxMessages = 150 } = {}) {
       });
     },
 
+    cancelTurn() {
+      if (!pendingTurn) return null;
+      pendingTurn = false;
+      turnMessage = "";
+      return push({ role: "system", text: "已停止本次回复。" });
+    },
+
     card(id) {
       const message = messages.find((entry) => entry.id === id);
       return message?.card ? message : null;

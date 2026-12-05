@@ -13,6 +13,7 @@ import {
 } from "../public/director-plan-state.js";
 import { STORY_SOURCE_TEXT_MAX_CHARS, normalizeStoryText, storyTextLength } from "../public/story-entry.js";
 import {
+  validateDirectorPlanDraftPolishStrict,
   validateDirectorPlanDraftStrict,
   validateDirectorPlanTopicsStrict,
   validateDirectorPlanTurnStrict
@@ -20,6 +21,13 @@ import {
 import { InputError, OutputContractError, extractFixedCharacterName, normalizeDialogueChars } from "./validation.js";
 
 export const STORY_PLANNER_STAGE = "storyPlanner";
+export const DIRECTOR_PLAN_DRAFT_AUDIT_DIMENSIONS = Object.freeze([
+  "首尾闭环与连续性",
+  "外貌、物理设定与 OOC 红线",
+  "去硬塞老梗与强行道具",
+  "黄金开场与收尾节奏",
+  "精简台词与视听翻译"
+]);
 
 export function normalizeDirectorPlanTurnRequest(input, originalVideos) {
   try {
@@ -193,6 +201,47 @@ export function ensureDirectorPlanDraftContract(candidate, { creatorContext = {}
     })),
     aiFilledDetails: (candidate.aiFilledDetails || []).map((item) => item.trim()).filter(Boolean),
     notes: (candidate.notes || []).map((item) => item.trim()).filter(Boolean)
+  };
+}
+
+export function ensureDirectorPlanDraftPolishContract(candidate, { creatorContext = {}, planState = {} } = {}) {
+  const checked = validateDirectorPlanDraftPolishStrict(candidate);
+  if (!checked.ok) {
+    throw new OutputContractError("故事规划成稿终审不符合格式", checked.diagnostics);
+  }
+  const details = [];
+  const push = (code, path, reason) => details.push({ code, path, reason });
+  const { auditSummary, auditItems, ...baseDraft } = candidate;
+  const seenDimensions = new Set();
+  const normalizedAuditItems = (auditItems || []).map((item, index) => {
+    const dimension = item.dimension.trim();
+    if (seenDimensions.has(dimension)) {
+      push("DIRECTOR_PLAN_POLISH_DUPLICATE_DIMENSION", `/auditItems/${index}/dimension`, `终审维度重复：「${dimension}」，五个维度必须各出现一次`);
+    }
+    seenDimensions.add(dimension);
+    return {
+      dimension,
+      status: item.status,
+      finding: item.finding.trim(),
+      action: item.action.trim()
+    };
+  });
+  const missingDimensions = DIRECTOR_PLAN_DRAFT_AUDIT_DIMENSIONS.filter((dim) => !seenDimensions.has(dim));
+  if (missingDimensions.length) {
+    push("DIRECTOR_PLAN_POLISH_MISSING_DIMENSION", "/auditItems", `终审清单缺少维度：${missingDimensions.join("、")}`);
+  }
+  if (details.length) {
+    throw new OutputContractError("故事规划成稿终审清单没有通过校验", details);
+  }
+
+  const draft = ensureDirectorPlanDraftContract(baseDraft, { creatorContext, planState });
+  return {
+    ...draft,
+    finalReview: {
+      summary: auditSummary.trim(),
+      auditItems: DIRECTOR_PLAN_DRAFT_AUDIT_DIMENSIONS.map((dim) => normalizedAuditItems.find((item) => item.dimension === dim)),
+      revisedCount: normalizedAuditItems.filter((item) => item.status === "revised").length
+    }
   };
 }
 
@@ -458,6 +507,20 @@ export function mockDirectorPlanDraft(input) {
       "演示模式补出了主角蹲身尝试的肢体节奏"
     ],
     notes: ["演示模式生成：未调用真实文本模型。采纳填入左侧后可按原文拆出可翻拍镜头。"]
+  };
+}
+
+export function mockDirectorPlanDraftPolish(initialDraft) {
+  return {
+    ...initialDraft,
+    auditSummary: "演示模式终审：未调用真实文本模型，已模拟完成五维质检排雷清单。",
+    auditItems: [
+      { dimension: "首尾闭环与连续性", status: "passed", finding: "通过", action: "无须修改" },
+      { dimension: "外貌、物理设定与 OOC 红线", status: "passed", finding: "通过", action: "无须修改" },
+      { dimension: "去硬塞老梗与强行道具", status: "passed", finding: "通过", action: "无须修改" },
+      { dimension: "黄金开场与收尾节奏", status: "passed", finding: "通过", action: "无须修改" },
+      { dimension: "精简台词与视听翻译", status: "passed", finding: "通过", action: "无须修改" }
+    ]
   };
 }
 

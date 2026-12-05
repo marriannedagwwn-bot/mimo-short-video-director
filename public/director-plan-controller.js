@@ -9,11 +9,13 @@ import {
 } from "./director-plan-state.js";
 import { formatStageUsageSuffix } from "./token-usage-format.js";
 
-export function createDirectorPlanController({ maxMessages = 120 } = {}) {
+export function createDirectorPlanController({ maxMessages = 120, enableFinalReview = false } = {}) {
   let sequence = 0;
   let messages = [];
   let planState = createEmptyDirectorPlanState();
   let draft = null;
+  let draftVersion = "polished";
+  let finalReviewEnabled = Boolean(enableFinalReview);
   let viewMode = "plan";
   let pendingKind = "";
   let activeQuestions = null;
@@ -57,6 +59,8 @@ export function createDirectorPlanController({ maxMessages = 120 } = {}) {
     get messages() { return messages; },
     get planState() { return planState; },
     get draft() { return draft; },
+    get draftVersion() { return draftVersion; },
+    get finalReviewEnabled() { return finalReviewEnabled; },
     get viewMode() { return viewMode; },
     get pendingKind() { return pendingKind; },
     get activeQuestions() { return activeQuestions; },
@@ -64,10 +68,21 @@ export function createDirectorPlanController({ maxMessages = 120 } = {}) {
     get mediaAssets() { return mediaAssets; },
     get stagedMedia() { return stagedMedia; },
 
+    setFinalReviewEnabled(value) {
+      finalReviewEnabled = Boolean(value);
+      return finalReviewEnabled;
+    },
+
+    toggleFinalReview() {
+      finalReviewEnabled = !finalReviewEnabled;
+      return finalReviewEnabled;
+    },
+
     reset() {
       messages = [];
       planState = createEmptyDirectorPlanState();
       draft = null;
+      draftVersion = "polished";
       viewMode = "plan";
       pendingKind = "";
       activeQuestions = null;
@@ -373,6 +388,7 @@ export function createDirectorPlanController({ maxMessages = 120 } = {}) {
       closePendingQuestionCard("superseded", "已改用新选定的选题");
       planState = buildPlanStateFromTopic(topic, options);
       draft = null;
+      draftVersion = "polished";
       viewMode = "plan";
       return planState;
     },
@@ -392,15 +408,17 @@ export function createDirectorPlanController({ maxMessages = 120 } = {}) {
       return titles;
     },
 
-    beginDraft({ draftFormat = "sceneScript", revisionInstruction = "" } = {}, creatorContext = {}) {
+    beginDraft({ draftFormat = "sceneScript", revisionInstruction = "", enableFinalReview: explicitFinalReview } = {}, creatorContext = {}) {
       if (pendingKind) return null;
       const instruction = String(revisionInstruction || "").trim();
       if (!planState.premise && !planState.confirmed.length && !draft) return null;
       pendingKind = "draft";
+      const useFinalReview = explicitFinalReview !== undefined ? Boolean(explicitFinalReview) : finalReviewEnabled;
       const payload = {
         creatorContext,
         planState: structuredClone(planState),
         draftFormat,
+        ...(useFinalReview ? { enableFinalReview: true } : {}),
         ...(mediaAssets.length ? { media: serializeMediaForApi(mediaAssets) } : {})
       };
       if (draft && instruction) {
@@ -417,13 +435,57 @@ export function createDirectorPlanController({ maxMessages = 120 } = {}) {
       pendingKind = "";
       accumulateUsage(usage);
       if (nextDraft) {
+        const hasInitial = Boolean(nextDraft.initialDraft?.storyText);
         draft = {
           ...nextDraft,
+          ...(hasInitial ? {
+            polishedDraft: {
+              title: nextDraft.title || "",
+              storyText: nextDraft.storyText || "",
+              estimatedSeconds: nextDraft.estimatedSeconds,
+              suggestedFixedCharacter: nextDraft.suggestedFixedCharacter || "",
+              suggestedVertical: nextDraft.suggestedVertical || "",
+              dialogueLines: structuredClone(nextDraft.dialogueLines || []),
+              aiFilledDetails: [...(nextDraft.aiFilledDetails || [])],
+              notes: [...(nextDraft.notes || [])]
+            }
+          } : {}),
           editedLocally: false
         };
+        draftVersion = "polished";
         viewMode = "draft";
       }
       return draft;
+    },
+
+    selectDraftVersion(version) {
+      if (!draft?.initialDraft || !draft?.polishedDraft) return false;
+      if (version !== "polished" && version !== "initial") return false;
+      if (version === draftVersion) return false;
+      const currentKey = draftVersion === "initial" ? "initialDraft" : "polishedDraft";
+      const targetKey = version === "initial" ? "initialDraft" : "polishedDraft";
+      const savedCurrent = {
+        ...draft[currentKey],
+        title: draft.title || "",
+        storyText: draft.storyText || "",
+        suggestedFixedCharacter: draft.suggestedFixedCharacter || "",
+        suggestedVertical: draft.suggestedVertical || ""
+      };
+      const target = draft[targetKey];
+      draft = {
+        ...draft,
+        [currentKey]: savedCurrent,
+        title: target.title || "",
+        storyText: target.storyText || "",
+        estimatedSeconds: target.estimatedSeconds,
+        suggestedFixedCharacter: target.suggestedFixedCharacter || "",
+        suggestedVertical: target.suggestedVertical || "",
+        dialogueLines: structuredClone(target.dialogueLines || []),
+        aiFilledDetails: [...(target.aiFilledDetails || [])],
+        notes: [...(target.notes || [])]
+      };
+      draftVersion = version;
+      return true;
     },
 
     failDraft(error, usage = null) {
@@ -434,6 +496,18 @@ export function createDirectorPlanController({ maxMessages = 120 } = {}) {
         text: `生成完整故事成稿失败：${error?.message || "未知原因"}。你可以检查策划单后再试。`,
         meta: usageText(usage, "失败前")
       });
+    },
+
+    cancelPending() {
+      if (!pendingKind) return null;
+      const kind = pendingKind;
+      pendingKind = "";
+      const text = kind === "topics"
+        ? "已停止本次选题构思。"
+        : kind === "draft"
+          ? "已停止本次成稿生成。"
+          : "已停止本次生成。你可以修改内容后重新发送。";
+      return push({ role: "system", text });
     },
 
     updateDraftLocal({ title, storyText, suggestedFixedCharacter, suggestedVertical }) {

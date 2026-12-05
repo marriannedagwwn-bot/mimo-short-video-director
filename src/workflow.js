@@ -12,7 +12,7 @@ import { STORY_DURATION_MAX_SECONDS, STORY_DURATION_MIN_SECONDS, isValidStoryDur
 import { fullStoryCharacterFacts, isNarrativeFullStory } from "./full-story-contract.js";
 import { FULL_STORY_CAST_SCHEMA_VERSION } from "../public/full-story-format.js";
 import { ANIMATION_PLAN_VERSION_UNSUPPORTED, SHOT_VIDEO_PROMPT_VERSION, STORYBOARD_PLAN_VERSION, isStoryboardPlan } from "../public/storyboard-plan.js";
-import { createStoryboardPlan, createSingleShotPrompt, shotVideoPromptViolations, singleShotPromptInput } from "./storyboard-workflow.js";
+import { createStoryboardPlan, createSingleShotPrompt, reviewSingleShotPrompt, shotVideoPromptViolations, singleShotPromptInput } from "./storyboard-workflow.js";
 import {
   ONE_SENTENCE_EDIT_INSTRUCTION_MAX_CHARS,
   ONE_SENTENCE_EDIT_SCHEMA_VERSION,
@@ -90,9 +90,11 @@ import {
   STORY_PLANNER_STAGE,
   buildDirectorPlanProviderFrames,
   ensureDirectorPlanDraftContract,
+  ensureDirectorPlanDraftPolishContract,
   ensureDirectorPlanTopicsContract,
   ensureDirectorPlanTurnContract,
   mockDirectorPlanDraft,
+  mockDirectorPlanDraftPolish,
   mockDirectorPlanTopics,
   mockDirectorPlanTurn,
   normalizeDirectorPlanDraftRequest,
@@ -100,8 +102,11 @@ import {
   normalizeDirectorPlanTurnRequest
 } from "./director-plan.js";
 import {
+  DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT,
   DIRECTOR_PLAN_SYSTEM_PROMPT,
   DIRECTOR_PLAN_TOPICS_SYSTEM_PROMPT,
+  directorPlanDraftPolishPrompt,
+  directorPlanDraftPolishRetryPrompt,
   directorPlanDraftPrompt,
   directorPlanDraftRetryPrompt,
   directorPlanTopicsPrompt,
@@ -111,9 +116,11 @@ import {
 } from "./director-plan-prompts.js";
 import {
   DIRECTOR_PLAN_DRAFT_MODEL_SCHEMA_NAME,
+  DIRECTOR_PLAN_DRAFT_POLISH_MODEL_SCHEMA_NAME,
   DIRECTOR_PLAN_TOPICS_MODEL_SCHEMA_NAME,
   DIRECTOR_PLAN_TURN_MODEL_SCHEMA_NAME,
   directorPlanDraftModelSchema,
+  directorPlanDraftPolishModelSchema,
   directorPlanTopicsModelSchema,
   directorPlanTurnModelSchema
 } from "./contracts/director-plan-model-schema.js";
@@ -982,9 +989,10 @@ export class WorkflowService {
     const control = normalizeLibraryControl(libraryControl);
     const draftInput = normalizeDirectorPlanDraftRequest(request, originalVideos);
     const context = this.storyLibraryContext(series, draftInput, request, control);
-    const { data, metadata } = await this._runStoryPlannerJson({
+    const combinedMedia = [...draftInput.media, ...(context?.media || [])];
+    const { data: initialDraft, metadata: initialMeta } = await this._runStoryPlannerJson({
       input: request,
-      media: [...draftInput.media, ...(context?.media || [])], planSession,
+      media: combinedMedia, planSession,
       prompt: directorPlanDraftPrompt(draftInput) + (context?.prompt || ""),
       retryPromptBuilder: directorPlanDraftRetryPrompt,
       responseSchema: { name: DIRECTOR_PLAN_DRAFT_MODEL_SCHEMA_NAME, schema: withMemeUses(directorPlanDraftModelSchema(), context?.memeCandidates) },
@@ -1003,7 +1011,73 @@ export class WorkflowService {
       },
       mockResult: () => mockDirectorPlanDraft(draftInput)
     });
-    return { draft: data, metadata };
+    if (!draftInput.enableFinalReview) {
+      return { draft: initialDraft, metadata: initialMeta };
+    }
+    const initialDraftSnapshot = {
+      title: initialDraft.title,
+      storyText: initialDraft.storyText,
+      estimatedSeconds: initialDraft.estimatedSeconds,
+      suggestedFixedCharacter: initialDraft.suggestedFixedCharacter || "",
+      suggestedVertical: initialDraft.suggestedVertical || "",
+      dialogueLines: structuredClone(initialDraft.dialogueLines || []),
+      aiFilledDetails: [...(initialDraft.aiFilledDetails || [])],
+      notes: [...(initialDraft.notes || [])]
+    };
+    const { data: polishedDraft, metadata: polishMeta } = await this._runStoryPlannerJson({
+      input: request,
+      media: combinedMedia, planSession,
+      systemPrompt: DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT,
+      prompt: directorPlanDraftPolishPrompt({
+        creatorContext: draftInput.creatorContext,
+        planState: draftInput.planState,
+        draftFormat: draftInput.draftFormat,
+        initialDraft: initialDraftSnapshot,
+        revisionInstruction: draftInput.revisionInstruction,
+        media: draftInput.media,
+        styleBible: context?.styleBible || null
+      }) + (context?.prompt || ""),
+      retryPromptBuilder: directorPlanDraftPolishRetryPrompt,
+      responseSchema: {
+        name: DIRECTOR_PLAN_DRAFT_POLISH_MODEL_SCHEMA_NAME,
+        schema: withMemeUses(directorPlanDraftPolishModelSchema(), context?.memeCandidates)
+      },
+      validate: (candidate) => {
+        const options = { creatorContext: draftInput.creatorContext, planState: draftInput.planState };
+        if (!context) return ensureDirectorPlanDraftPolishContract(candidate, options);
+        const { memeUses, ...base } = candidate || {};
+        const result = ensureDirectorPlanDraftPolishContract(base, options);
+        const uses = usedMemeRefs(memeUses, context.memeCandidates, [result.storyText]);
+        return {
+          ...result,
+          libraryRefs: [...context.refs, ...uses],
+          memeCandidateCount: context.memeCandidates.length,
+          ...(context.styleBible ? { styleBible: context.styleBible } : {})
+        };
+      },
+      mockResult: () => mockDirectorPlanDraftPolish(initialDraftSnapshot)
+    });
+    const initialStage = initialMeta?.[STORY_PLANNER_STAGE] || {};
+    const polishStage = polishMeta?.[STORY_PLANNER_STAGE] || {};
+    const combinedMetadata = {
+      [STORY_PLANNER_STAGE]: {
+        provider: polishStage.provider || initialStage.provider || "",
+        model: polishStage.model || initialStage.model || "",
+        providerCalls: (initialStage.providerCalls || 0) + (polishStage.providerCalls || 0),
+        rejections: [...(initialStage.rejections || []), ...(polishStage.rejections || [])],
+        steps: [
+          { step: "draft", providerCalls: initialStage.providerCalls || 0, rejections: initialStage.rejections || [] },
+          { step: "finalReview", providerCalls: polishStage.providerCalls || 0, rejections: polishStage.rejections || [] }
+        ]
+      }
+    };
+    return {
+      draft: {
+        ...polishedDraft,
+        initialDraft: initialDraftSnapshot
+      },
+      metadata: combinedMetadata
+    };
   }
 
   /**
@@ -2533,6 +2607,10 @@ export class WorkflowService {
 
   async createShotVideoPrompt(input) {
     return createSingleShotPrompt(this, input);
+  }
+
+  async reviewShotVideoPrompt(input) {
+    return reviewSingleShotPrompt(this, input);
   }
 
   async createAnimationPlanWithMetadata(input, { storyEntry = null } = {}) {

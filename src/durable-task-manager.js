@@ -143,7 +143,7 @@ export class DurableTaskManager {
         inputBytes: requestBytes,
         poolName,
         ownerTaskId: taskId,
-        ...(["directorPipeline", "fullStory"].includes(definition.kind) ? {
+        ...(["directorPipeline", "fullStory", "animationPlan"].includes(definition.kind) ? {
           controlKind: definition.kind,
           controlState: "running",
           controller: new AbortController(),
@@ -637,7 +637,7 @@ export class DurableTaskManager {
       "ARTIFACT_DEPENDENCY_STALE"
     ].includes(error?.code);
     const status = ["DIRECTOR_STAGE_PAUSED", "FULL_STORY_PAUSED"].includes(error?.code) ? "interrupted"
-      : ["DIRECTOR_RUN_TERMINATED", "FULL_STORY_TERMINATED"].includes(error?.code) ? "cancelled"
+      : ["DIRECTOR_RUN_TERMINATED", "FULL_STORY_TERMINATED", "ANIMATION_PLAN_TERMINATED"].includes(error?.code) ? "cancelled"
         : conflicted ? "conflicted" : "failed";
     return this.finishWithStatus(taskId, status, error, { releaseClaims });
   }
@@ -826,10 +826,10 @@ export class DurableTaskManager {
     let resumeRunningTask = false;
     await this.updateTaskAtomic(task.projectId, task.runId, task.taskId, async (index, current) => {
       if (!DURABLE_TASK_ACTIVE_STATUSES.includes(current.status) || runtime.controlState === "terminating") return false;
-      if (current.kind === "fullStory") {
+      if (["fullStory", "animationPlan"].includes(current.kind)) {
         // Commit and control share this Run lock. Once this attempt's Artifact
-        // has landed, let normal completion finish; pausing it here would redo
-        // a successful Story against its original expected target revision.
+        // has landed, let normal completion finish; cancelling it here would
+        // conflict with an already committed revision.
         const manifest = await this.productionStore.readManifest(task.projectId, task.runId);
         if (current.resultArtifactRefs.some((ref) => current.targetArtifactIds.includes(ref.artifactId))
           || manifest.artifacts.some((artifact) => artifact.artifactId === current.targetArtifactIds[0] && artifact.requestId === current.requestId)) return false;
@@ -886,15 +886,24 @@ export class DurableTaskManager {
     const safeTaskId = safeIdentifier(taskId, "taskId");
     const task = await this.taskStore.getTask({ projectId: safeProjectId, runId: safeRunId, taskId: safeTaskId });
     if (DURABLE_TASK_TERMINAL_STATUSES.includes(task.status)) return task;
+    const normalizedAction = String(action || "").trim().toLowerCase();
     // 镜头视频批量任务（shotVideoBatch）已于 2026-10-11 随 3.0 分镜删除；它的暂停/继续/终止分支一并删去。
     // 旧的批量任务记录照常可读，只是不能再控制（重启时进行中的任务本来就会被标为 interrupted）。
+    if (task.kind === "animationPlan" && !task.parentTaskId) {
+      if (normalizedAction !== "terminate") {
+        throw new ProductionStateError("分镜生成任务只支持停止（terminate），不支持暂停或继续", {
+          code: "TASK_CONTROL_UNSUPPORTED",
+          httpStatus: 409
+        });
+      }
+      return this.controlDirectorTask(task, normalizedAction);
+    }
     if (!["directorPipeline", "fullStory"].includes(task.kind) || task.parentTaskId) {
-      throw new ProductionStateError("只有 AI 导演和完整剧情任务支持暂停、继续和终止", {
+      throw new ProductionStateError("只有 AI 导演、完整剧情和分镜任务支持运行控制", {
         code: "TASK_CONTROL_UNSUPPORTED",
         httpStatus: 409
       });
     }
-    const normalizedAction = String(action || "").trim().toLowerCase();
     return this.controlDirectorTask(task, normalizedAction);
   }
 
@@ -1416,6 +1425,12 @@ function usageWithDispatchCount(known, dispatched) {
 }
 
 function taskControlError(action, kind = "directorPipeline") {
+  if (kind === "animationPlan") {
+    return Object.assign(new Error("分镜生成已停止；当前连接已中断，供应商可能已产生费用，未返回的用量仍未知。"), {
+      code: "ANIMATION_PLAN_TERMINATED",
+      category: "control-plane"
+    });
+  }
   if (kind === "fullStory") {
     return Object.assign(new Error(action === "pause"
       ? "完整剧情已暂停；当前请求已中断，继续将重新生成本次完整剧情，可能再次计费。"

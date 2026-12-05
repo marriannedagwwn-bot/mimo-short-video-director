@@ -33,6 +33,8 @@ test("UI 布局规范：顶栏与分镜画布去掉旧导演助手按钮，右�
     "directorPlanStyleBibleToggle",
     "directorPlanLibraryBtn",
     "directorPlanMemeToggle",
+    "directorPlanFinalReviewToggle",
+    "terminateAnimationPlan",
     "directorPlanPinnedMemes",
     "directorPlanLibraryCount",
     "directorPlanLibraryEdit",
@@ -531,4 +533,219 @@ test("AI 批量出选题全流程：请求出题、换一批自动传 excludeTit
   assert.equal(app.directorPlan.planState.workingTitle, topic1.title);
   assert.equal(app.directorPlan.draft.title, topic1.title);
   assert.match(app.elements.directorPlanDraftView.innerHTML, /已按圣经《45 集高反差轻喜剧圣经/u);
+});
+
+test("成稿终审精修 UI：默认开启并透传 enableFinalReview、渲染五维排雷清单、支持初稿/精修稿切换与关闭开关", async () => {
+  const network = stubFetch({
+    "/api/director-agent/plan/draft": (body) => {
+      if (!body.enableFinalReview) {
+        return {
+          ok: true,
+          result: {
+            draft: {
+              title: "单步初稿",
+              storyText: "**1　外　院子　日　（0–20 秒）**\n\n小满直接开干。",
+              estimatedSeconds: 20,
+              suggestedFixedCharacter: "",
+              suggestedVertical: "",
+              dialogueLines: [],
+              aiFilledDetails: [],
+              notes: []
+            }
+          },
+          usage: { calls: 1, promptTokens: 20, completionTokens: 30, totalTokens: 50 }
+        };
+      }
+      return {
+        ok: true,
+        result: {
+          draft: {
+            title: "精修终稿标题",
+            storyText: "**1　内　客厅　日　（0–25 秒）**\n\n小满举起空碗，静音两秒定格。\n\n> 小满：稳了。",
+            estimatedSeconds: 25,
+            suggestedFixedCharacter: "",
+            suggestedVertical: "",
+            dialogueLines: [{ speaker: "小满", line: "稳了。" }],
+            aiFilledDetails: ["补了空碗道具"],
+            notes: ["终审完成"],
+            initialDraft: {
+              title: "初稿备份标题",
+              storyText: "**1　内　客厅　日　（0–35 秒）**\n\n今天天气真好。小满举起碗说真好玩。\n\n> 小满：稳了。",
+              estimatedSeconds: 35,
+              suggestedFixedCharacter: "",
+              suggestedVertical: "",
+              dialogueLines: [{ speaker: "小满", line: "稳了。" }],
+              aiFilledDetails: ["初稿细节"],
+              notes: ["初稿说明"]
+            },
+            finalReview: {
+              summary: "砍掉开场寒暄与结尾嘴替，节奏更干脆",
+              revisedCount: 2,
+              auditItems: [
+                { dimension: "首尾闭环与连续性", status: "passed", finding: "通过", action: "无须修改" },
+                { dimension: "外貌、物理设定与 OOC 红线", status: "passed", finding: "通过", action: "无须修改" },
+                { dimension: "去硬塞老梗与强行道具", status: "passed", finding: "通过", action: "无须修改" },
+                { dimension: "黄金开场与收尾节奏", status: "revised", finding: "开场写天气太慢热", action: "切掉天气句，直接从举碗冲突切入" },
+                { dimension: "精简台词与视听翻译", status: "revised", finding: "结尾多了一句嘴替台词", action: "删去嘴替，改为静音两秒定格" }
+              ]
+            }
+          }
+        },
+        usage: { calls: 2, promptTokens: 80, completionTokens: 120, totalTokens: 200 }
+      };
+    }
+  });
+
+  const app = await loadAppUi({ fetch: network.fetch, confirm: () => true });
+  app.browserWorkspaceForTest.adopt({ id: "ws-polish", generation: 1 });
+  app.setSourceLoadingForTest(false);
+  app.setDirectorAgentStartedForTest(true);
+  app.elements.fixedCharacter.value = "小满，学生";
+  app.elements.vertical.value = "二次元 Q 版日常轻喜剧";
+  app.directorPlan.adoptTopicToPlan({
+    title: "测试选题",
+    tagline: "一句话",
+    openingHook: "开场",
+    coreConflict: "冲突",
+    endingTwist: "反转",
+    cast: ["小满"],
+    estimatedSeconds: 30,
+    narrativeMode: "dramatic"
+  });
+
+  // 默认开启终审精修，请求自动携带 enableFinalReview: true
+  assert.equal(app.directorPlan.finalReviewEnabled, true);
+  await app.requestDirectorPlanDraftNow({ draftFormat: "sceneScript" });
+  assert.equal(network.requests[0].body.enableFinalReview, true);
+  assert.equal(app.directorPlan.draftVersion, "polished");
+  assert.match(app.elements.directorPlanDraftView.innerHTML, /终审排雷清单/u);
+  assert.match(app.elements.directorPlanDraftView.innerHTML, /已精修 2 项/u);
+  assert.match(app.elements.directorPlanDraftView.innerHTML, /精修终稿/u);
+  assert.match(app.elements.directorPlanDraftView.innerHTML, /初稿备份/u);
+
+  // 切换到初稿备份，正文与标题切换为初稿，并且再切回精修稿保留内容
+  assert.equal(app.directorPlan.selectDraftVersion("initial"), true);
+  assert.equal(app.directorPlan.draftVersion, "initial");
+  assert.equal(app.directorPlan.draft.title, "初稿备份标题");
+  assert.match(app.directorPlan.draft.storyText, /今天天气真好/u);
+  assert.equal(app.directorPlan.selectDraftVersion("polished"), true);
+  assert.equal(app.directorPlan.draft.title, "精修终稿标题");
+  assert.match(app.directorPlan.draft.storyText, /静音两秒定格/u);
+
+  // 关闭终审精修开关后，再次请求不传 enableFinalReview
+  assert.equal(app.directorPlan.toggleFinalReview(), false);
+  await app.requestDirectorPlanDraftNow({ draftFormat: "sceneScript", revisionInstruction: "改成单步" });
+  assert.equal("enableFinalReview" in network.requests[1].body, false);
+  assert.equal(app.directorPlan.draft.title, "单步初稿");
+});
+
+test("流式请求中途停止：导演台、导演助手与分镜 4.0 均可在进行中点击停止并恢复干净状态", async () => {
+  const abortedSignals = [];
+  const controlCalls = [];
+  const startedWaiters = new Map();
+  const waitForFetch = (url) => {
+    const p = Promise.withResolvers();
+    startedWaiters.set(url, p);
+    return p.promise;
+  };
+  const customFetch = async (url, options = {}) => {
+    if (url === "/api/director-agent/plan/turn" || url === "/api/director-agent/turn") {
+      return new Promise((_resolve, reject) => {
+        const signal = options.signal;
+        assert.ok(signal, `${url} 必须传递 AbortSignal`);
+        startedWaiters.get(url)?.resolve();
+        const onAbort = () => {
+          abortedSignals.push(url);
+          reject(Object.assign(new Error("The operation was aborted."), { name: "AbortError" }));
+        };
+        if (signal.aborted) return onAbort();
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+    }
+    if (url === "/api/tasks/task-anim-1/control") {
+      const body = JSON.parse(options.body);
+      controlCalls.push(body);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          result: {
+            taskId: "task-anim-1",
+            projectId: "proj-stop",
+            runId: "run-stop",
+            kind: "animationPlan",
+            status: "cancelled",
+            targetArtifactIds: ["animationPlan:V1"],
+            error: { code: "ANIMATION_PLAN_TERMINATED", message: "分镜生成已停止；当前连接已中断。" },
+            progress: { controlState: "terminating" },
+            updatedAt: "2026-12-06T02:20:05.000Z"
+          }
+        })
+      };
+    }
+    return { ok: false, status: 500, json: async () => ({ ok: false, error: `未匹配 ${url}` }) };
+  };
+
+  const app = await loadAppUi({ fetch: customFetch, confirm: () => true });
+  app.browserWorkspaceForTest.adopt({ id: "ws-stop", generation: 1 });
+  app.setSourceLoadingForTest(false);
+  app.setDirectorAgentStartedForTest(true);
+
+  // 1. 导演台发送中变成「停止」按钮，点停止立刻中止 fetch 且不报红错
+  const planFetchStarted = waitForFetch("/api/director-agent/plan/turn");
+  const turnPromise = app.sendDirectorPlanTurn({ freeText: "测试中途停止" });
+  await planFetchStarted;
+  assert.equal(app.directorPlan.pendingKind, "turn");
+  assert.equal(app.elements.directorPlanSend.classList.contains("is-stop"), true);
+  assert.equal(app.elements.directorPlanSend.disabled, false);
+  assert.match(app.elements.directorPlanMessages.innerHTML, /data-dp-stop-pending/u);
+  assert.equal(app.stopDirectorPlanPending(), true);
+  await turnPromise;
+  assert.deepEqual(abortedSignals, ["/api/director-agent/plan/turn"]);
+  assert.equal(app.directorPlan.pendingKind, "");
+  assert.equal(app.elements.directorPlanSend.classList.contains("is-stop"), false);
+  assert.equal(app.directorPlan.messages.at(-1).role, "system");
+  assert.match(app.directorPlan.messages.at(-1).text, /已停止/u);
+
+  // 2. 导演助手发送中变成「停止」按钮，点停止立刻中止 fetch 且推送系统提示
+  const agentFetchStarted = waitForFetch("/api/director-agent/turn");
+  const agentPromise = app.sendDirectorAgentMessage("帮我改一下第三场");
+  await agentFetchStarted;
+  assert.equal(app.directorAgent.pendingTurn, true);
+  assert.equal(app.elements.directorAgentSend.classList.contains("is-stop"), true);
+  assert.equal(app.elements.directorAgentSend.disabled, false);
+  assert.equal(app.stopDirectorAgentPending(), true);
+  await agentPromise;
+  assert.equal(abortedSignals.at(-1), "/api/director-agent/turn");
+  assert.equal(app.directorAgent.pendingTurn, false);
+  assert.equal(app.elements.directorAgentSend.classList.contains("is-stop"), false);
+  assert.equal(app.directorAgent.messages.at(-1).role, "system");
+  assert.match(app.directorAgent.messages.at(-1).text, /已停止/u);
+
+  // 3. 分镜 4.0 运行中显示停止按钮，点停止向服务端发 terminate 控制并收敛为已取消
+  app.state.production = { projectId: "proj-stop", runId: "run-stop", artifacts: {}, checkpoint: null };
+  app.state.output.themeVariants = { variants: [{ id: "V1", title: "测试篇" }] };
+  app.state.selectedVariantId = "V1";
+  app.state.taskSnapshots = {
+    "task-anim-1": {
+      taskId: "task-anim-1",
+      projectId: "proj-stop",
+      runId: "run-stop",
+      kind: "animationPlan",
+      status: "running",
+      targetArtifactIds: ["animationPlan:V1"],
+      progress: { step: "storyboardDesign", stepIndex: 1, stepMax: 4, streamedChars: 120 },
+      updatedAt: "2026-12-06T02:20:00.000Z"
+    }
+  };
+  app.renderAnimationControls();
+  assert.equal(app.elements.terminateAnimationPlan.classList.contains("hidden"), false);
+  assert.equal(app.elements.terminateAnimationPlan.disabled, false);
+
+  await app.controlAnimationPlan("terminate");
+  assert.equal(controlCalls.length, 1);
+  assert.equal(controlCalls[0].action, "terminate");
+  assert.equal(app.state.taskSnapshots["task-anim-1"].status, "cancelled");
+  assert.equal(app.elements.terminateAnimationPlan.classList.contains("hidden"), true);
 });

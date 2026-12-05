@@ -1,10 +1,16 @@
 // 故事规划助手发给模型做约束解码的 Schema（MiMo response_format: json_schema）。
 // 从服务端严格 Schema 派生，不另写一份；服务端严格 Schema 与语义校验仍是唯一裁决方。
 // 只保留在 MiMo 上实测过的关键字，去掉 $schema / $id / pattern / maxLength。
-import { directorPlanDraftStrictSchema, directorPlanTopicsStrictSchema, directorPlanTurnStrictSchema } from "./contract-validator.js";
+import {
+  directorPlanDraftPolishStrictSchema,
+  directorPlanDraftStrictSchema,
+  directorPlanTopicsStrictSchema,
+  directorPlanTurnStrictSchema
+} from "./contract-validator.js";
 
 export const DIRECTOR_PLAN_TURN_MODEL_SCHEMA_NAME = "director_plan_turn";
 export const DIRECTOR_PLAN_DRAFT_MODEL_SCHEMA_NAME = "director_plan_draft";
+export const DIRECTOR_PLAN_DRAFT_POLISH_MODEL_SCHEMA_NAME = "director_plan_draft_polish";
 export const DIRECTOR_PLAN_TOPICS_MODEL_SCHEMA_NAME = "director_plan_topics";
 
 const ALLOWED_KEYWORDS = new Set([
@@ -25,6 +31,14 @@ export function directorPlanDraftModelSchema(strictSchema = directorPlanDraftStr
   delete schema.$schema;
   delete schema.$id;
   transform(schema, "$", "故事规划成稿");
+  return schema;
+}
+
+export function directorPlanDraftPolishModelSchema(strictSchema = directorPlanDraftPolishStrictSchema()) {
+  const schema = structuredClone(strictSchema);
+  delete schema.$schema;
+  delete schema.$id;
+  transform(schema, "$", "故事规划成稿终审");
   return schema;
 }
 

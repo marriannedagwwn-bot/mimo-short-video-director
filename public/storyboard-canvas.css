@@ -90,6 +90,26 @@
 .sc-prompt-actions,.sc-detail-tabs { display:flex; align-items:center; flex-wrap:wrap; gap:5px; padding-right:65px; min-height:30px; }
 .sc-inspector .sc-prompt-actions button,.sc-detail-tabs button { height:29px; min-height:0; width:auto; margin:0; padding:3px 9px; background:#303030; color:#d7d5d2; border-radius:var(--sc-control-radius); font-size:12px; font-weight:500; }
 .sc-inspector .sc-prompt-actions button:hover,.sc-detail-tabs button:hover,.sc-detail-tabs button[aria-pressed="true"] { color:white; background:#41403e; }
+.sc-inspector .sc-prompt-actions button.is-stop-button { background:#592a26; color:#ffd7d2; }
+.sc-inspector .sc-prompt-actions button.is-stop-button:hover { background:#71332e; color:#fff; }
+.sc-auto-review-toggle { display:inline-flex; align-items:center; gap:5px; height:29px; padding:0 9px; border-radius:var(--sc-control-radius); background:#2a2a29; border:1px solid #3c3c3a; color:#d7d5d2; font-size:12px; font-weight:500; cursor:pointer; user-select:none; }
+.sc-auto-review-toggle input { width:13px; height:13px; margin:0; accent-color:var(--accent); cursor:pointer; }
+.sc-inspector .shot-prompt-final-review { display:flex; flex-direction:column; gap:6px; padding:8px 10px; border-radius:10px; background:#272726; border:1px solid #3d3c3a; color:#e9e7e2; font-size:12px; line-height:1.45; }
+.sc-inspector .shot-prompt-final-review.hidden { display:none; }
+.sc-inspector .shot-prompt-final-review-head { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+.sc-inspector .shot-prompt-final-review-title { display:inline-flex; align-items:center; gap:6px; font-weight:600; color:#f1efea; }
+.sc-inspector .shot-prompt-final-review-actions { display:inline-flex; align-items:center; gap:5px; }
+.sc-inspector .shot-prompt-final-review-actions button { height:24px; min-height:0; padding:0 8px; border:1px solid #494845; border-radius:7px; background:#343331; color:#e5e3de; font-size:11.5px; cursor:pointer; }
+.sc-inspector .shot-prompt-final-review-actions button:hover { background:#454441; color:#fff; }
+.sc-inspector .shot-prompt-final-review-warnings { display:flex; flex-direction:column; gap:4px; padding:6px 8px; border-radius:8px; background:rgba(218, 128, 45, 0.16); border:1px solid rgba(235, 152, 68, 0.55); color:#ffd6a6; font-weight:500; }
+.sc-inspector .shot-prompt-final-review-list { display:flex; flex-direction:column; gap:4px; max-height:132px; overflow:auto; margin:0; padding:0; list-style:none; }
+.sc-inspector .shot-prompt-final-review-item { display:flex; align-items:flex-start; gap:6px; }
+.sc-inspector .shot-prompt-review-badge { flex:none; padding:1px 6px; border-radius:999px; font-size:10.5px; font-weight:600; line-height:1.45; }
+.sc-inspector .shot-prompt-review-badge.is-pass { background:#2a3c30; color:#a8dfb8; }
+.sc-inspector .shot-prompt-review-badge.is-fixed { background:#2c3a4f; color:#a8d0ff; }
+.sc-inspector .shot-prompt-review-badge.is-warning { background:#4f3422; color:#ffcb94; }
+.sc-inspector .shot-prompt-final-review-item strong { flex:none; color:#efede8; font-weight:600; }
+.sc-inspector .shot-prompt-final-review-item span { color:#c7c4be; }
 .sc-inspector .shot-video-prompt-editor { display:block; margin:0; width:100%; height:clamp(72px,10vh,126px); min-height:0; padding:2px 1px; border:0; background:transparent; color:#f0efed; box-shadow:none; resize:none; outline:none; font-family:inherit; font-size:14px; line-height:1.7; }
 .sc-inspector .shot-video-prompt-editor:focus-visible { outline:1px solid #746356; outline-offset:3px; border-radius:7px; }
 .sc-inspector .shot-video-prompt-editor::placeholder { color:#a6a4a0; }

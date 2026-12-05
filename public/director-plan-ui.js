@@ -71,13 +71,16 @@ export function renderDirectorPlanMessages(el, controller, { scrollToEnd = false
   const active = controller.activeQuestions;
   const busy = Boolean(controller.pendingKind);
   const items = messages.map((msg) => messageHtml(msg, active, busy)).join("");
-  const waiting = controller.pendingKind === "turn"
-    ? `<div class="dp-msg dp-msg-agent dp-msg-waiting"><span class="dp-msg-who">故事规划助手</span><p class="dp-msg-body">正在顺着你的想法推演下一轮分叉…</p></div>`
+  const waitingText = controller.pendingKind === "turn"
+    ? "正在顺着你的想法推演下一轮分叉…"
     : controller.pendingKind === "topics"
-      ? `<div class="dp-msg dp-msg-agent dp-msg-waiting"><span class="dp-msg-who">故事规划助手</span><p class="dp-msg-body">正在结合人物设定、系列资料与风格圣经构思一批选题…</p></div>`
+      ? "正在结合人物设定、系列资料与风格圣经构思一批选题…"
     : controller.pendingKind === "draft"
-      ? `<div class="dp-msg dp-msg-agent dp-msg-waiting"><span class="dp-msg-who">故事规划助手</span><p class="dp-msg-body">正在按已确认策划单写出完整故事成稿…</p></div>`
+      ? (controller.finalReviewEnabled ? "正在生成剧本初稿并进行五维终审精修（两步自动完成）…" : "正在按已确认策划单写出完整故事成稿…")
       : "";
+  const waiting = waitingText
+    ? `<div class="dp-msg dp-msg-agent dp-msg-waiting"><div class="dp-msg-waiting-row"><div><span class="dp-msg-who">故事规划助手</span><p class="dp-msg-body">${waitingText}</p></div><button type="button" class="outline-button dp-stop-inline-btn" data-dp-stop-pending aria-label="停止本次生成">■ 停止</button></div></div>`
+    : "";
   el.innerHTML = items + waiting;
   if (scrollToEnd) el.scrollTop = el.scrollHeight;
 }
@@ -378,9 +381,9 @@ export function renderDirectorPlanSheet(el, controller, creatorContext) {
   const ctaTitle = controller.draft ? "按最新策划单重写成稿" : "生成完整故事草案";
   const ctaSub = !hasCore
     ? "先聊出核心念头后即可一键成稿"
-    : controller.draft
-      ? "保留已拍板方向，重新整理正文与台词"
-      : "按已拍板方向成稿 · 自动补全细节与台词";
+    : controller.finalReviewEnabled
+      ? (controller.draft ? "保留已拍板方向，重写并自动五维终审精修" : "先写初稿，再自动五维终审精修 · 保留初稿备份")
+      : (controller.draft ? "保留已拍板方向，重新整理正文与台词" : "按已拍板方向成稿 · 自动补全细节与台词");
 
   el.innerHTML = `<div class="dp-sheet-head">
     <div>
@@ -451,13 +454,51 @@ export function renderDirectorPlanDraftView(el, controller, creatorContext) {
     : `按事件估算约 ${draft.estimatedSeconds || 45} 秒`;
 
   const sidePill = fixedName && hasProtagonist
-    ? `<span class="dp-slate-pill is-ready">台词可锁定</span>`
+    ? (draft.finalReview ? `<span class="dp-slate-pill is-ready">${controller.draftVersion === "initial" ? "初稿备份" : "已终审精修"}</span>` : `<span class="dp-slate-pill is-ready">台词可锁定</span>`)
     : `<span class="dp-slate-pill is-warn">需核对主角</span>`;
+
+  const hasVersionSwitch = Boolean(draft.initialDraft && draft.polishedDraft);
+  const isPolishedVersion = controller.draftVersion !== "initial";
+  const versionTabsHtml = hasVersionSwitch
+    ? `<div class="dp-draft-version-tabs" role="tablist" aria-label="成稿版本切换">
+        <button type="button" class="dp-draft-vtab${isPolishedVersion ? " is-active" : ""}" data-dp-draft-version="polished" role="tab" aria-selected="${isPolishedVersion ? "true" : "false"}"${busy ? " disabled" : ""}>精修终稿</button>
+        <button type="button" class="dp-draft-vtab${!isPolishedVersion ? " is-active" : ""}" data-dp-draft-version="initial" role="tab" aria-selected="${!isPolishedVersion ? "true" : "false"}"${busy ? " disabled" : ""}>初稿备份</button>
+      </div>`
+    : "";
+
+  const auditItems = Array.isArray(draft.finalReview?.auditItems) ? draft.finalReview.auditItems : [];
+  const revisedCount = Number(draft.finalReview?.revisedCount) || auditItems.filter((item) => item.status === "revised").length;
+  const auditCardHtml = auditItems.length
+    ? `<section class="dp-audit-card" aria-label="终审排雷清单">
+        <div class="dp-audit-head">
+          <strong>终审排雷清单</strong>
+          <span class="dp-audit-count ${revisedCount > 0 ? "is-revised" : "is-passed"}">${revisedCount > 0 ? `已精修 ${revisedCount} 项` : "5 项全部通过"}</span>
+        </div>
+        ${draft.finalReview.summary ? `<p class="dp-audit-summary">${escapeHtml(draft.finalReview.summary)}</p>` : ""}
+        <ul class="dp-audit-list">${auditItems.map((item) => {
+          const revised = item.status === "revised";
+          return `<li class="dp-audit-item ${revised ? "is-revised" : "is-passed"}">
+            <div class="dp-audit-item-head">
+              <b>${escapeHtml(item.dimension)}</b>
+              <span class="dp-audit-badge ${revised ? "is-revised" : "is-passed"}">${revised ? "已精修" : "通过"}</span>
+            </div>
+            ${revised
+              ? `<p class="dp-audit-detail"><span>排雷：</span>${escapeHtml(item.finding)}</p><p class="dp-audit-detail"><span>精修：</span>${escapeHtml(item.action)}</p>`
+              : ""}
+          </li>`;
+        }).join("")}</ul>
+      </section>`
+    : "";
+
+  const finalReviewOn = Boolean(controller.finalReviewEnabled);
 
   el.innerHTML = `<div class="dp-draft-shell">
     <div class="dp-draft-main">
       <div class="dp-draft-topbar">
-        <button type="button" class="text-button" data-dp-view="plan">← 返回继续规划</button>
+        <div class="dp-draft-topbar-left">
+          <button type="button" class="text-button" data-dp-view="plan">← 返回继续规划</button>
+          ${versionTabsHtml}
+        </div>
         <div class="dp-draft-stats">
           <span class="${overLimit ? "is-warn" : ""}">${charCount} / ${STORY_SOURCE_TEXT_MAX_CHARS} 字</span>
           <span>${escapeHtml(durationText)}</span>
@@ -474,7 +515,10 @@ export function renderDirectorPlanDraftView(el, controller, creatorContext) {
       </label>
       <div class="dp-draft-revise">
         <input type="text" id="directorPlanRevisionInput" placeholder="哪一段不满意？直接说一句让 AI 局部修改，如「第 3 场节奏收快点，结尾台词改短」" maxlength="600" ${busy ? "disabled" : ""}>
-        <button type="button" class="outline-button" data-dp-revise-draft ${busy ? "disabled" : ""}>${busy ? "改稿中…" : "按意见改稿"}</button>
+        <button type="button" class="outline-button dp-review-toggle ${finalReviewOn ? "is-on" : "is-off"}" data-dp-toggle-final-review aria-pressed="${finalReviewOn ? "true" : "false"}" title="控制改稿后是否自动再跑一次五维终审精修" ${busy ? "disabled" : ""}>${finalReviewOn ? "终审：开" : "终审：关"}</button>
+        ${busy
+          ? `<button type="button" class="outline-button dp-stop-inline-btn" data-dp-stop-pending aria-label="停止改稿">■ 停止</button>`
+          : `<button type="button" class="outline-button" data-dp-revise-draft>按意见改稿</button>`}
       </div>
     </div>
     <aside class="dp-draft-side">
@@ -487,6 +531,7 @@ export function renderDirectorPlanDraftView(el, controller, creatorContext) {
       </div>
       <div class="dp-sheet-scroll">
         ${draft.styleBible?.title ? `<div class="dp-library-bible-badge is-draft">✓ 本稿已按圣经《${escapeHtml(draft.styleBible.title)}》生成</div>` : ""}
+        ${auditCardHtml}
         ${libraryRefsHtml(draft.libraryRefs, draft.memeCandidateCount)}
         ${suggestedUniverseHtml}
         <section class="dp-sheet-sec">

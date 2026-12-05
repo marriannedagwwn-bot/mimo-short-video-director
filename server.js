@@ -2047,6 +2047,7 @@ function shotVideoPromptTaskDefinition({ projectId, runId, input }) {
       return { plan: structuredClone(entry.content), shotId, planDigest: entry.lineage.contentDigest,
         ...(styleBible ? { styleBible } : {}),
         ...(referenceImages.length ? { referenceImages, referenceImagesDigest: await promptImagesDigest(referenceImages) } : {}),
+        ...(input.enableFinalReview === true ? { enableFinalReview: true } : {}),
         target: shotPromptTarget(target), modelOverrides: input.modelOverrides };
     },
     invoke: (trustedInput) => animationPromptCapture.run({ route: "shotVideoPrompt", variantId, provider: "" }, () => workflow.createShotVideoPrompt(trustedInput))
@@ -2694,6 +2695,32 @@ function taskTerminalError(task) {
   return error;
 }
 
+function clientAbortedError() {
+  return Object.assign(new Error("请求已被用户停止"), {
+    name: "AbortError",
+    code: "CLIENT_REQUEST_ABORTED",
+    category: "control-plane"
+  });
+}
+
+async function runWithRequestAbort(request, response, operation) {
+  const controller = new AbortController();
+  const onDisconnect = () => {
+    if (!response.writableEnded && !response.writableFinished && !controller.signal.aborted) {
+      controller.abort(clientAbortedError());
+    }
+  };
+  response.on("close", onDisconnect);
+  request.on("aborted", onDisconnect);
+  try {
+    if (response.destroyed || request.socket?.destroyed) onDisconnect();
+    return await runWithDurableTaskContext({ signal: controller.signal }, operation);
+  } finally {
+    response.off("close", onDisconnect);
+    request.off("aborted", onDisconnect);
+  }
+}
+
 const server = http.createServer(async (request, response) => {
   try {
     const url = new URL(request.url, `http://${request.headers.host || "localhost"}`);
@@ -2999,6 +3026,48 @@ const server = http.createServer(async (request, response) => {
         usage: null
       });
     }
+    if (request.method === "POST" && url.pathname === "/api/shot-video-prompt/review") {
+      const body = await readJson(request, { limit: 30 * 1024 * 1024 });
+      const variantId = safeIdentifier(body.variantId, "variantId");
+      const shotId = safeIdentifier(body.shotId, "shotId");
+      const target = shotVideoRequestSetting(body);
+      if (!isShotVideoGenerationModeSupported(target.provider, "all_reference")) {
+        throw new InputError("新版单镜提示词需要受支持的全能参考视频模型");
+      }
+      const referenceImages = shotPromptReferenceImages(body.referenceImages);
+      const context = body.productionContext || {};
+      const projectId = safeIdentifier(context.projectId, "productionContext.projectId");
+      const runId = safeIdentifier(context.runId, "productionContext.runId");
+      const planArtifactId = `animationPlan:${variantId}`;
+      const run = await productionStateStore.loadRun({ projectId, runId, includeContent: true });
+      const entry = requireCurrentArtifact(run, planArtifactId);
+      assertCompatibleProductionContext(context, { projectId, runId, entry });
+      assertSupportedAnimationPlan(entry.content);
+      if (!isStoryboardPlan(entry.content)) throw new InputError("只有新版自主分镜支持单镜提示词终审");
+      const shot = entry.content.shotPlan.find(s => s.shotId === shotId);
+      if (!shot) throw new InputError("镜头不在当前分镜中");
+      if (referenceImages.some(i => i.cameraBeat !== undefined && (i.role !== "view" || !beatForCamera(shot, i.cameraBeat)))) {
+        throw new InputError("机位图的时间段与当前分镜不符。");
+      }
+      const styleBible = isStoryEntryRun(run) ? trustedStoryEntryContext(run).storySource.styleBible : undefined;
+      const trustedInput = {
+        plan: structuredClone(entry.content),
+        shotId,
+        planDigest: entry.lineage.contentDigest,
+        draftPrompt: body.draftPrompt,
+        ...(styleBible ? { styleBible } : {}),
+        ...(referenceImages.length ? { referenceImages, referenceImagesDigest: await promptImagesDigest(referenceImages) } : {}),
+        target: shotPromptTarget(target),
+        modelOverrides: body.modelOverrides
+      };
+      const { result, usage } = await runWithRequestAbort(request, response, () =>
+        runWithUsageAccounting(
+          () => animationPromptCapture.run({ route: "shotVideoPromptReview", variantId, provider: "" }, () => workflow.reviewShotVideoPrompt(trustedInput)),
+          { prices: config.modelPrices }
+        )
+      );
+      return json(response, 200, { ok: true, mode: workflow.mode, result, usage });
+    }
     if (url.pathname === "/api/director-agent/plan/series") {
       if (request.method === "GET") return json(response, 200, { ok: true, ...directorPlanLibrary.seriesInfo() });
       if (request.method === "POST") {
@@ -3076,17 +3145,21 @@ const server = http.createServer(async (request, response) => {
         && request.headers["x-director-plan-session"]) {
       const input = await readJson(request);
       if (!Array.isArray(input?.media)) throw new InputError("缺少故事规划附件清单");
-      const { result, usage } = await directorPlanSessions.use(request.headers["x-director-plan-session"], session => {
-        const { body, originals } = session.resolve(input);
-        return runWithUsageAccounting(() => routes[url.pathname](body, { originalVideos: originals, planSession: session }),
-          { prices: config.modelPrices });
-      });
+      const { result, usage } = await runWithRequestAbort(request, response, () =>
+        directorPlanSessions.use(request.headers["x-director-plan-session"], session => {
+          const { body, originals } = session.resolve(input);
+          return runWithUsageAccounting(() => routes[url.pathname](body, { originalVideos: originals, planSession: session }),
+            { prices: config.modelPrices });
+        })
+      );
       return json(response, 200, { ok: true, mode: workflow.mode, result, usage });
     }
     if (request.method === "POST" && ["/api/director-agent/plan/turn", "/api/director-agent/plan/draft"].includes(url.pathname)
         && /^multipart\/form-data(?:;|$)/i.test(request.headers["content-type"] || "")) {
       const { result, usage } = await withDirectorPlanUpload(request, (body, originalVideos) =>
-        runWithUsageAccounting(() => routes[url.pathname](body, { originalVideos }), { prices: config.modelPrices }));
+        runWithRequestAbort(request, response, () =>
+          runWithUsageAccounting(() => routes[url.pathname](body, { originalVideos }), { prices: config.modelPrices })
+        ));
       return json(response, 200, { ok: true, mode: workflow.mode, result, usage });
     }
     if (request.method === "POST" && routes[url.pathname]) {
@@ -3103,15 +3176,22 @@ const server = http.createServer(async (request, response) => {
         });
       }
       // 没有 Production Run 的旧测试/诊断调用保持原同步执行；浏览器主路径均由 Durable Task 接管。
-      const { result, usage } = await runWithUsageAccounting(
-        () => routes[url.pathname](body, { request }),
-        { prices: config.modelPrices }
+      // 同步流式接口（如导演台对话/选题/成稿/查梗、导演助手）挂载客户端断连 AbortSignal，前端点停止时立即掐断上游 SSE。
+      const { result, usage } = await runWithRequestAbort(request, response, () =>
+        runWithUsageAccounting(
+          () => routes[url.pathname](body, { request }),
+          { prices: config.modelPrices }
+        )
       );
       return json(response, 200, { ok: true, mode: workflow.mode, result, usage });
     }
     if (request.method === "GET" || request.method === "HEAD") return serveStatic(url.pathname, request, response, request.method === "HEAD");
     return json(response, 404, { ok: false, error: "接口不存在" });
   } catch (error) {
+    if (error?.code === "CLIENT_REQUEST_ABORTED" || response.destroyed || response.writableEnded) {
+      if (!response.writableEnded && !response.destroyed) response.end();
+      return;
+    }
     const publicError = error instanceof BrowserWorkspaceError
       ? new ProductionStateError(error.message, { code: error.code, httpStatus: error.httpStatus })
       : error;

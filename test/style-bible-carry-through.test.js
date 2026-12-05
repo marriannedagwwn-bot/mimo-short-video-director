@@ -21,16 +21,18 @@ const base = { durationWindow: { min: 30, max: 45 }, targetDurationSeconds: 36, 
 const editorial = input => ({ input, plan: {}, items: [{ ref: "I1" }], keptContent: [] });
 
 test("disabled and absent attachments preserve the pre-change storySource digest and prompt bytes", () => {
-  // Baseline without a style bible. Design includes the current directing rules and
-  // corrected numbering. The Seedance writer includes the close-up framing guidance.
+  // Baseline without a style bible. Updated 2026-12-06 after adding flashback visual distinction,
+  // positive relaxed-brow wording, trimmed micro-SFX, graphic-only bubble text, unquoted SFX
+  // onomatopoeia, silent-hold stillness, and banning variety/electronic stinger SFX while keeping
+  // physical/dramatic foley.
   const golden = {
-    design: "e3bf400eaad6bb6bfa7d50f48f46aab13da3e8e76f531221f2b193170278bdea",
-    locked: "de3074cafefda1d28c994e626274665f9b1c4f82533da2b61c937227799eb51b",
+    design: "cefea95afd2e85954f1181ce9d3ffb006de304dc1e87c876453948f5fc7fea00",
+    locked: "0fedcd813ed8d9fddadac915bd72c39e1df31949e7d8befeaabcc3f907e5aaf4",
     review: "a88dab015ae1fb04695046815f8ab734f87d7695870d395ee4f326f9de30410c",
     revision: "171fea266b2664fbaf8348889176549cd7cb9629e962ae022ecb9c9f9d8ea7ef",
-    Seedance: "25c4bdffd10998222a9a76c3f919aac90bb860fd26502c301d83cc5b371cb3dd",
-    MiniMax: "8c0de8138177a70430f5559600713220000133f149b60dc2d99ef67d25551617",
-    Veo: "1ca2fad3b158f596625b8d625ce30d7dd618c898e038c1d663c3e15ee44d29c8"
+    Seedance: "77df5542ec0bd8e552a6c98c37f01bfc2b01e10701a548763cd47f1b5a5e8b44",
+    MiniMax: "254893dd60c90fa3fd9ad9e1245dca79329b917655707ba76d5f707be24cba34",
+    Veo: "a8924157c5c94795e99af274a2092afe48c3924e74bddd3e476058903f1d89a9"
   };
   for (const optional of [{}, { styleBible: null }, { styleBible: { ...bible, enabled: false } }]) {
     const source = normalizeStorySource({ storyMode: "fullStoryText", storyText: "灯灭了。", ...optional });

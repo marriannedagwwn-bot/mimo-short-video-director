@@ -632,3 +632,77 @@ test("LibTV 长轮询临近过期主动续期、轮询 401 被动续期重连、
     assert.deepEqual(mock.tokenGrants, ["authorization_code", "refresh_token"]);
   }
 });
+
+test("LibTV 跨会话找回遇到 TASK_CONTEXT_UNAVAILABLE 时，严格按 read_node 状态核验并区分成功/失败/运行中/未知", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "mimo-libtv-context-recover-"));
+  const originalAuthDir = process.env.LIBTV_AUTH_DIR;
+  process.env.LIBTV_AUTH_DIR = root;
+  t.after(async () => {
+    if (originalAuthDir === undefined) delete process.env.LIBTV_AUTH_DIR;
+    else process.env.LIBTV_AUTH_DIR = originalAuthDir;
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  const taskId = "task-cross-session-a02";
+  const expectedName = `A02-1-${createHash("sha256").update(`mimo-${taskId}-video-0`).digest("hex").slice(0, 8)}`;
+  let nodeData = {};
+  installLibTvMock(t, {
+    onToolCall({ name }) {
+      if (name === "read_project") {
+        return { nodes: [{ nodeId: "v-a02", name: expectedName, type: "video" }] };
+      }
+      if (name === "read_node") {
+        return { node: { data: nodeData } };
+      }
+      if (name === "task_status") {
+        return new Error("Error executing tool task_status: TASK_CONTEXT_UNAVAILABLE: task_status reads only tasks this account started through this server. For a task seen on a canvas node, read the node with read_node instead.");
+      }
+      return undefined;
+    }
+  });
+  const { startLibTvLogin, finishLibTvLogin } = await import("../src/libtv-connection.js");
+  const { recoverLibTvShotVideo } = await import("../src/libtv-media.js");
+  const login = new URL(await startLibTvLogin(4173));
+  await finishLibTvLogin(new URLSearchParams({ code: "code-recover", state: login.searchParams.get("state") }));
+
+  const outPath = path.join(root, "a02.mp4");
+  const runRecover = () => recoverLibTvShotVideo({
+    runId: "run-1",
+    projectId: "proj-1",
+    taskId,
+    shotId: "A02",
+    outputPathForCandidate: () => outPath
+  });
+
+  // 1. 节点已成功（status=2, loading=false, url 存在）：下载成片并读取 params.settings.resolution
+  nodeData = {
+    taskInfo: { status: 2, loading: false, failedReason: "", taskId: "20261206022303147943974", outputMaterializedFromTaskResult: true },
+    url: ["https://mock.liblib.art/video.mp4"],
+    params: { settings: { resolution: "480p" } }
+  };
+  const ok = await runRecover();
+  assert.equal(ok.videos.length, 1);
+  assert.equal(ok.videos[0].receipt.taskId, "20261206022303147943974");
+  assert.equal(ok.videos[0].receipt.resolution, "480p");
+  assert.deepEqual(await fs.readFile(outPath), mp4);
+
+  // 2. 节点明确失败（status=3 / failedReason）：返回 409 LIBTV_RECOVER_REMOTE_FAILED 并保留失败原因
+  nodeData = {
+    taskInfo: { status: 3, loading: false, failedReason: "生成视频可能涉及版权限制", taskId: "20261206022303147943974" },
+    url: []
+  };
+  await assert.rejects(runRecover, err => err?.code === "LIBTV_RECOVER_REMOTE_FAILED" && err?.httpStatus === 409 && /版权限制/u.test(err.message));
+
+  // 3. 节点仍在生成中（loading=true / status=1）：返回 409 LIBTV_RECOVER_STILL_RUNNING
+  nodeData = {
+    taskInfo: { status: 1, loading: true, failedReason: "", taskId: "20261206022303147943974" },
+    url: []
+  };
+  await assert.rejects(runRecover, err => err?.code === "LIBTV_RECOVER_STILL_RUNNING" && err?.httpStatus === 409);
+
+  // 4. 无法判定的未知状态：显式报 502 LIBTV_RECOVER_STATUS_UNKNOWN，绝不猜测放行
+  nodeData = {
+    taskInfo: { status: 99, loading: false, failedReason: "", taskId: "20261206022303147943974" },
+    url: []
+  };
+  await assert.rejects(runRecover, err => err?.code === "LIBTV_RECOVER_STATUS_UNKNOWN" && err?.httpStatus === 502);
+});

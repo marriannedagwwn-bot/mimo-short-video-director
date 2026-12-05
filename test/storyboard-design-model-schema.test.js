@@ -222,7 +222,8 @@ test("近景表情与贴脸构图：放开萌系表情与大头特写，保留�
   assert.ok(storyboardPromptWithLockedDialogue(projected).includes("Full Story 原文这样写的，也按这条改写"));
   const writing = shotPrompt({});
   assert.ok(writing.includes("脸部近景、特写写清眼睛、眉毛、嘴角各是什么样，照 visibleAction 写，不加重"));
-  assert.ok(writing.includes("（不是笑、哭、疼、害怕、生气）时，在这一 beat 末尾加一句“[登记名]不眯眼、不鼓腮帮子、不皱眉、不哭。”"));
+  assert.ok(writing.includes("（不是笑、哭、疼、害怕、生气）时，一律用正向视觉词写明“[登记名]眼睛睁得圆圆亮晶晶、眉毛高高舒展放松、嘴角柔和微扬、神情平和天真”"));
+  assert.ok(writing.includes("严禁写出“不皱眉、不眯眼、不鼓腮、不哭”等负向禁用词"));
   assert.ok(storyboardReviewPrompt({ input: {}, plan: {} }).includes("把原文用力、忍着的表情写轻了的近景（睁着眼、认真、嘴角带一点笑）当错误"));
 });
 
