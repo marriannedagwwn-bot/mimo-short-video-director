@@ -1,18 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { canvasDefaultNodes, comparisonSamples, storyboardCanvasHtml } from "../public/storyboard-canvas.js";
+import { canvasDefaultNodes, comparisonSamples, parseShotPromptBlocks, runningBadgeText, storyboardCanvasHtml } from "../public/storyboard-canvas.js";
 import { mountMaterialNodes } from "../public/storyboard-material-nodes.js";
 import { loadAppUi, uiFixture, uiTask } from "./helpers/app-ui-harness.js";
 
 const escape = value => String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
 
-test("视频节点按签发顺序上画布，空封面只显示播放图标", () => {
+test("视频节点按签发顺序上画布，未生成镜显示分镜空卡并转义文案", () => {
   const { animationPlan: plan } = uiFixture();
   const [first, second] = plan.shotPlan;
   first.beats[0].visibleAction = "<input autofocus>";
   first.storyPurpose = "";
   const states = { [second.shotId]: { status: "ready", result: { outputUrl: "/sample.mp4" } } };
-  const html = storyboardCanvasHtml(plan, first.shotId, id => states[id], escape);
+  const html = storyboardCanvasHtml(plan, first.shotId, id => states[id], escape, {
+    getReadiness: () => ({ hasPrompt: true, reviewed: true, refImageCount: 3 })
+  });
   assert.deepEqual([...html.matchAll(/data-sc-shot="([^"]+)"/g)].map(m => m[1]), plan.shotPlan.map(s => s.shotId));
   assert.equal((html.match(/class="sc-refs"/g) || []).length, 1);
   assert.match(html, /class="sc-inspector"[^>]*>\s*<div class="sc-refs">/);
@@ -20,8 +22,11 @@ test("视频节点按签发顺序上画布，空封面只显示播放图标", ()
   assert.ok(html.indexOf('class="sc-refs"') < html.indexOf("data-sc-editor"));
   assert.match(html, /title="&lt;input autofocus> · \d+ 秒"/);
   const cover = html.match(/<span class="sc-cover">([\s\S]*?)<\/button>/)[1];
-  assert.match(cover, /class="sc-video-play-icon"/);
-  assert.equal(cover.replace(/<[^>]+>/g, "").trim(), "");
+  assert.match(cover, /class="sc-video-placeholder sc-video-empty"/);
+  assert.match(cover, /待生成视频/);
+  assert.match(cover, /提示词已终审 · 3 张参考图就绪/);
+  assert.match(html, /class="sc-filmstrip"/);
+  assert.match(html, /data-sc-mode-canvas/);
   assert.doesNotMatch(html, /<input autofocus>|data-generate-shot-video/);
   assert.match(html, /src="\/sample\.mp4#t=0\.1"/);
 });
@@ -156,17 +161,25 @@ test("角色卡保留绑定角色名，换图只更新图片和文件来源", as
   assert.equal(whale.slot.fileName,"共用图.png");
 });
 
-test("生成中的视频封面只显示圆环，失败节点仍标明原因", () => {
+test("生成中的视频封面显示 3D 粒子画布、真实进度胶囊与取消按钮，失败节点仍标明原因", () => {
   const {animationPlan:plan} = uiFixture();
   const html = storyboardCanvasHtml(plan,plan.shotPlan[0].shotId,
-    id => id === plan.shotPlan[0].shotId ? {status:"running"} : {status:"error",message:"生成请求超时"},escape);
+    id => id === plan.shotPlan[0].shotId
+      ? {status:"running",progressPercent:38,progressSource:"provider",progressStage:"generating"}
+      : {status:"error",message:"生成请求超时"},escape);
   const cover = html.match(/<span class="sc-cover">([\s\S]*?)<\/button>/)[1];
-  assert.match(cover, /class="sc-video-spinner"/);
-  assert.doesNotMatch(cover, /sc-node-skeleton|sc-video-play-icon/);
-  assert.equal(cover.replace(/<[^>]+>/g, "").trim(), "");
+  assert.match(cover, /data-sc-wave-canvas/);
+  assert.match(cover, /data-wave-progress="38"/);
+  assert.match(cover, /data-sc-progress-pill>生成中 38%\.\.\.<\/span>/);
+  assert.doesNotMatch(cover, /sc-node-skeleton|sc-video-empty/);
+  assert.match(html, new RegExp(`data-sc-cancel-shot="${plan.shotPlan[0].shotId}"`));
   assert.equal((html.match(/aria-busy="true"/g) || []).length,1);
   assert.match(html,/aria-description="正在生成视频"/);
   assert.match(html,/生成请求超时/);
+  assert.equal(runningBadgeText({ progressSource: "provider", progressPercent: 2 }), "生成中 2%...");
+  assert.equal(runningBadgeText({ progressSource: "stage", progressStage: "uploading" }), "上传参考图中...");
+  assert.equal(runningBadgeText({ progressSource: "stage", progressStage: "queued" }), "排队中...");
+  assert.equal(runningBadgeText({ status: "running" }), "生成中...");
 });
 
 test("生成失败时画布只提供该任务所属平台的查询入口", () => {
@@ -687,4 +700,189 @@ test("只有支持参考音频的 H3 型号显示对白设置，切到其他模�
     assert.equal(app.allReferenceAssetDescriptors(shotId).find(a => a.id === drive.id).source, enabled ? "dialogue_drive_audio" : "upload");
   }
   assert.equal(drive.source, "dialogue_drive_audio");
+});
+
+test("画布编辑器防重叠与精简工具栏：停靠上方时为媒体工具条留空、移除不常用按钮且不与右上角重叠", async () => {
+  const { dockNodeEditor } = await import("../public/storyboard-canvas-navigation.js");
+  const panel = { hidden: false, offsetWidth: 660, offsetHeight: 300, style: {} };
+  const viewport = { clientWidth: 1400, clientHeight: 860 };
+  const view = { x: 0, y: 0, scale: 1 };
+  // 节点位于视口下半部，编辑器自动翻到节点上方时必须给上方的媒体工具条留出 topClearance
+  const box = { x: 200, y: 500, width: 622, height: 320 };
+  dockNodeEditor(panel, box, viewport, view, { topClearance: 84 });
+  const editorBottom = parseFloat(panel.style.top) + panel.offsetHeight;
+  assert.ok(editorBottom <= box.y - 84, `编辑器底边(${editorBottom})应高于节点上方媒体工具条留白区(${box.y - 84})`);
+
+  const fs = await import("node:fs/promises");
+  const html = await fs.readFile(new URL("../public/index.html", import.meta.url), "utf8");
+  const actionsBlock = html.split('<div class="sc-prompt-actions">')[1].split("</div>")[0];
+  assert.doesNotMatch(actionsBlock, /id="shotVideoUploadShortcut"/u);
+  assert.doesNotMatch(actionsBlock, /data-sc-pick/u);
+  assert.doesNotMatch(actionsBlock, /data-sc-presets="camera"/u);
+  assert.match(actionsBlock, /id="shotVideoLibraryAudioButton"/u);
+  assert.match(actionsBlock, /id="regenerateShotVideoPrompt"/u);
+  assert.match(actionsBlock, /id="reviewShotVideoPrompt"/u);
+
+  const css = await fs.readFile(new URL("../public/storyboard-canvas.css", import.meta.url), "utf8");
+  const prMatch = css.match(/\.sc-prompt-actions,\.sc-detail-tabs\s*\{[^}]*padding-right:\s*(\d+)px/u);
+  assert.ok(prMatch && Number(prMatch[1]) >= 150, "提示词工具行应为右上角 AI 选机位/预览/展开预留足够宽度");
+  assert.match(css, /\.sc-req-assets\s*\{/u, "生成请求弹窗应具备结构化参考素材卡片样式");
+});
+
+test("3D Z/-Z 粒子波浪渲染器按 22° 透视绘制粒子并在无运行节点时自动停止循环", async () => {
+  const { renderParticleWaveFrame, createParticleWaveManager } = await import("../public/canvas-particle-wave.js");
+  let arcs = 0;
+  let cleared = 0;
+  const mockCtx = {
+    clearRect() { cleared += 1; },
+    createRadialGradient() { return { addColorStop() {} }; },
+    fillRect() {},
+    setTransform() {},
+    beginPath() {},
+    arc() { arcs += 1; },
+    fill() {}
+  };
+  renderParticleWaveFrame(mockCtx, 620, 348, 1.25, 0.35);
+  assert.equal(cleared, 1);
+  assert.ok(arcs > 150, `应绘制充足的 3D 粒子点阵，实际 ${arcs}`);
+
+  let rafCalls = 0;
+  let cancelled = 0;
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancel = globalThis.cancelAnimationFrame;
+  globalThis.requestAnimationFrame = () => { rafCalls += 1; return 42; };
+  globalThis.cancelAnimationFrame = () => { cancelled += 1; };
+  try {
+    let activeCanvases = [{ isConnected: true, clientWidth: 620, clientHeight: 348, width: 0, height: 0, dataset: { waveProgress: "24" }, getContext: () => mockCtx }];
+    const manager = createParticleWaveManager({ querySelectorAll: () => activeCanvases });
+    manager.sync();
+    assert.equal(manager.activeCount(), 1);
+    assert.equal(rafCalls, 1);
+    activeCanvases = [];
+    manager.sync();
+    assert.equal(manager.activeCount(), 0);
+    assert.equal(cancelled, 1);
+    manager.dispose();
+  } finally {
+    globalThis.requestAnimationFrame = prevRaf;
+    globalThis.cancelAnimationFrame = prevCancel;
+  }
+});
+
+test("长提示词自动按环境/时间点/切镜/收尾分段，不改写原始提示词", () => {
+  const sample = "深夜，银狼的卧室最右侧蘑菇小夜灯亮着暖黄光。第0秒，固定机位平视星的半身中近景。在第3秒的地方，切镜头，切至床边双人中近景。收尾时，暖黄夜灯下星仰头倾听。";
+  const blocks = parseShotPromptBlocks(sample);
+  assert.deepEqual(blocks.map(b => [b.tag, b.kind]), [
+    ["环境", "scene"],
+    ["0s", "beat"],
+    ["3s · 切镜", "cut"],
+    ["收尾", "outro"]
+  ]);
+  assert.match(blocks[0].body, /蘑菇小夜灯/);
+  assert.match(blocks[2].body, /切至床边双人中近景/);
+  assert.deepEqual(parseShotPromptBlocks(""), []);
+});
+
+test("视频生成失败直接渲染在卡片内，展示具体原因、可复制 TaskID 与重取按钮，不影响已有成片镜", () => {
+  const { animationPlan: plan } = uiFixture();
+  const [first, second, third] = plan.shotPlan;
+  const states = {
+    [first.shotId]: {
+      status: "error",
+      provider: "LibTV",
+      taskId: "task-local-1",
+      remoteTaskId: "20261206124303548113974",
+      message: "LibTV 生成失败 · 生成视频可能涉及版权限制，积分将会在2小时内返还，请调整描述或素材后重试"
+    },
+    [second.shotId]: {
+      status: "capacity",
+      message: "服务器任务队列已满，请稍后重试"
+    },
+    [third.shotId]: {
+      status: "ready",
+      result: { outputUrl: "/adopted.mp4" }
+    }
+  };
+  const html = storyboardCanvasHtml(plan, first.shotId, id => states[id], escape);
+  assert.match(html, /class="sc-video-placeholder sc-video-error"/);
+  assert.match(html, /<strong class="sc-error-title">生成失败<\/strong>/);
+  assert.match(html, /<span class="sc-error-reason">生成视频可能涉及版权限制，积分将会在2小时内返还，请调整描述或素材后重试<\/span>/);
+  assert.match(html, /data-sc-copy-task-id="20261206124303548113974"/);
+  assert.match(html, /class="sc-error-actions"[^>]*>[\s\S]*data-sc-recover="A01"/);
+  assert.match(html, /<strong class="sc-error-title">排队受限<\/strong>/);
+  assert.match(html, /src="\/adopted\.mp4#t=0\.1"/);
+  assert.equal((html.match(/class="sc-video-placeholder sc-video-error"/g) || []).length, 2);
+  assert.equal((html.match(/class="sc-task/g) || []).length, 0);
+});
+
+test("画布连线使用统一收敛总线与圆角绕行，流光按真实路径长度计算单束参数", async () => {
+  const { materialWirePath, sequenceWirePath, createWireRenderer } = await import("../public/storyboard-canvas-wires.js");
+
+  // 1. 近似水平直接走直线
+  assert.equal(materialWirePath(-120, 175, 0, 175), "M -120 175 L 0 175");
+
+  // 2. 同镜不同宽度的上下节点共享同一条收敛总线 x = 0 - 20 - 48 = -68，并水平进入目标端口
+  const topWire = materialWirePath(-256, -255, 0, 175);
+  const bottomWire = materialWirePath(-120, 605, 0, 175);
+  assert.match(topWire, /L -68 /);
+  assert.match(bottomWire, /L -68 /);
+  assert.ok(topWire.endsWith("L 0 175"));
+  assert.ok(bottomWire.endsWith("L 0 175"));
+
+  // 3. 反向拖到目标右侧的节点走平滑圆角绕行而不是折叠
+  const backwardWire = materialWirePath(260, 180, 0, 175);
+  assert.match(backwardWire, /^M 260 180 L /);
+  assert.ok((backwardWire.match(/\bC\b/g) || []).length === 4);
+  assert.ok(backwardWire.endsWith("L 0 175"));
+
+  // 4. 镜头衔接下穿总线使用平滑三次圆角而非尖锐二次折角
+  const underpass = sequenceWirePath(
+    { x: -1200, y: 0, width: 622, height: 350 },
+    { x: 0, y: 0, width: 622, height: 350 },
+    { from: -733.5, to: 466.5, lane: 680 }
+  );
+  assert.doesNotMatch(underpass, /\bQ\b/);
+  assert.ok((underpass.match(/\bC\b/g) || []).length === 2);
+
+  // 5. createWireRenderer 为 flowing 线写入真实长度周期与 5 层光学彗星
+  const makeSvgEl = tag => {
+    const attrs = new Map();
+    const styles = new Map();
+    const classes = new Set();
+    const children = [];
+    return {
+      tag,
+      namespaceURI: "http://www.w3.org/2000/svg",
+      children,
+      attrs,
+      styles,
+      classList: { add: c => classes.add(c), has: c => classes.has(c) },
+      style: { setProperty: (k, v) => styles.set(k, v) },
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: k => attrs.get(k) ?? null,
+      append: (...ns) => children.push(...ns),
+      prepend: (...ns) => children.unshift(...ns),
+      remove() {}
+    };
+  };
+  const prevDoc = globalThis.document;
+  globalThis.document = { createElementNS: (_ns, tag) => makeSvgEl(tag) };
+  try {
+    const svg = makeSvgEl("svg");
+    const draw = createWireRenderer(svg);
+    draw([
+      { key: "k1", d: topWire, className: "sc-material-line", flowing: true, order: 0 },
+      { key: "k2", d: underpass, className: "sc-sequence-wire is-active", flowing: false }
+    ]);
+    const flowGroup = svg.children.find(el => el.tag === "g" && el.getAttribute("class") === "sc-material-line");
+    assert.ok(flowGroup);
+    assert.ok(Number.parseFloat(flowGroup.styles.get("--sc-wire-period")) > Number.parseFloat(flowGroup.styles.get("--sc-wire-len")));
+    const lightGroup = flowGroup.children.find(el => el.classList.has("sc-wire-flow"));
+    assert.equal(lightGroup.children.length, 5);
+    const seqGroup = svg.children.find(el => el.tag === "g" && el.getAttribute("class") === "sc-sequence-wire is-active");
+    assert.ok(seqGroup);
+    assert.equal(seqGroup.children.find(el => el.classList.has("sc-wire-flow")), undefined);
+  } finally {
+    globalThis.document = prevDoc;
+  }
 });

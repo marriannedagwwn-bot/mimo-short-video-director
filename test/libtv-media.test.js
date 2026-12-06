@@ -706,3 +706,78 @@ test("LibTV 跨会话找回遇到 TASK_CONTEXT_UNAVAILABLE 时，严格按 read_
   };
   await assert.rejects(runRecover, err => err?.code === "LIBTV_RECOVER_STATUS_UNKNOWN" && err?.httpStatus === 502);
 });
+
+test("LibTV 真实进度提取与轮询心跳：优先解析 read_node.taskInfo.progressPercent 且终态归零不回退", async (t) => {
+  const { extractLibTvProgressPercent, extractMcpProgressPercent, readLibTvGeneration } = await import("../src/libtv-media.js");
+  const { runWithDurableTaskContext } = await import("../src/durable-task-context.js");
+
+  // 1. 单元提取校验：运行中节点 progressPercent 生效，终态（loading=false / status=2|3）归零忽略
+  assert.equal(extractLibTvProgressPercent({ outcome: "" }, { taskInfo: { status: 1, loading: true, progressPercent: 2 } }), 2);
+  assert.equal(extractLibTvProgressPercent({ outcome: "" }, { taskInfo: { status: 1, loading: true, progressPercent: 100 } }), 99);
+  assert.equal(extractLibTvProgressPercent({ outcome: "" }, { taskInfo: { status: 2, loading: false, progressPercent: 0 } }), null);
+  assert.equal(extractLibTvProgressPercent({ outcome: "" }, { taskInfo: { status: 3, loading: false, progressPercent: 0 } }), null);
+  assert.equal(extractLibTvProgressPercent({ progress: 0.42 }, null), 42);
+  assert.equal(extractLibTvProgressPercent({ outcome: "" }, { taskInfo: { taskId: "t1" } }), null);
+
+  // 1b. MCP notifications/progress 提取校验
+  assert.equal(extractMcpProgressPercent({ progress: 3, total: 100 }), 3);
+  assert.equal(extractMcpProgressPercent({ progress: 1, total: 4 }), 25);
+  assert.equal(extractMcpProgressPercent({ progress: 0.36 }), 36);
+  assert.equal(extractMcpProgressPercent({ message: "生成中 18%..." }), 18);
+  assert.equal(extractMcpProgressPercent({}), null);
+
+  // 2. 轮询实测：task_status 未返回百分比时读取 read_node.taskInfo.progressPercent 并通过心跳上报
+  const heartbeats = [];
+  let statusPoll = 0;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(mp4, { status: 200 });
+  t.after(() => { globalThis.fetch = origFetch; });
+
+  const call = async (name) => {
+    if (name === "task_status") {
+      statusPoll += 1;
+      return statusPoll >= 2 ? { outcome: "SUCCEEDED" } : { outcome: "" };
+    }
+    if (name === "read_node") {
+      return statusPoll < 2
+        ? { node: { data: { taskInfo: { status: 1, loading: true, progressPercent: 27, taskId: "remote-27" } } } }
+        : { node: { data: { taskInfo: { status: 2, loading: false, progressPercent: 0, taskId: "remote-27" }, originalUrl: ["https://mock.liblib.art/video.mp4"] } } };
+    }
+    throw new Error("unexpected tool " + name);
+  };
+
+  const res = await runWithDurableTaskContext(
+    { taskId: "task-progress-1", heartbeat: (patch) => { heartbeats.push(patch); } },
+    () => readLibTvGeneration(call, "proj-1", { task_id: "remote-27", nodeId: "node-27" }, AbortSignal.timeout(15000))
+  );
+  assert.equal(res.ok, true);
+  assert.ok(heartbeats.some(h => h.progressSource === "provider" && h.progressPercent === 27 && h.libTvProjectId === "proj-1"));
+  assert.ok(heartbeats.some(h => h.progressStage === "downloading" && h.progressPercent === 99));
+});
+
+test("LibTV 失败诊断优先提取 read_node.taskInfo.failedReason，兜底解析 task_status.error.summary", async () => {
+  const { formatLibTvFailureReason, readLibTvGeneration } = await import("../src/libtv-media.js");
+  assert.equal(
+    formatLibTvFailureReason(
+      { outcome: "FAILED", error: { code: "REVIEW_REJECTED", summary: "{'message': 'copyright restrictions'}" } },
+      { taskInfo: { status: 3, loading: false, failedReason: "生成视频可能涉及版权限制，积分将会在2小时内返还，请调整描述或素材后重试" } }
+    ),
+    "生成视频可能涉及版权限制，积分将会在2小时内返还，请调整描述或素材后重试"
+  );
+  assert.match(
+    formatLibTvFailureReason(
+      { outcome: "FAILED", error: { code: "REVIEW_REJECTED", summary: "{'code': 'OutputVideoSensitiveContentDetected.PolicyViolation', 'message': 'The request failed because the output video may be related to copyright restrictions.'}" } },
+      null
+    ),
+    /版权限制/
+  );
+  const call = async (name) => {
+    if (name === "task_status") return { outcome: "FAILED", error: { code: "REVIEW_REJECTED" } };
+    if (name === "read_node") return { node: { data: { taskInfo: { status: 3, loading: false, failedReason: "生成视频可能涉及版权限制，积分将会在2小时内返还，请调整描述或素材后重试" } } } };
+    throw new Error("unexpected " + name);
+  };
+  await assert.rejects(
+    readLibTvGeneration(call, "proj-fail", { task_id: "20261206124303548113974", nodeId: "node-fail" }, AbortSignal.timeout(10000)),
+    err => /生成视频可能涉及版权限制，积分将会在2小时内返还/.test(err.message)
+  );
+});

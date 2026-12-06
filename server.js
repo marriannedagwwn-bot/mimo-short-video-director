@@ -1,8 +1,9 @@
 import {beatForCamera} from "./public/shot-camera.js";
 import {selectCanvasCameras} from "./src/canvas-camera-selection.js";
-import { normalizeUpscaleOptions, UPSCALE_RESOLUTIONS, UPSCALE_PRESETS } from "./src/canvas-upscale.js";
+import { normalizeUpscaleOptions, UPSCALE_RESOLUTIONS, UPSCALE_PRESETS, UPSCALE_ENGINE_LABELS, REAL_ESRGAN_PRESETS } from "./src/canvas-upscale.js";
 import { promptImageRoles, promptImagesDigest } from "./public/shot-prompt-images.js";
 import { DirectorPlanLibrary, planSeries } from "./src/director-plan-library.js";
+import { DirectorPlanSessionStore } from "./src/director-plan-sessions.js";
 import http from "node:http";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -33,7 +34,7 @@ import { isMediaOutputAspectRatio } from "./public/animation-plan-settings.js";
 import { LOCAL_FLUX_MODEL, IMAGE_GENERATION_PROVIDERS, GEMINI_IMAGE_SUPPORTED_ASPECT_RATIOS, CANVAS_IMAGE_RATIOS, canvasGeminiImageSizes, geminiImageAspectRatioFromSize, jimengCanvasDimensions, normalizeImageGenerationProvider } from "./public/gemini-image-models.js";
 import { lovartImageClient, lovartQuotes, decideLovartQuote, recoverLovartShotVideo } from "./src/lovart-media.js";
 import { authorizeLovartGeneration, lovartConnection, canvasAccountStatus, connectLovartAccount, disconnectCanvasAccount, finishLibTvLogin, libTvCatalog, libTvImageFormats, libTvVideoResolutions, localLibTvRequest, startLibTvLogin, switchCanvasAccount } from "./src/libtv-connection.js";
-import { libTvImageClient, recoverLibTvShotVideo } from "./src/libtv-media.js";
+import { cancelLibTvTask, libTvImageClient, recoverLibTvShotVideo } from "./src/libtv-media.js";
 import { WorkflowService } from "./src/workflow.js";
 import { DirectorPlanGeminiSessions } from "./src/director-plan-gemini-session.js";
 import { withDirectorPlanUpload } from "./src/director-plan-upload.js";
@@ -313,6 +314,9 @@ const characterBoundaryKeyEntry = await loadOrCreatePersistentKey({
 });
 const directorPlanLibrary = new DirectorPlanLibrary(
   path.join(config.workflowRuntime.productionStateDirectory + "-story-library", "library.sqlite"), groundingKeyEntry.key
+);
+const directorPlanSessionStore = new DirectorPlanSessionStore(
+  path.join(config.workflowRuntime.productionStateDirectory + "-story-library", "plan-sessions.sqlite")
 );
 const workflow = new WorkflowService({
   directorPlanLibrary,
@@ -1696,6 +1700,7 @@ function locationReferenceImagesTaskDefinition({ projectId, runId, input }) {
       const prompt = String(input.prompt || "").trim() || buildLocationReferenceImagePrompt({
         location,
         characterNames: plan.productionStrategy?.characterNames,
+        props: plan.visualDesign?.props,
         artStyle: plan.productionStrategy?.artStyle,
         count,
         referenceLocationName: referenceSource?.location.name || ""
@@ -2955,7 +2960,18 @@ const server = http.createServer(async (request, response) => {
         runId: body.runId,
         taskId: decodeURIComponent(releasePath[1])
       });
-      return json(response, 200, { ok: true, mode: workflow.mode, task, result: task });
+      let remoteCancel = null;
+      if (body.requestRemoteCancel === true
+        && task?.kind === "shotVideo"
+        && task?.progress?.libTvProjectId
+        && task?.progress?.remoteTaskId) {
+        try {
+          remoteCancel = await cancelLibTvTask(task.progress.libTvProjectId, task.progress.remoteTaskId);
+        } catch (error) {
+          remoteCancel = { requested: true, ok: false, error: String(error?.message || "远端取消请求未确认").slice(0, 200) };
+        }
+      }
+      return json(response, 200, { ok: true, mode: workflow.mode, task, result: task, ...(remoteCancel ? { remoteCancel } : {}) });
     }
     const controlPath = /^\/api\/tasks\/([^/]+)\/control$/u.exec(url.pathname);
     if (request.method === "POST" && controlPath) {
@@ -3127,6 +3143,55 @@ const server = http.createServer(async (request, response) => {
       if (!pic) return json(response, 404, { ok: false, error: "未找到这版资料图片" });
       response.writeHead(200, { "Content-Type": pic.mime, "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=86400, immutable" });
       return response.end(pic.bytes);
+    }
+    if (url.pathname.startsWith("/api/director-agent/plan/sessions/media/") && request.method === "GET") {
+      const hash = decodeURIComponent(url.pathname.slice("/api/director-agent/plan/sessions/media/".length));
+      const media = directorPlanSessionStore.media(hash);
+      if (!media) return json(response, 404, { ok: false, error: "未找到该会话参考图" });
+      response.writeHead(200, { "Content-Type": media.mime, "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=86400, immutable" });
+      return response.end(media.bytes);
+    }
+    if (url.pathname === "/api/director-agent/plan/sessions") {
+      if (request.method === "GET") {
+        const result = directorPlanSessionStore.list({
+          series: url.searchParams.get("series") || undefined,
+          allSeries: url.searchParams.get("all") === "1",
+          q: url.searchParams.get("q") || "",
+          runId: url.searchParams.get("runId") || "",
+          storyDigest: url.searchParams.get("storyDigest") || "",
+          limit: url.searchParams.get("limit") || 80
+        });
+        return json(response, 200, { ok: true, ...result });
+      }
+      if (request.method === "POST") {
+        return json(response, 200, { ok: true, ...directorPlanSessionStore.save(await readJson(request)) });
+      }
+    }
+    if (url.pathname.startsWith("/api/director-agent/plan/sessions/")) {
+      const rest = url.pathname.slice("/api/director-agent/plan/sessions/".length);
+      if (rest.endsWith("/clone") && request.method === "POST") {
+        const sessionId = decodeURIComponent(rest.slice(0, -"/clone".length));
+        const body = await readJson(request);
+        const cloned = directorPlanSessionStore.clone(sessionId, { titleSuffix: body?.titleSuffix });
+        if (!cloned) return json(response, 404, { ok: false, error: "未找到要复制的历史规划" });
+        return json(response, 200, { ok: true, ...cloned });
+      }
+      if (!rest.includes("/")) {
+        const sessionId = decodeURIComponent(rest);
+        if (request.method === "GET") {
+          const found = directorPlanSessionStore.get(sessionId);
+          if (!found) return json(response, 404, { ok: false, error: "未找到这条历史规划" });
+          return json(response, 200, { ok: true, ...found });
+        }
+        if (request.method === "PATCH") {
+          const updated = directorPlanSessionStore.patch(sessionId, await readJson(request));
+          if (!updated) return json(response, 404, { ok: false, error: "未找到要更新的历史规划" });
+          return json(response, 200, { ok: true, ...updated });
+        }
+        if (request.method === "DELETE") {
+          return json(response, 200, { ok: true, ...directorPlanSessionStore.delete(sessionId) });
+        }
+      }
     }
     if (url.pathname === "/api/director-agent/plan/videos" && ["POST", "DELETE"].includes(request.method)) {
       const ref = request.headers["x-director-plan-video"];
@@ -4137,7 +4202,9 @@ async function adoptUpscaledShotVideo(body = {}) {
     measuredWidth: info.width,
     measuredHeight: info.height,
     provider: "LocalUpscale",
-    model: `本地超清（${UPSCALE_PRESETS[options.preset].label}）`,
+    model: options.engine === "local-realesrgan"
+      ? `${UPSCALE_ENGINE_LABELS["local-realesrgan"]}（${REAL_ESRGAN_PRESETS[options.preset].label}）`
+      : `本地超清（${UPSCALE_PRESETS[options.preset].label}）`,
     taskId: `${shotId}-VIDEO-UPSCALE`,
     outputUrl,
     outputPath: resolvedPath,

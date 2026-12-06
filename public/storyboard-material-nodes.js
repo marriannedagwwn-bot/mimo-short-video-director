@@ -3,7 +3,7 @@ import { canvasParameterSummary, refreshCanvasParameterMenu, showCanvasParameter
 import { mediaNodeSize, packInputs, packPanoramaShelf } from "./storyboard-canvas-geometry.js";
 import { canvasBackground } from "./storyboard-canvas-navigation.js";
 import { dockNodeEditor } from "./storyboard-canvas-navigation.js";
-import { createWireRenderer } from "./storyboard-canvas-wires.js";
+import { createWireRenderer, materialWirePath } from "./storyboard-canvas-wires.js";
 import { mountWireCut } from "./storyboard-wire-cut.js";
 
 // Project canvas inputs. The signed storyboard remains the source for reference slots.
@@ -267,29 +267,29 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
     if (event.target.tagName !== "IMG" || mediaFrame) return;
     mediaFrame = requestAnimationFrame(() => { mediaFrame = 0; pack(); mediaResized(); });
   }, true);
-  function path(x,y,x2,y2) {
-    const bend = Math.max(40, Math.min(125, Math.abs(x2-x)/2));
-    return 'M ' + x + ' ' + y + ' C ' + (x+bend) + ' ' + y + ' ' + (x2-bend) + ' ' + y2 + ' ' + x2 + ' ' + y2;
-  }
   function layout() {
     const lines = [];
-    for (const n of visible) {
-      const b = box(n), el = placed.get(n.id);
+    const sorted = visible.map(n => ({ n, b: box(n) })).sort((a, b) => (a.b.y + a.b.height / 2) - (b.b.y + b.b.height / 2));
+    const targetOrder = new Map();
+    for (const { n, b } of sorted) {
+      const el = placed.get(n.id);
       el.style.width=b.width+"px"; el.style.height=b.height+"px";
       el.style.transform = 'translate('+b.x+'px,'+b.y+'px)';
       for (const id of n.targets) {
         const p = position(id);
         const flowing = !view.deselected && (view.materialId ? view.materialId === n.id : view.shotId === id);
-        lines.push({key:JSON.stringify([n.id,id]), flowing, cuttable:true, className:"sc-material-line",
-          d:path(b.x+b.width,b.y+b.height/2,p.x,p.y+p.height/2)});
+        const order = targetOrder.get(id) || 0;
+        targetOrder.set(id, order + 1);
+        lines.push({key:JSON.stringify([n.id,id]), flowing, order, cuttable:true, className:"sc-material-line",
+          d:materialWirePath(b.x+b.width,b.y+b.height/2,p.x,p.y+p.height/2)});
       }
     }
     if (connecting?.inlet) {
       const p=position(connecting.inlet);
-      lines.push({key:"preview", className:"sc-wire-active", d:path(connecting.x,connecting.y,p.x,p.y+p.height/2)});
+      lines.push({key:"preview", className:"sc-wire-active", d:materialWirePath(connecting.x,connecting.y,p.x,p.y+p.height/2)});
     } else if (connecting) {
       const b = box(connecting.node);
-      lines.push({key:"preview", className:"sc-wire-active", d:path(b.x+b.width,b.y+b.height/2,connecting.x,connecting.y)});
+      lines.push({key:"preview", className:"sc-wire-active", d:materialWirePath(b.x+b.width,b.y+b.height/2,connecting.x,connecting.y)});
     }
     drawInputWires(lines);
     dock();
@@ -316,11 +316,12 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
         </button>` : "";
     const viewButton = url && promptImageRole(n) === "panorama" && !loading
       ? `<button type="button" class="sc-panorama-pick" data-pick-panorama="${e(n.id)}">选取视角</button>` : "";
-    const markup = '<button type="button" class="sc-material-card" data-material="'+e(n.id)+'" aria-busy="'+Boolean(loading)+'" aria-pressed="'+(view.materialId === n.id)+'"><span class="sc-material-label"><i aria-hidden="true">'+(n.type === 'text'?'≡':'▧')+'</i>'+nodeName(n)+'<small>'+e(n.slot?.type || n.home)+'</small></span>'+
+    const roleBadge = n.slot?.type || (n.type === "text" ? "提示词" : ({ panorama: "全景", view: "视角", continuity: "衔接" })[promptImageRole(n)] || "图片");
+    const markup = '<button type="button" class="sc-material-card" data-material="'+e(n.id)+'" data-mat-type="'+e(n.type)+'" aria-busy="'+Boolean(loading)+'" aria-pressed="'+(view.materialId === n.id)+'"><span class="sc-material-label"><i aria-hidden="true">'+(n.type === 'text'?'≡':'▧')+'</i>'+nodeName(n)+'<small>'+e(n.slot?.type || n.home)+'</small></span>'+
       (n.type === 'image' && url ? '<img draggable="false" alt="'+e(n.label)+'" src="'+e(url)+'">' :
         n.type === 'text' && n.text ? '<span class="sc-text-excerpt">'+e(n.text)+'</span>' :
         '<span class="sc-material-placeholder" aria-hidden="true">'+materialIcon(n.type)+'</span>')+
-      '<strong>'+e(materialTitle(n))+'</strong>'+(loading ? nodeSkeleton(loading) : '')+'</button>'+replaceButton+viewButton+'<button type="button" class="sc-port sc-out" data-output="'+e(n.id)+'" aria-label="连接'+e(n.label)+'到镜头" title="拖到镜头，或点选连接"></button>';
+      '<strong><span class="sc-mat-name">'+e(materialTitle(n))+'</span><em class="sc-mat-kind">'+e(roleBadge)+'</em></strong>'+(loading ? nodeSkeleton(loading) : '')+'</button>'+replaceButton+viewButton+'<button type="button" class="sc-port sc-out" data-output="'+e(n.id)+'" aria-label="连接'+e(n.label)+'到镜头" title="拖到镜头，或点选连接"></button>';
     if (el._markup !== markup) { el.innerHTML = markup; el._markup = markup; }
     el.classList.toggle("sc-selected",view.materialId === n.id);
   }

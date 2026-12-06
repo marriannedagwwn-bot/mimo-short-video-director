@@ -390,6 +390,10 @@ function memeIdentity(row) {
 
 const unusedMeme = { useCount: 0, lastUsedAt: "", lastEpisodeTitle: "" };
 
+function normalizeTopicHistoryKey(value = "") {
+  return String(value || "").trim().toLowerCase().replace(/[\s，,。！？!?:：；;「」『』“”"《》()（）\-—…]+/gu, "");
+}
+
 function itemView(row, usage) {
   if (!row) return null;
   const { seq, memeKey, ...item } = row;
@@ -435,7 +439,12 @@ export class DirectorPlanLibrary {
         CREATE TABLE IF NOT EXISTS series_style_bibles(name TEXT PRIMARY KEY, data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS meme_usage_log(seq INTEGER PRIMARY KEY, series TEXT NOT NULL,
           meme_id TEXT NOT NULL, subject TEXT NOT NULL, episode_title TEXT NOT NULL, used_at TEXT NOT NULL);
-        CREATE INDEX IF NOT EXISTS meme_usage_series ON meme_usage_log(series);`);
+        CREATE INDEX IF NOT EXISTS meme_usage_series ON meme_usage_log(series);
+        CREATE TABLE IF NOT EXISTS topic_history(seq INTEGER PRIMARY KEY, series TEXT NOT NULL,
+          title_key TEXT NOT NULL, title TEXT NOT NULL, tagline TEXT NOT NULL DEFAULT '',
+          cast_json TEXT NOT NULL DEFAULT '[]', source TEXT NOT NULL DEFAULT 'topic', created_at TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS topic_history_series ON topic_history(series, seq);
+        CREATE INDEX IF NOT EXISTS topic_history_key ON topic_history(series, title_key);`);
     }
     return this.database;
   }
@@ -884,7 +893,7 @@ export class DirectorPlanLibrary {
       sections.push(`## 本系列世界/地点设定：\n${JSON.stringify(settingSummaries)}`);
     }
     if (topicsStyleGuide) {
-      sections.push(`## 本系列《${activeStyleBible.title}》选题风格参考（遵守气质、节奏与去说教红线，不要照抄示范桥段或固定标签词）：\n${topicsStyleGuide}`);
+      sections.push(`## 本系列《${activeStyleBible.title}》选题风格参考（只学习其中的人物性格底线、冷热温差与喜剧节奏；圣经里列举的旧桥段、旧道具与旧台词例子一律视为「已拍过的历史样本」，禁止照搬或换名翻拍！标题也不必拘泥于「角色名：……」冒号格式）：\n${topicsStyleGuide}`);
     }
     if (memeSummaries.length) {
       const hasPinned = memeSummaries.some(m => m.pinned);
@@ -894,11 +903,80 @@ export class DirectorPlanLibrary {
       sections.push(`${memeHeading}\n${JSON.stringify(memeSummaries)}`);
     }
 
+    const recentTopics = this.recentTopicHistory(series, { limit: 20 });
+
     return {
       styleBible: activeStyleBible ? { presetId: activeStyleBible.presetId, title: activeStyleBible.title } : null,
+      characterNames: characterSummaries.map((c) => c.name),
+      recentTopics,
       counts: { character: bySubject.size, setting: settings.length, meme: activeMemes.length },
       prompt: sections.length ? `\n${sections.join("\n\n")}\n` : ""
     };
+  }
+  recordTopicHistory(series, items = [], { source = "topic", maxKeep = 40 } = {}) {
+    const name = planSeries(series);
+    const list = Array.isArray(items) ? items : [];
+    if (!list.length) return 0;
+    const incomingSource = source === "draft" ? "draft" : "topic";
+    const keepLimit = Math.max(5, Math.min(200, Number(maxKeep) || 40));
+    const now = new Date().toISOString();
+    let recorded = 0;
+    this.transaction(() => {
+      this.db.prepare("INSERT OR IGNORE INTO series VALUES(?)").run(name);
+      const selectExisting = this.db.prepare(
+        "SELECT source, tagline, cast_json AS castJson FROM topic_history WHERE series=? AND title_key=? ORDER BY seq DESC LIMIT 1"
+      );
+      const deleteExisting = this.db.prepare("DELETE FROM topic_history WHERE series=? AND title_key=?");
+      const insertRow = this.db.prepare(
+        "INSERT INTO topic_history(series, title_key, title, tagline, cast_json, source, created_at) VALUES(?,?,?,?,?,?,?)"
+      );
+      for (const item of list) {
+        const title = String(item?.title || "").trim().slice(0, 120);
+        const titleKey = normalizeTopicHistoryKey(title);
+        if (!titleKey) continue;
+        const existing = selectExisting.get(name, titleKey);
+        const finalSource = existing?.source === "draft" ? "draft" : incomingSource;
+        const tagline = String(item?.tagline || "").trim().slice(0, 160) || String(existing?.tagline || "").slice(0, 160);
+        const incomingCast = Array.isArray(item?.cast)
+          ? [...new Set(item.cast.map((c) => String(c || "").trim()).filter(Boolean))].slice(0, 8)
+          : [];
+        const castJson = incomingCast.length ? JSON.stringify(incomingCast) : (existing?.castJson || "[]");
+        deleteExisting.run(name, titleKey);
+        insertRow.run(name, titleKey, title, tagline, castJson, finalSource, now);
+        recorded += 1;
+      }
+      if (recorded > 0) {
+        this.db.prepare(`DELETE FROM topic_history WHERE seq IN (
+          SELECT seq FROM topic_history WHERE series=?
+          ORDER BY CASE WHEN source='draft' THEN 0 ELSE 1 END, seq DESC
+          LIMIT -1 OFFSET ?
+        )`).run(name, keepLimit);
+      }
+    });
+    return recorded;
+  }
+  recentTopicHistory(series, { limit = 20 } = {}) {
+    const name = planSeries(series);
+    const max = Math.max(1, Math.min(40, Number(limit) || 20));
+    const rows = this.db.prepare(
+      "SELECT title, tagline, cast_json AS castJson, source, created_at AS createdAt FROM topic_history WHERE series=? ORDER BY seq DESC LIMIT ?"
+    ).all(name, max);
+    return rows.map((row) => {
+      let cast = [];
+      try {
+        const parsed = JSON.parse(row.castJson || "[]");
+        if (Array.isArray(parsed)) cast = parsed.filter((c) => typeof c === "string" && c.trim());
+      } catch {
+        cast = [];
+      }
+      return {
+        title: row.title,
+        tagline: row.tagline || "",
+        cast,
+        source: row.source === "draft" ? "draft" : "topic",
+        createdAt: row.createdAt || ""
+      };
+    });
   }
   memeResearchContext(series) {
     const catalog = this.current(series);

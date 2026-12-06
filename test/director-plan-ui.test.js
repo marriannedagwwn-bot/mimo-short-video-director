@@ -39,9 +39,30 @@ test("UI 布局规范：顶栏与分镜画布去掉旧导演助手按钮，右�
     "directorPlanLibraryCount",
     "directorPlanLibraryEdit",
     "directorPlanLibrarySkipAll",
-    "directorPlanLibraryDrawer"
+    "directorPlanLibraryDrawer",
+    "directorPlanHistoryToggle",
+    "directorPlanHistoryCol",
+    "directorPlanHistoryList",
+    "directorPlanStoryLinkBar"
   ]) {
     assert.match(html, new RegExp(`id="${id}"`, "u"), id);
+  }
+  assert.doesNotMatch(html, /id="directorPlanDelegateAll"/u);
+  const universeBarIdx = html.indexOf('id="directorPlanUniverseBar"');
+  const composerIdx = html.indexOf('id="directorPlanComposer"');
+  const quickRowIdx = html.indexOf('id="directorPlanQuickRow"');
+  assert.ok(universeBarIdx > 0 && composerIdx > universeBarIdx && quickRowIdx > composerIdx,
+    "已承接主页设定条应位于输入框外部上方，功能工具栏应收纳在输入框内部底部");
+  const toolbarHtml = html.slice(quickRowIdx, html.indexOf("</form>", quickRowIdx));
+  for (const id of [
+    "directorPlanSuggestTopics",
+    "directorPlanBringLeft",
+    "directorPlanStyleBibleToggle",
+    "directorPlanFinalReviewToggle",
+    "directorPlanMemeToggle",
+    "directorPlanSend"
+  ]) {
+    assert.ok(toolbarHtml.includes(`id="${id}"`), `输入框底栏应包含 ${id}`);
   }
 
   const canvasJs = await fs.readFile(new URL("../public/storyboard-canvas.js", import.meta.url), "utf8");
@@ -52,6 +73,7 @@ test("UI 布局规范：顶栏与分镜画布去掉旧导演助手按钮，右�
     "director-plan-controller.js",
     "director-plan-ui.js",
     "director-plan-library-drawer.js",
+    "director-plan-history-ui.js",
     "library-image-picker.js"
   ]) {
     const src = await fs.readFile(new URL(`../public/${file}`, import.meta.url), "utf8");
@@ -295,19 +317,20 @@ test("系列用梗控制与成稿采纳上报：默认不传 libraryControl，�
   app.elements.fixedCharacter.value = "小满，学生";
   app.elements.vertical.value = "日常喜剧";
 
+  const planReqs = () => network.requests.filter((r) => r.path === "/api/director-agent/plan/turn" || r.path === "/api/director-agent/plan/draft");
   assert.equal(app.planLibraryUi.libraryControl, undefined);
   await app.sendDirectorPlanTurn({ freeText: "去买奶茶" });
-  assert.equal("libraryControl" in network.requests[0].body, false);
+  assert.equal("libraryControl" in planReqs()[0].body, false);
 
   app.planLibraryUi.setDisableMemes(true);
   await app.sendDirectorPlanTurn({ freeText: "这次先不用梗" });
-  assert.deepEqual(network.requests[1].body.libraryControl, { disableMemes: true });
+  assert.deepEqual(planReqs()[1].body.libraryControl, { disableMemes: true });
 
   const pinned = app.planLibraryUi.togglePinnedMeme({ id: "meme-1", subject: "爻光摇茶" });
   assert.equal(pinned.ok, true);
   assert.equal(app.planLibraryUi.disableMemes, false);
   await app.requestDirectorPlanDraftNow({ draftFormat: "sceneScript" });
-  assert.deepEqual(network.requests[2].body.libraryControl, { pinnedMemeIds: ["meme-1"] });
+  assert.deepEqual(planReqs()[2].body.libraryControl, { pinnedMemeIds: ["meme-1"] });
 
   app.state.entryMode = "story";
   app.state.production.runId = "";
@@ -320,6 +343,8 @@ test("系列用梗控制与成稿采纳上报：默认不传 libraryControl，�
     episodeTitle: "奶茶铺奇遇",
     memeIds: ["meme-1"]
   });
+  const sessionSaveReqs = network.requests.filter((r) => r.path === "/api/director-agent/plan/sessions");
+  assert.ok(sessionSaveReqs.length >= 1, "每轮规划与采纳后应自动向服务端保存会话快照");
 });
 
 test("分镜角色参考图接入「从资料库选图」：渲染入口按钮并把选中资料图签发写入 Animation Plan", async () => {
@@ -516,20 +541,32 @@ test("AI 批量出选题全流程：请求出题、换一批自动传 excludeTit
   app.elements.fixedCharacter.value = "小满，学生";
   app.elements.vertical.value = "校园日常喜剧";
 
+  const topicReqs = () => network.requests.filter((r) => r.path === "/api/director-agent/plan/topics");
   const firstTopics = await app.requestDirectorPlanTopics({ direction: "校园日常", count: 2 });
   assert.equal(firstTopics.length, 2);
-  assert.equal(network.requests[0].path, "/api/director-agent/plan/topics");
-  assert.equal("libraryControl" in network.requests[0].body, false);
+  assert.equal(topicReqs()[0].path, "/api/director-agent/plan/topics");
+  assert.equal("libraryControl" in topicReqs()[0].body, false);
   assert.match(app.elements.directorPlanMessages.innerHTML, /小满：这次考试绝对不偏科/u);
   assert.match(app.elements.directorPlanMessages.innerHTML, /已按《45 集高反差轻喜剧圣经/u);
 
   const moreTopics = await app.requestDirectorPlanTopics({ more: true, count: 2 });
   assert.equal(moreTopics.length, 2);
-  assert.deepEqual(network.requests[1].body.excludeTitles, ["小满：这次考试绝对不偏科", "小姨的秘制减肥水"]);
+  assert.deepEqual(topicReqs()[1].body.excludeTitles, ["小满：这次考试绝对不偏科", "小姨的秘制减肥水"]);
+
+  // 即使再次点顶部「AI 帮我想选题」（more=false），也应自动带上当前会话已出过的全部选题防撞车
+  const topAgainTopics = await app.requestDirectorPlanTopics({ count: 2 });
+  assert.equal(topAgainTopics.length, 2);
+  assert.deepEqual(topicReqs()[2].body.excludeTitles, [
+    "小满：这次考试绝对不偏科",
+    "小姨的秘制减肥水",
+    "深夜零食柜守卫战",
+    "谁把作业塞进猫窝了"
+  ]);
 
   const firstMsgId = app.directorPlan.messages.find((m) => Array.isArray(m.topics)).id;
   await app.pickDirectorPlanTopic(firstMsgId, "T1", { autoDraft: true });
-  assert.equal(network.requests[2].path, "/api/director-agent/plan/draft");
+  const draftReqs = network.requests.filter((r) => r.path === "/api/director-agent/plan/draft");
+  assert.equal(draftReqs.length, 1);
   assert.equal(app.directorPlan.planState.workingTitle, topic1.title);
   assert.equal(app.directorPlan.draft.title, topic1.title);
   assert.match(app.elements.directorPlanDraftView.innerHTML, /已按圣经《45 集高反差轻喜剧圣经/u);

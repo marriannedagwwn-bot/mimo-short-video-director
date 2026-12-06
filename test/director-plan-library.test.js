@@ -956,3 +956,41 @@ test("梗模具字段（meaning / pattern / variants）持久化、归档保留�
     meme: { origin: "出处", scene: "场景", variants: [{ name: "瘦来", delivery: "演法", extra: 1 }] }
   }), InputError);
 });
+
+test("topic_history 跨会话持久去重、草稿保护、滚动上限与 topicsContext 防复刻提示", async t => {
+  const reopen = await setup(t);
+  const lib = reopen();
+  const series = "星铁防撞车";
+  await lib.save({ series, kind: "character", subject: "刃", facet: "默认形象", detail: "冷面猫奴" });
+  await lib.save({ series, kind: "character", subject: "银狼", facet: "默认形象", detail: "吐槽小姨" });
+  await lib.save({ series, kind: "character", subject: "流萤", facet: "默认形象", detail: "温柔队友" });
+  lib.setStyleBible({
+    series,
+    styleBible: { title: "45集圣经", content: "1. 系列定位\n轻喜剧反差。\n3. 选题与前 5 秒钩子公式\n旧案例：称猫超重。", enabled: true }
+  });
+
+  // 写入草稿与多批选题，验证同名不降级 draft、按系列隔离与 maxKeep 淘汰旧 topic 保留 draft
+  lib.recordTopicHistory(series, [{ title: "雨天公交伞不够大", tagline: "三人挤一把折叠伞", cast: ["刃", "银狼"] }], { source: "draft", maxKeep: 5 });
+  lib.recordTopicHistory(series, [
+    { title: "雨天公交伞不够大！", tagline: "重复标题不应把已出稿降级为 topic", cast: ["刃"] },
+    { title: "超市自助结账扫码翻车", tagline: "把猫条扫成十倍价格", cast: ["银狼", "流萤"] },
+    { title: "阳台风吹跑晾衣架", tagline: "接力抢救外套", cast: ["刃", "流萤"] },
+    { title: "停电半小时找手电筒", tagline: "客厅变成探险现场", cast: ["银狼"] },
+    { title: "理发店排队认错人", tagline: "理发师热心推荐造型", cast: ["刃"] },
+    { title: "快递驿站关门前三分钟", tagline: "三人接力取包裹", cast: ["流萤"] }
+  ], { source: "topic", maxKeep: 5 });
+  lib.recordTopicHistory("另一系列", [{ title: "别系列标题", tagline: "不应串台" }], { source: "topic" });
+
+  const reopened = reopen();
+  const history = reopened.recentTopicHistory(series, { limit: 20 });
+  assert.equal(history.length, 5, "超出 maxKeep 应自动裁剪");
+  const draftEntry = history.find(item => item.title.startsWith("雨天公交伞不够大"));
+  assert.ok(draftEntry, "滚动裁剪应优先保留已出稿记录");
+  assert.equal(draftEntry.source, "draft", "同名 topic 不得覆盖降级已有 draft");
+  assert.ok(!history.some(item => item.title === "别系列标题"), "不同系列历史严格隔离");
+
+  const ctx = reopened.topicsContext(series);
+  assert.deepEqual([...ctx.characterNames].sort(), ["刃", "流萤", "银狼"]);
+  assert.equal(ctx.recentTopics.length, 5);
+  assert.match(ctx.prompt, /已拍过的历史样本.*禁止照搬或换名翻拍/u);
+});

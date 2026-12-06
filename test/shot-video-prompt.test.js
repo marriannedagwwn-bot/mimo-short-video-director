@@ -504,6 +504,7 @@ test("分镜与三类单镜写稿：闪回强视觉区分、正向舒展表情�
   assert.match(design, /每拍只留 1–2 个决定节奏的核心声音/u);
   assert.match(design, /木鱼急刹.*电子警报哔.*问号叮咚/u);
   assert.match(design, /禁止在人物身后硬叠漫画冲击放射线、速度线、集中线/u);
+  assert.match(design, /头顶气泡头像、幻想框、照片、抱枕、海报或屏幕画面.*写进该 beat 的 characters/u);
   assert.match(design, /文字仅作画面图形显示、不朗读出声/u);
 
   for (const provider of ["LibTV", "Veo", "LocalH3"]) {
@@ -515,6 +516,8 @@ test("分镜与三类单镜写稿：闪回强视觉区分、正向舒展表情�
     assert.match(prompt, /木鱼急刹.*电子警报哔/u);
     assert.match(prompt, /拟声词.*不加引号|拟声词严禁加引号/u);
     assert.match(prompt, /定格.*持续点头|持续点头.*多余人声|持续点头.*额外人声/u);
+    assert.match(prompt, /性别与年龄感声线/u);
+    assert.match(prompt, /成年男声|adult male voice/u);
 
     const withCharImg = shotPrompt(singleShotPromptInput(plan, plan.shotPlan[0].shotId, { provider }), { referenceRoles: ["character"] });
     assert.match(withCharImg, /明确覆盖并舍弃 characterReferences 或 visibleAction/u);
@@ -572,6 +575,10 @@ test("单镜提示词终审：自动/手动两步排雷、角色图与尾帧告�
   assert.equal(requests.length, 3);
   assert.match(requests[1].prompt, /终稿审稿导演/u);
   assert.match(requests[1].prompt, /原位光洁无该物.*场景地标/u);
+  assert.match(requests[1].prompt, /头像、照片、抱枕或幻想形象.*缺少该角色的角色参考图/u);
+  assert.match(requests[1].prompt, /性别与年龄感声线.*成年男声.*少女声/u);
+  assert.match(requests[1].prompt, /距离下一次切镜至少留 0\.3–0\.4 秒缓冲/u);
+  assert.match(requests[1].prompt, /≤1\.5 秒的超短拍.*匀出约 0\.5–0\.8 秒/u);
   assert.match(requests[1].prompt, /绝不只往后挪 0\.2 秒/u);
   assert.equal(requests[1].frames.length, 2);
   assert.match(requests[2].prompt, /确定性校验拦下了/u);

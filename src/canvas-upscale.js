@@ -1,13 +1,80 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import path from "node:path";
 import os from "node:os";
 import fs from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
 import { ProductionStateError } from "./production-lineage.js";
 
 const exec = promisify(execFile);
 
-export const UPSCALE_ENGINES = Object.freeze(["local-ffmpeg"]);
+function cancelledError() {
+  return new ProductionStateError("已取消视频变超清。", {
+    code: "CANVAS_UPSCALE_CANCELLED",
+    httpStatus: 499
+  });
+}
+
+function runFfmpegWithProgress(args, { durationSeconds = 0, onPercent, signal, timeoutMs = 300000 } = {}) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(cancelledError());
+    const child = spawn("ffmpeg", args, { stdio: ["ignore", "pipe", "pipe"] });
+    let stderr = "";
+    let stdoutBuf = "";
+    let settled = false;
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener?.("abort", onAbort);
+      if (err) reject(err);
+      else resolve();
+    };
+    const killChild = () => {
+      try { child.kill("SIGKILL"); } catch { /* ignore */ }
+    };
+    const onAbort = () => {
+      killChild();
+      finish(cancelledError());
+    };
+    const timer = setTimeout(() => {
+      killChild();
+      finish(new Error("FFmpeg 超清处理超时。"));
+    }, timeoutMs);
+    signal?.addEventListener?.("abort", onAbort, { once: true });
+
+    child.stdout.on("data", chunk => {
+      stdoutBuf += chunk.toString("utf8");
+      const lines = stdoutBuf.split(/\r?\n/u);
+      stdoutBuf = lines.pop() || "";
+      if (durationSeconds > 0 && onPercent) {
+        for (const line of lines) {
+          const match = /^out_time_us=(\d+)$/u.exec(line.trim());
+          if (match) {
+            const pct = Math.min(96, Math.max(1, Math.round((Number(match[1]) / (durationSeconds * 1_000_000)) * 95)));
+            onPercent(pct);
+          }
+        }
+      }
+    });
+    child.stderr.on("data", chunk => {
+      if (stderr.length < 4000) stderr += chunk.toString("utf8");
+    });
+    child.on("error", err => finish(signal?.aborted ? cancelledError() : err));
+    child.on("close", code => {
+      if (signal?.aborted) return finish(cancelledError());
+      if (code === 0) return finish(null);
+      finish(new Error(stderr.trim() || `FFmpeg 渲染失败（退出码 ${code}）。`));
+    });
+  });
+}
+
+export const UPSCALE_ENGINES = Object.freeze(["local-realesrgan", "local-ffmpeg"]);
+
+export const UPSCALE_ENGINE_LABELS = Object.freeze({
+  "local-realesrgan": "本机 AI 超清（Real-ESRGAN）",
+  "local-ffmpeg": "本地超清（FFmpeg）"
+});
 
 export const UPSCALE_RESOLUTIONS = Object.freeze({
   "1080p": { label: "1080P", longEdge: 1920, minBitrate: 12_000_000 },
@@ -19,6 +86,26 @@ export const UPSCALE_PRESETS = Object.freeze({
   anime: { label: "动漫 / 2.5D 增强" },
   detail: { label: "细节锐化增强" },
   clean: { label: "柔和降噪放大" }
+});
+
+export const REAL_ESRGAN_PRESETS = Object.freeze({
+  anime: {
+    model: "realesr-animevideov3",
+    supportsMultiScale: true,
+    label: "AnimeVideo-v3 动漫视频 AI 超清"
+  },
+  detail: {
+    model: "realesrgan-x4plus-anime",
+    supportsMultiScale: false,
+    fixedScale: 4,
+    label: "x4plus-anime 动漫极致线条"
+  },
+  clean: {
+    model: "realesrgan-x4plus",
+    supportsMultiScale: false,
+    fixedScale: 4,
+    label: "x4plus 通用 AI 超清"
+  }
 });
 
 function invalid(message, code = "CANVAS_UPSCALE_PARAM_INVALID") {
@@ -68,6 +155,58 @@ export function upscaleTargetDimensions(sourceWidth, sourceHeight, resolution) {
   };
 }
 
+export function selectRealEsrganPlan(sourceWidth, sourceHeight, resolution, preset = "anime") {
+  const target = upscaleTargetDimensions(sourceWidth, sourceHeight, resolution);
+  const spec = REAL_ESRGAN_PRESETS[preset];
+  if (!spec) invalid("请选择有效的 Real-ESRGAN 画质增强模式。");
+  const sourceLong = Math.max(Number(sourceWidth), Number(sourceHeight));
+  const targetLong = Math.max(target.width, target.height);
+  const ratio = targetLong / sourceLong;
+  const scale = spec.supportsMultiScale
+    ? (ratio > 3 ? 4 : ratio > 2 ? 3 : 2)
+    : spec.fixedScale;
+  const weightStem = spec.supportsMultiScale ? `${spec.model}-x${scale}` : spec.model;
+  return {
+    ...target,
+    model: spec.model,
+    scale,
+    weightStem,
+    presetLabel: spec.label
+  };
+}
+
+export async function resolveRealEsrganRuntime(env = process.env) {
+  const home = os.homedir();
+  const candidates = [
+    String(env?.REALESRGAN_NCNN_BIN || "").trim(),
+    path.join(home, ".local", "share", "mimo-director", "realesrgan-ncnn-vulkan", "realesrgan-ncnn-vulkan"),
+    path.join(home, ".local", "bin", "realesrgan-ncnn-vulkan"),
+    "/opt/homebrew/bin/realesrgan-ncnn-vulkan",
+    "/usr/local/bin/realesrgan-ncnn-vulkan"
+  ].filter(Boolean);
+
+  for (const binaryPath of candidates) {
+    try {
+      await fs.access(binaryPath, fsConstants.X_OK);
+    } catch {
+      continue;
+    }
+    const modelsDir = String(env?.REALESRGAN_MODELS_DIR || "").trim()
+      || path.join(path.dirname(binaryPath), "models");
+    try {
+      const stat = await fs.stat(modelsDir);
+      if (!stat.isDirectory()) continue;
+      return { available: true, binaryPath, modelsDir };
+    } catch {
+      continue;
+    }
+  }
+  return {
+    available: false,
+    reason: "未检测到本机 realesrgan-ncnn-vulkan 可执行文件或 models 目录（可放置于 ~/.local/share/mimo-director/realesrgan-ncnn-vulkan 或设置环境变量 REALESRGAN_NCNN_BIN）。"
+  };
+}
+
 export function upscaleFilter({ width, height, preset }) {
   const scale = `scale=${width}:${height}:flags=lanczos+accurate_rnd+full_chroma_int`;
   if (preset === "anime") {
@@ -91,17 +230,34 @@ function displayDimensions(video) {
   };
 }
 
-export async function renderUpscaledVideo(source, rawOptions, publish) {
+function parseFrameRate(raw) {
+  const text = String(raw || "").trim();
+  if (!text || text === "0/0") return 0;
+  const parts = text.split("/");
+  const value = parts.length === 2
+    ? Number(parts[0]) / Number(parts[1])
+    : Number(text);
+  return Number.isFinite(value) && value > 0 && value <= 240 ? value : 0;
+}
+
+export async function renderUpscaledVideo(source, rawOptions, publish, { realEsrganRuntime = null, onProgress = null, signal = null } = {}) {
+  const startedAt = Date.now();
+  const report = (patch) => {
+    if (typeof onProgress !== "function") return;
+    try { onProgress(patch); } catch { /* ignore observer errors */ }
+  };
+  if (signal?.aborted) throw cancelledError();
   const options = normalizeUpscaleOptions(rawOptions);
-  const { stdout } = await exec("ffprobe", ["-v", "error", "-show_streams", "-show_format", "-of", "json", source], { timeout: 15000 });
+  report({ stage: "probing", stageLabel: "正在读取原视频信息…", progressPercent: 1, completedFrames: 0, totalFrames: 0 });
+  const { stdout } = await exec("ffprobe", ["-v", "error", "-show_streams", "-show_format", "-of", "json", source], { timeout: 15000, signal: signal || undefined });
   const parsed = JSON.parse(stdout || "{}");
   const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
   const video = streams.find(s => s.codec_type === "video");
   if (!video) invalid("没有找到视频轨。");
 
   const sourceDims = displayDimensions(video);
+  const sourceDuration = Number(parsed.format?.duration) || Number(video.duration) || 0;
   const target = upscaleTargetDimensions(sourceDims.width, sourceDims.height, options.resolution);
-  const filter = upscaleFilter({ width: target.width, height: target.height, preset: options.preset });
   const spec = UPSCALE_RESOLUTIONS[options.resolution];
   const sourceBitrate = Number(video.bit_rate) || Number(parsed.format?.bit_rate) || 0;
   const targetBitrate = Math.max(spec.minBitrate, Math.round(sourceBitrate * 1.4));
@@ -114,35 +270,188 @@ export async function renderUpscaledVideo(source, rawOptions, publish) {
     ? ["-c:a", "copy"]
     : ["-c:a", "aac", "-b:a", "192k"];
 
+  let aiPlan = null;
+  let aiRuntime = null;
+  if (options.engine === "local-realesrgan") {
+    aiRuntime = realEsrganRuntime || await resolveRealEsrganRuntime();
+    if (!aiRuntime?.available) {
+      throw new ProductionStateError(
+        aiRuntime?.reason || "未检测到本机 Real-ESRGAN 超清引擎。",
+        { code: "CANVAS_UPSCALE_ENGINE_UNAVAILABLE", httpStatus: 400 }
+      );
+    }
+    aiPlan = selectRealEsrganPlan(sourceDims.width, sourceDims.height, options.resolution, options.preset);
+    for (const ext of [".param", ".bin"]) {
+      const weightFile = path.join(aiRuntime.modelsDir, `${aiPlan.weightStem}${ext}`);
+      try {
+        await fs.access(weightFile, fsConstants.R_OK);
+      } catch {
+        throw new ProductionStateError(
+          `缺少 Real-ESRGAN 模型权重文件：${aiPlan.weightStem}${ext}。`,
+          { code: "CANVAS_UPSCALE_MODEL_MISSING", httpStatus: 400 }
+        );
+      }
+    }
+  }
+
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mimo-upscale-"));
   try {
     const file = path.join(dir, "upscaled.mp4");
-    await exec(
-      "ffmpeg",
-      [
-        "-nostdin", "-v", "error", "-i", source,
-        "-map", "0:v:0", "-vf", filter, ...videoEncode,
-        "-map", "0:a?", ...audioEncode,
-        "-sn", "-movflags", "+faststart", file
-      ],
-      { timeout: 300000, killSignal: "SIGKILL" }
-    );
-    const outProbe = await exec("ffprobe", ["-v", "error", "-show_streams", "-show_format", "-of", "json", file], { timeout: 15000 });
+    if (options.engine === "local-realesrgan") {
+      const inDir = path.join(dir, "frames-in");
+      const outDir = path.join(dir, "frames-out");
+      await Promise.all([fs.mkdir(inDir), fs.mkdir(outDir)]);
+      report({ stage: "extracting", stageLabel: "正在拆解原视频帧序列…", progressPercent: 3, completedFrames: 0, totalFrames: 0 });
+      try {
+        await exec(
+          "ffmpeg",
+          [
+            "-nostdin", "-v", "error", "-i", source,
+            "-fps_mode", "passthrough", path.join(inDir, "frame_%08d.png")
+          ],
+          { timeout: 300000, killSignal: "SIGKILL", signal: signal || undefined }
+        );
+      } catch (err) {
+        if (signal?.aborted) throw cancelledError();
+        throw err;
+      }
+      const extractedFrames = (await fs.readdir(inDir)).filter(name => name.endsWith(".png"));
+      if (!extractedFrames.length) {
+        throw new ProductionStateError("无法从原视频提取有效帧序列。", {
+          code: "CANVAS_UPSCALE_NO_FRAMES",
+          httpStatus: 422
+        });
+      }
+      const totalFrames = extractedFrames.length;
+      const probedFps = parseFrameRate(video.avg_frame_rate) || parseFrameRate(video.r_frame_rate);
+      const effectiveFps = probedFps
+        || (sourceDuration > 0 ? totalFrames / sourceDuration : 24);
+      report({
+        stage: "upscaling",
+        stageLabel: `AI 超清处理中 · 0 / ${totalFrames} 帧`,
+        progressPercent: 5,
+        completedFrames: 0,
+        totalFrames
+      });
+      let lastReportedDone = 0;
+      const pollFrames = async () => {
+        try {
+          const files = await fs.readdir(outDir);
+          const done = files.filter(name => name.endsWith(".png")).length;
+          if (done !== lastReportedDone) {
+            lastReportedDone = done;
+            const pct = Math.min(92, Math.max(5, Math.round(5 + (done / totalFrames) * 87)));
+            report({
+              stage: "upscaling",
+              stageLabel: `AI 超清处理中 · ${done} / ${totalFrames} 帧`,
+              progressPercent: pct,
+              completedFrames: done,
+              totalFrames
+            });
+          }
+        } catch { /* ignore temp dir race */ }
+      };
+      const pollTimer = setInterval(() => { void pollFrames(); }, 700);
+      try {
+        await exec(
+          aiRuntime.binaryPath,
+          [
+            "-i", inDir,
+            "-o", outDir,
+            "-m", aiRuntime.modelsDir,
+            "-n", aiPlan.model,
+            "-s", String(aiPlan.scale),
+            "-f", "png"
+          ],
+          { timeout: 15 * 60000, maxBuffer: 16 * 1024 * 1024, killSignal: "SIGKILL", signal: signal || undefined }
+        );
+      } catch (err) {
+        if (signal?.aborted) throw cancelledError();
+        throw err;
+      } finally {
+        clearInterval(pollTimer);
+      }
+      report({
+        stage: "encoding",
+        stageLabel: `正在封装 ${spec.label} 视频与无损音轨…`,
+        progressPercent: 94,
+        completedFrames: totalFrames,
+        totalFrames
+      });
+      const finalScale = `scale=${target.width}:${target.height}:flags=lanczos+accurate_rnd+full_chroma_int,format=yuv420p`;
+      await runFfmpegWithProgress(
+        [
+          "-nostdin", "-v", "error", "-progress", "pipe:1", "-nostats",
+          "-framerate", String(effectiveFps),
+          "-i", path.join(outDir, "frame_%08d.png"),
+          "-i", source,
+          "-map", "0:v:0", "-vf", finalScale, ...videoEncode,
+          "-map", "1:a?", ...audioEncode,
+          "-sn", "-movflags", "+faststart", file
+        ],
+        {
+          durationSeconds: sourceDuration,
+          signal,
+          timeoutMs: 300000,
+          onPercent: pct => {
+            const mapped = Math.min(98, 94 + Math.round((pct / 100) * 4));
+            report({
+              stage: "encoding",
+              stageLabel: `正在封装 ${spec.label} 视频与无损音轨…`,
+              progressPercent: mapped,
+              completedFrames: totalFrames,
+              totalFrames
+            });
+          }
+        }
+      );
+    } else {
+      const filter = upscaleFilter({ width: target.width, height: target.height, preset: options.preset });
+      report({ stage: "encoding", stageLabel: `FFmpeg 超清渲染中（${spec.label}）…`, progressPercent: 5, completedFrames: 0, totalFrames: 0 });
+      await runFfmpegWithProgress(
+        [
+          "-nostdin", "-v", "error", "-progress", "pipe:1", "-nostats",
+          "-i", source,
+          "-map", "0:v:0", "-vf", filter, ...videoEncode,
+          "-map", "0:a?", ...audioEncode,
+          "-sn", "-movflags", "+faststart", file
+        ],
+        {
+          durationSeconds: sourceDuration,
+          signal,
+          timeoutMs: 300000,
+          onPercent: pct => {
+            report({
+              stage: "encoding",
+              stageLabel: `FFmpeg 超清渲染中 · ${pct}%`,
+              progressPercent: Math.max(5, pct),
+              completedFrames: 0,
+              totalFrames: 0
+            });
+          }
+        }
+      );
+    }
+    report({ stage: "finalizing", stageLabel: "正在保存超清成品…", progressPercent: 99 });
+    const outProbe = await exec("ffprobe", ["-v", "error", "-show_streams", "-show_format", "-of", "json", file], { timeout: 15000, signal: signal || undefined });
     const outParsed = JSON.parse(outProbe.stdout || "{}");
     const outVideo = (outParsed.streams || []).find(s => s.codec_type === "video");
     const stat = await fs.stat(file);
     const metadata = {
       engine: options.engine,
+      engineLabel: UPSCALE_ENGINE_LABELS[options.engine] || options.engine,
+      ...(aiPlan ? { model: aiPlan.model, scale: aiPlan.scale } : {}),
       resolution: options.resolution,
       resolutionLabel: spec.label,
       preset: options.preset,
-      presetLabel: UPSCALE_PRESETS[options.preset].label,
+      presetLabel: aiPlan ? aiPlan.presetLabel : UPSCALE_PRESETS[options.preset].label,
       sourceWidth: sourceDims.width,
       sourceHeight: sourceDims.height,
       width: Number(outVideo?.width) || target.width,
       height: Number(outVideo?.height) || target.height,
       durationSeconds: Number(outParsed.format?.duration) || Number(outVideo?.duration) || 0,
-      sizeBytes: stat.size
+      sizeBytes: stat.size,
+      elapsedMs: Date.now() - startedAt
     };
     return await publish(file, metadata);
   } finally {

@@ -4,7 +4,7 @@ export const canvasBackground = ".sc-viewport,.sc-world,.sc-materials,.sc-column
 const paths = {
   list:"m3 8 9-5 9 5-9 5-9-5Zm0 7 9 5 9-5",
   assets:"M3 6h7l2 2h9v12H3V6Z",
-  add:"M6 5h4v4H6zM16 15h4v4h-4zM3 17h6m-3-3v6m4-13c5 0 2 10 6 10",
+  add:"M12 5v14M5 12h14",
   edit:"M6 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm0 8a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm14-7L8.1 14.9M14.5 14.5 20 17M8.1 9.1 12 12",
   pointer:"m5 3 15 10-7 1-3 7-5-18Z",
   hand:"M8 13V7a1.5 1.5 0 0 1 3 0v5-8a1.5 1.5 0 0 1 3 0v8-6a1.5 1.5 0 0 1 3 0v7-3a1.5 1.5 0 0 1 3 0v5c0 4-3 7-7 7-3 0-5-2-7-5l-3-5c-1-2 1-3 3-1l2 2Z",
@@ -18,10 +18,12 @@ function symbol(name) {
 }
 export function canvasNavigationHtml() {
   return `<nav class="sc-rail" aria-label="画布工具">
-    <button type="button" data-nav-list aria-expanded="false">${symbol("list")}<span>节点列表</span></button>
-    <button type="button" data-nav-assets aria-expanded="false">${symbol("assets")}<span>资产库</span></button>
-    <button type="button" data-sc-add aria-expanded="false">${symbol("add")}<span>添加节点</span></button>
-    <button type="button" data-sc-edit aria-pressed="false">${symbol("edit")}<span>剪辑</span></button>
+    <button type="button" data-nav-list aria-expanded="false" title="节点列表" aria-label="节点列表">${symbol("list")}<span>节点列表</span></button>
+    <button type="button" data-nav-assets aria-expanded="false" title="资产库" aria-label="资产库">${symbol("assets")}<span>资产库</span></button>
+    <button type="button" data-sc-add aria-expanded="false" title="添加节点" aria-label="添加节点">${symbol("add")}<span>添加节点</span></button>
+    <span class="sc-rail-sep" aria-hidden="true"></span>
+    <button type="button" data-nav-wires aria-label="隐藏节点连线" title="隐藏节点连线" aria-pressed="true">${symbol("wire")}<span>连线</span></button>
+    <button type="button" data-sc-arrange title="整理画布" aria-label="整理画布">${symbol("arrange")}<span>整理</span></button>
     <button type="button" data-nav-help title="快捷键" aria-label="快捷键">${symbol("keys")}</button>
   </nav>
   <aside class="sc-library" hidden aria-label="节点列表">
@@ -31,10 +33,9 @@ export function canvasNavigationHtml() {
   </aside>
   <div class="sc-view-tools" aria-label="画布视图">
     <button type="button" data-nav-hand aria-label="切换抓手工具" title="选择 / 抓手" aria-pressed="false">${symbol("pointer")}</button>
-    <button type="button" data-nav-wires aria-label="隐藏节点连线" title="隐藏节点连线" aria-pressed="true">${symbol("wire")}</button>
     <button type="button" data-nav-map aria-label="切换小地图" title="小地图" aria-pressed="false">${symbol("map")}</button>
-    <button type="button" data-sc-arrange aria-label="整理画布" title="整理画布">${symbol("arrange")}</button>
-    <button type="button" data-nav-zoom aria-label="缩放选项" aria-expanded="false"><output></output>⌄</button>
+    <button type="button" data-nav-zoom aria-label="缩放选项" aria-expanded="false"><output></output></button>
+    <button type="button" class="sc-fit-pill" data-sc-fit aria-label="适合屏幕" title="适合屏幕">适配</button>
   </div>
   <div class="sc-scale-menu" hidden>
     <label>缩放比例 <input type="number" min="8" max="800" aria-label="缩放比例"> %</label>
@@ -45,15 +46,15 @@ export function canvasNavigationHtml() {
 }
 
 // The editor is outside the transformed world so that typing remains legible at every zoom.
-export function dockNodeEditor(panel, box, viewport, view) {
+export function dockNodeEditor(panel, box, viewport, view, { topClearance = 12 } = {}) {
   if (panel.hidden || !box) return;
-  const mid = view.x+(box.x+box.width/2)*view.scale;
-  const head = view.y+box.y*view.scale, foot = head+box.height*view.scale;
+  const mid = view.x + (box.x + box.width / 2) * view.scale;
+  const head = view.y + box.y * view.scale, foot = head + box.height * view.scale;
   const h = panel.offsetHeight, w = panel.offsetWidth;
-  const below = viewport.clientHeight-foot-12, above = head-12;
-  const y = below < h && above > below ? head-h-12 : foot+12;
-  panel.style.left = Math.max(6,Math.min(mid-w/2,viewport.clientWidth-w-6))+"px";
-  panel.style.top = Math.max(6,Math.min(y,viewport.clientHeight-h-6))+"px";
+  const below = viewport.clientHeight - foot - 12, above = head - topClearance;
+  const y = below < h && above > below ? head - h - topClearance : foot + 12;
+  panel.style.left = Math.max(6, Math.min(mid - w / 2, viewport.clientWidth - w - 6)) + "px";
+  panel.style.top = Math.max(6, Math.min(y, viewport.clientHeight - h - 6)) + "px";
 }
 
 export function mountCanvasNavigation({root,view,viewport,entries,focusNode,useAsset,moveTo,setScale,zoom,fit,help,escape:e}) {

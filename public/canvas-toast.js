@@ -10,7 +10,7 @@ export const TOAST_DURATIONS = Object.freeze({
  */
 export function normalizeToastTone(tone) {
   const raw = String(tone || "").trim().toLowerCase();
-  if (raw === "ready" || raw === "success") return "success";
+  if (raw === "ready" || raw === "success" || raw === "info") return "success";
   if (raw === "error") return "error";
   if (raw === "warn" || raw === "warning") return "warn";
   if (raw === "active" || raw === "loading") return "loading";
@@ -27,7 +27,9 @@ export function classifyShotVideoToast(message, tone, { shotId } = {}) {
   if (!text) return { action: "dismiss", key };
   const normalized = normalizeToastTone(tone);
   if (!normalized) return { action: "dismiss", key };
-  if (normalized === "loading" && text === "正在校验视频参考素材…") return { action: "ignore" };
+  // Video generation, prompt drafting, and prompt final review all render dedicated spatial
+  // in-place feedback on the canvas card / inspector, so never pin persistent loading toasts.
+  if (normalized === "loading") return { action: "dismiss", key };
   const formatted = id && !text.includes(id) ? `${id} · ${text}` : text;
   return { action: "show", key, tone: normalized, message: formatted };
 }
@@ -67,15 +69,15 @@ export function formatSlotSyncToast(filled, { sourceNode = null, skipped = [], r
  */
 export function toastIconMarkup(tone) {
   if (tone === "success") {
-    return '<svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><circle cx="10" cy="10" r="9" fill="#52c41a"/><path d="m6.3 10.2 2.4 2.4 5-5" fill="none" stroke="#141615" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    return '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="4" fill="#7bc89c"/></svg>';
   }
   if (tone === "error") {
-    return '<svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><circle cx="10" cy="10" r="9" fill="#ff4d4f"/><path d="m7 7 6 6m0-6-6 6" fill="none" stroke="#141615" stroke-width="2" stroke-linecap="round"/></svg>';
+    return '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="4" fill="#ff8e83"/></svg>';
   }
   if (tone === "warn") {
-    return '<svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><circle cx="10" cy="10" r="9" fill="#faad14"/><path d="M10 5.8v5.2m0 3.1h.01" fill="none" stroke="#141615" stroke-width="2.1" stroke-linecap="round"/></svg>';
+    return '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="4" fill="#f0a85c"/></svg>';
   }
-  return '<svg class="sc-toast-spinner" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><circle cx="10" cy="10" r="7.5" fill="none" stroke="#3d4045" stroke-width="2.4"/><path d="M10 2.5a7.5 7.5 0 0 1 7.5 7.5" fill="none" stroke="#ffad84" stroke-width="2.4" stroke-linecap="round"/></svg>';
+  return '<svg class="sc-toast-spinner" viewBox="0 0 20 20" width="15" height="15" aria-hidden="true"><circle cx="10" cy="10" r="7.5" fill="none" stroke="rgba(255,255,255,.16)" stroke-width="2.2"/><path d="M10 2.5a7.5 7.5 0 0 1 7.5 7.5" fill="none" stroke="#ffad84" stroke-width="2.2" stroke-linecap="round"/></svg>';
 }
 
 /**

@@ -109,6 +109,37 @@ test("单镜参考面板连续性提醒覆盖 continuous 漏尾帧、同场跨�
     referenceAssets: [{ imageRole: "view" }]
   });
   assert.deepEqual(clean, []);
+
+  // 时间连续但第 0 秒已明确切新机位（如双人中景硬切单人近景），或跨场 continuous，不再瞎催插尾帧
+  const cutAwayShot = {
+    shotId: "A04",
+    sourceSceneIds: ["S2"],
+    transitionIn: { type: "continuous" },
+    beats: [
+      { startSeconds: 0, endSeconds: 3, location: "客厅", camera: "切至床边星的单人中近景，固定机位。", framing: "星的半身中近景" }
+    ]
+  };
+  assert.deepEqual(shotVideoContinuityWarnings({
+    shot: cutAwayShot,
+    previousShot: prevShot,
+    previousAvailable: true,
+    includePreviousShotFrames: false
+  }), []);
+
+  const crossSceneShot = {
+    shotId: "A06",
+    sourceSceneIds: ["S4"],
+    transitionIn: { type: "continuous" },
+    beats: [
+      { startSeconds: 0, endSeconds: 4, location: "刃的卧室", camera: "固定中景", framing: "室内中景" }
+    ]
+  };
+  assert.deepEqual(shotVideoContinuityWarnings({
+    shot: crossSceneShot,
+    previousShot: prevShot,
+    previousAvailable: true,
+    includePreviousShotFrames: false
+  }), []);
 });
 
 test("视频生成只从当前 4.0 Plan 解析 exact shot，运行时只允许显式覆盖 videoPrompt", () => {

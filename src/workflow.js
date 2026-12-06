@@ -84,6 +84,7 @@ import {
   mockMemeResearch,
   normalizeMemeResearchRequest
 } from "./director-plan-meme-research.js";
+import { buildTopicsDiversityBrief } from "./director-plan-comedy-engines.js";
 import { authorTexts, planSeries, libraryInstructions, librarySuggestionsSchema, normalizeLibraryControl, validateSuggestions } from "./director-plan-library.js";
 import { turnAllowsModifyingExistingConfirmed } from "../public/director-plan-state.js";
 import {
@@ -137,7 +138,7 @@ import {
   findCandidate,
   mergeStoryCandidateRevision
 } from "./story-candidate-revision.js";
-import { CHARACTER_BOUNDARY_WARNING_PREFIX, InputError, OutputContractError, characterReferenceBoundaryMismatch, characterReferenceRestorableMissingTraits, CREATIVE_BRIEF_SCHEMA_VERSION, ensureFullStoryMatchesProfile, ensureOutputContract, ensureThemeVariantsMatchProfile, ensureVisualGuardrailsMatchesProfile, materializeGlobalCharacterBoundaryViews, normalizeGlobalCharacterBoundaryTerms, requireFrames, requireObject, requireText,
+import { CHARACTER_BOUNDARY_WARNING_PREFIX, InputError, OutputContractError, characterReferenceBoundaryMismatch, characterReferenceRestorableMissingTraits, CREATIVE_BRIEF_SCHEMA_VERSION, ensureFullStoryMatchesProfile, ensureOutputContract, ensureThemeVariantsMatchProfile, ensureVisualGuardrailsMatchesProfile, extractFixedCharacterName, materializeGlobalCharacterBoundaryViews, normalizeGlobalCharacterBoundaryTerms, requireFrames, requireObject, requireText,
   deriveStoryCandidateProjections,
   ensureAnimationPlanMatchesProfile,
   ensureStoryEntryCandidatesContract,
@@ -879,13 +880,32 @@ export class WorkflowService {
     const control = normalizeLibraryControl(libraryControl);
     const topicsInput = normalizeDirectorPlanTopicsRequest(request);
     let topicsCtx = null;
+    let seriesName = "";
     if (series !== undefined) {
-      const name = planSeries(series);
+      seriesName = planSeries(series);
       if (this.directorPlanLibrary && this.hasLiveClient) {
-        topicsCtx = this.directorPlanLibrary.topicsContext(name, control);
+        topicsCtx = this.directorPlanLibrary.topicsContext(seriesName, control);
       }
     }
-    const prompt = directorPlanTopicsPrompt(topicsInput) + (topicsCtx?.prompt || "");
+    const recentTopics = topicsCtx?.recentTopics || [];
+    const hasStyleBible = Boolean(topicsCtx?.styleBible);
+    const diversityBrief = buildTopicsDiversityBrief({
+      count: topicsInput.count,
+      characterNames: topicsCtx?.characterNames || [],
+      fixedName: extractFixedCharacterName(topicsInput.creatorContext.fixedCharacter),
+      hasStyleBible,
+      direction: topicsInput.direction
+    });
+    const mergedExcludeTitles = [...new Set([
+      ...(topicsInput.excludeTitles || []),
+      ...(!topicsInput.direction ? recentTopics.slice(0, 16).map((item) => item.title) : [])
+    ])];
+    const prompt = directorPlanTopicsPrompt({
+      ...topicsInput,
+      hasStyleBible,
+      diversityBrief,
+      recentTopics
+    }) + (topicsCtx?.prompt || "");
     const { data, metadata } = await this._runStoryPlannerJson({
       input: request,
       systemPrompt: DIRECTOR_PLAN_TOPICS_SYSTEM_PROMPT,
@@ -896,11 +916,14 @@ export class WorkflowService {
         schema: directorPlanTopicsModelSchema()
       },
       validate: (candidate) => ensureDirectorPlanTopicsContract(candidate, {
-        excludeTitles: topicsInput.excludeTitles,
+        excludeTitles: mergedExcludeTitles,
         expectedCount: topicsInput.count
       }),
       mockResult: () => mockDirectorPlanTopics(topicsInput)
     });
+    if (seriesName && this.directorPlanLibrary && this.hasLiveClient) {
+      this.directorPlanLibrary.recordTopicHistory(seriesName, data.topics, { source: "topic" });
+    }
     return {
       topics: data.topics,
       ...(topicsCtx?.styleBible ? { styleBible: topicsCtx.styleBible } : {}),
@@ -1012,6 +1035,12 @@ export class WorkflowService {
       mockResult: () => mockDirectorPlanDraft(draftInput)
     });
     if (!draftInput.enableFinalReview) {
+      if (context?.series && this.directorPlanLibrary && this.hasLiveClient) {
+        this.directorPlanLibrary.recordTopicHistory(context.series, [{
+          title: initialDraft.title,
+          tagline: draftInput.planState.premise || draftInput.planState.workingTitle || ""
+        }], { source: "draft" });
+      }
       return { draft: initialDraft, metadata: initialMeta };
     }
     const initialDraftSnapshot = {
@@ -1071,6 +1100,12 @@ export class WorkflowService {
         ]
       }
     };
+    if (context?.series && this.directorPlanLibrary && this.hasLiveClient) {
+      this.directorPlanLibrary.recordTopicHistory(context.series, [{
+        title: polishedDraft.title,
+        tagline: draftInput.planState.premise || draftInput.planState.workingTitle || ""
+      }], { source: "draft" });
+    }
     return {
       draft: {
         ...polishedDraft,

@@ -67,6 +67,71 @@ export function createDirectorPlanController({ maxMessages = 120, enableFinalRev
     get usageTotal() { return { ...usageTotal }; },
     get mediaAssets() { return mediaAssets; },
     get stagedMedia() { return stagedMedia; },
+    get hasContent() {
+      return Boolean(
+        messages.length
+        || (draft && String(draft.storyText || "").trim())
+        || planState.workingTitle
+        || planState.premise
+        || planState.confirmed.length
+        || planState.beatPreview.length
+      );
+    },
+
+    exportSnapshot() {
+      return {
+        sequence,
+        messages: structuredClone(messages),
+        planState: structuredClone(planState),
+        draft: draft ? structuredClone(draft) : null,
+        draftVersion,
+        finalReviewEnabled,
+        viewMode: viewMode === "draft" && draft ? "draft" : "plan",
+        activeQuestions: activeQuestions ? structuredClone(activeQuestions) : null,
+        usageTotal: { ...usageTotal },
+        mediaAssets: mediaAssets.map(serializeMediaForSnapshot),
+        imageSeq,
+        videoSeq
+      };
+    },
+
+    loadSnapshot(snapshot, { viewMode: overrideViewMode } = {}) {
+      const src = snapshot && typeof snapshot === "object" ? snapshot : {};
+      messages = Array.isArray(src.messages) ? structuredClone(src.messages).slice(-maxMessages) : [];
+      const maxMsgSeq = messages.reduce((acc, item) => {
+        const m = /^plan-msg-(\d+)$/u.exec(String(item?.id || ""));
+        return m ? Math.max(acc, Number(m[1])) : acc;
+      }, 0);
+      sequence = Math.max(maxMsgSeq, Math.floor(Number(src.sequence) || 0));
+      planState = src.planState && typeof src.planState === "object"
+        ? { ...createEmptyDirectorPlanState(), ...structuredClone(src.planState) }
+        : createEmptyDirectorPlanState();
+      draft = src.draft && typeof src.draft === "object" ? structuredClone(src.draft) : null;
+      draftVersion = src.draftVersion === "initial" && draft?.initialDraft ? "initial" : "polished";
+      if (typeof src.finalReviewEnabled === "boolean") {
+        finalReviewEnabled = src.finalReviewEnabled;
+      }
+      const nextMode = overrideViewMode !== undefined ? overrideViewMode : src.viewMode;
+      viewMode = nextMode === "draft" && draft ? "draft" : "plan";
+      pendingKind = "";
+      activeQuestions = src.activeQuestions && typeof src.activeQuestions === "object"
+        && messages.some((m) => m.id === src.activeQuestions.messageId && m.questionCardState === "pending")
+        ? structuredClone(src.activeQuestions)
+        : null;
+      usageTotal = normalizeUsage(src.usageTotal);
+      mediaAssets = Array.isArray(src.mediaAssets) ? structuredClone(src.mediaAssets) : [];
+      stagedMedia = [];
+      const maxImgSeq = mediaAssets.reduce((acc, item) => {
+        const m = /^img-(\d+)$/u.exec(String(item?.id || ""));
+        return m ? Math.max(acc, Number(m[1])) : acc;
+      }, 0);
+      const maxVidSeq = mediaAssets.reduce((acc, item) => {
+        const m = /^vid-(\d+)$/u.exec(String(item?.id || ""));
+        return m ? Math.max(acc, Number(m[1])) : acc;
+      }, 0);
+      imageSeq = Math.max(maxImgSeq, Math.floor(Number(src.imageSeq) || 0));
+      videoSeq = Math.max(maxVidSeq, Math.floor(Number(src.videoSeq) || 0));
+    },
 
     setFinalReviewEnabled(value) {
       finalReviewEnabled = Boolean(value);
@@ -526,6 +591,50 @@ export function createDirectorPlanController({ maxMessages = 120, enableFinalRev
 
 function emptyUsage() {
   return { calls: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0, estimatedCostCny: 0, hasCost: false };
+}
+
+function normalizeUsage(value) {
+  const src = value && typeof value === "object" ? value : {};
+  return {
+    calls: Math.max(0, Math.floor(Number(src.calls) || 0)),
+    promptTokens: Math.max(0, Math.floor(Number(src.promptTokens) || 0)),
+    completionTokens: Math.max(0, Math.floor(Number(src.completionTokens) || 0)),
+    totalTokens: Math.max(0, Math.floor(Number(src.totalTokens) || 0)),
+    estimatedCostCny: Number.isFinite(Number(src.estimatedCostCny)) && Number(src.estimatedCostCny) > 0
+      ? Number(src.estimatedCostCny)
+      : 0,
+    hasCost: Boolean(src.hasCost)
+  };
+}
+
+function serializeMediaForSnapshot(item) {
+  if (!item || typeof item !== "object") return item;
+  if (item.kind === "image") {
+    return {
+      id: item.id,
+      kind: "image",
+      label: item.label,
+      ...(item.name ? { name: item.name } : {}),
+      ...(item.mediaHash ? { mediaHash: item.mediaHash } : {}),
+      ...(item.dataUrl ? { dataUrl: item.dataUrl } : {}),
+      ...(item.previewUrl ? { previewUrl: item.previewUrl } : {})
+    };
+  }
+  return {
+    id: item.id,
+    kind: "video",
+    label: item.label,
+    ...(item.name ? { name: item.name } : {}),
+    ...(item.durationSeconds ? { durationSeconds: item.durationSeconds } : {}),
+    ...(item.thumbnailHash ? { thumbnailHash: item.thumbnailHash } : {}),
+    ...(item.thumbnailDataUrl ? { thumbnailDataUrl: item.thumbnailDataUrl } : {}),
+    ...(item.previewUrl ? { previewUrl: item.previewUrl } : {}),
+    frames: (item.frames || []).map((frame) => ({
+      timestamp: frame.timestamp ?? 0,
+      ...(frame.mediaHash ? { mediaHash: frame.mediaHash } : {}),
+      ...(frame.dataUrl ? { dataUrl: frame.dataUrl } : {})
+    }))
+  };
 }
 
 function usageText(usage, label) {

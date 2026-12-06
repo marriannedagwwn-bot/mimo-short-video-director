@@ -37,6 +37,14 @@ function formatModelLabel(provider, model) {
 }
 
 const RETURN_MASTER_CAMERA_PATTERN = /切回|回到|同一机位|同机位|同一构图|主全景/u;
+const OPENING_CAMERA_CUT_PATTERN = /(?:硬切|跳切|切镜头|切至|切到|切回|切换至|切换到|反打)/u;
+
+function openingBeatCutsAwayFromPrevious(shot = null, previousShot = null) {
+  if (previousShot && !sameSceneShots(previousShot, shot)) return true;
+  const firstBeat = Array.isArray(shot?.beats) ? shot.beats[0] : null;
+  if (!firstBeat) return false;
+  return OPENING_CAMERA_CUT_PATTERN.test(String(firstBeat.camera || ""));
+}
 
 /**
  * Computes non-blocking continuity warnings shown in the shot video reference panel.
@@ -53,7 +61,7 @@ export function shotVideoContinuityWarnings({
   if (!shot) return [];
   const warnings = [];
   const transitionType = String(shot?.transitionIn?.type || "").trim().toLowerCase();
-  if (transitionType === "continuous" && !includePreviousShotFrames) {
+  if (transitionType === "continuous" && !includePreviousShotFrames && !openingBeatCutsAwayFromPrevious(shot, previousShot)) {
     const prevId = String(previousShot?.shotId || "").trim() || "上一镜";
     warnings.push(
       previousAvailable

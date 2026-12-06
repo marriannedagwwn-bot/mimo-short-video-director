@@ -1,4 +1,64 @@
 import { cameraModeOptions, canvasImageAsset, loadCanvasImage, mountPanoramaViewer } from "./canvas-panorama.js";
+import { sampleVideoFramePalette } from "./canvas-particle-wave.js";
+
+const UPSCALE_ENGINE = "local-realesrgan";
+const UPSCALE_PREFS_KEY = "mimo.canvasUpscalePrefs.v1";
+
+const UPSCALE_RESOLUTIONS = [
+  { value: "1080p", label: "1080P", longEdge: 1920 },
+  { value: "2k", label: "2K", longEdge: 2560 },
+  { value: "4k", label: "4K", longEdge: 3840 }
+];
+
+const UPSCALE_MODELS = [
+  { value: "anime", name: "AnimeVideo-v3", note: "动漫推荐" },
+  { value: "detail", name: "x4plus-anime", note: "极致线条" },
+  { value: "clean", name: "x4plus", note: "柔和写实" }
+];
+
+export function resolveUpscaleResolution(sourceWidth, sourceHeight, preferred = "2k") {
+  const srcLong = Math.max(Number(sourceWidth) || 0, Number(sourceHeight) || 0);
+  const validPreferred = UPSCALE_RESOLUTIONS.find(r => r.value === preferred) || UPSCALE_RESOLUTIONS[1];
+  if (srcLong <= 0 || validPreferred.longEdge >= srcLong) return validPreferred.value;
+  const bumped = UPSCALE_RESOLUTIONS.find(r => r.longEdge >= srcLong);
+  return bumped ? bumped.value : "4k";
+}
+
+export function upscaleResolutionPreview(sourceWidth, sourceHeight, resolution) {
+  const w = Number(sourceWidth) || 0;
+  const h = Number(sourceHeight) || 0;
+  const spec = UPSCALE_RESOLUTIONS.find(r => r.value === resolution) || UPSCALE_RESOLUTIONS[1];
+  if (w < 2 || h < 2) return { label: spec.label, width: 0, height: 0, text: `目标 ${spec.label}` };
+  const srcLong = Math.max(w, h);
+  const even = n => Math.max(2, Math.round(n / 2) * 2);
+  const scale = spec.longEdge / srcLong;
+  const tw = w >= h ? spec.longEdge : even(w * scale);
+  const th = h > w ? spec.longEdge : even(h * scale);
+  return { label: spec.label, width: tw, height: th, text: `${w}×${h} → ${tw}×${th}` };
+}
+
+function loadUpscalePrefs() {
+  try {
+    const raw = typeof localStorage !== "undefined" ? localStorage.getItem(UPSCALE_PREFS_KEY) : null;
+    const parsed = raw ? JSON.parse(raw) : null;
+    const resolution = UPSCALE_RESOLUTIONS.some(r => r.value === parsed?.resolution) ? parsed.resolution : "2k";
+    const preset = UPSCALE_MODELS.some(m => m.value === parsed?.preset) ? parsed.preset : "anime";
+    return { resolution, preset };
+  } catch {
+    return { resolution: "2k", preset: "anime" };
+  }
+}
+
+function saveUpscalePrefs(prefs) {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(UPSCALE_PREFS_KEY, JSON.stringify({
+        resolution: prefs.resolution,
+        preset: prefs.preset
+      }));
+    }
+  } catch { /* ignore private mode */ }
+}
 
 const icons = {
   upscale:"M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6Zm3.5 3v6m0-3h4m0-3v6m3.5-6h2a2.5 2.5 0 0 1 0 5h-2v-5Z",
@@ -15,9 +75,9 @@ function button(action,label,mode,title=label) {
 }
 export function mediaToolbarHtml() {
   return `<div class="sc-media-tools" role="group" aria-label="节点媒体工具" hidden>
-    ${button("upscale","变超清","video","将当前视频放大增强为超清版本")}${button("subtitles","去字幕","video")}${button("frame","抽帧","video","抽取当前帧为图片节点")}
+    <span class="sc-upscale-split" data-for="video">${button("upscale","变超清","video","直接以当前 AI 超清设置开始处理（点右侧 ▾ 切换分辨率与模型）")}<button type="button" class="sc-upscale-caret" data-upscale-menu-toggle data-for="video" title="选择超清分辨率与模型" aria-label="选择超清分辨率与模型" aria-expanded="false">▾</button></span>${button("subtitles","去字幕","video")}${button("frame","抽帧","video","抽取当前帧为图片节点")}
     ${button("panorama","生成 720° 全景","image")}${button("view","按全景图取景","image")}${button("grid","宫格切分","image")}${button("original","查看原图","image")}
-    ${button("download","下载","both")}</div>`;
+    ${button("download","下载","both")}<div class="sc-upscale-popover" data-upscale-popover hidden></div></div>`;
 }
 
 function download(url,name) {
@@ -88,9 +148,293 @@ function selectRegion(surface,marker) {
   return ()=>region;
 }
 
-export function mountMediaToolbar({root,view,material,position,columns,popup,escape:e,focus,removeSubtitles,upscaleVideo,adoptUpscaledVideo,imageTools}) {
+export function mountMediaToolbar({
+  root, view, material, position, columns, popup, escape: e, focus,
+  removeSubtitles, upscaleVideo, startUpscaleVideo, upscaleStatus, cancelUpscaleVideo, dismissUpscaleVideo,
+  adoptUpscaledVideo, onWavesChanged, onUpscaleNotice, imageTools
+}) {
   const bar = root.querySelector(".sc-media-tools"), dialog = root.querySelector(".sc-dialog");
   const viewport = root.querySelector(".sc-viewport"), body = dialog.querySelector("[data-sc-body]");
+  const popover = bar.querySelector("[data-upscale-popover]");
+  const upscaleJobs = new Map();
+  const adoptingShots = new Set();
+  const paletteCache = new Map();
+  const notifiedFailures = new Set();
+  let upscalePrefs = loadUpscalePrefs();
+  let upscalePollTimer = null;
+  let popoverShotId = "";
+  let disposed = false;
+
+  function itemForShot(shotId) {
+    const video = columns.get(shotId)?.querySelector(".sc-cover video");
+    return video
+      ? { kind: "video", video, url: video.getAttribute("src"), home: shotId, box: position(shotId), name: shotId }
+      : { kind: "video", video: null, url: "", home: shotId, box: position(shotId), name: shotId };
+  }
+
+  function applyPaletteToOverlay(overlay, palette) {
+    if (!overlay || !palette) return;
+    const orbs = palette.orbs || [];
+    for (let i = 0; i < 4; i += 1) {
+      if (orbs[i]) overlay.style.setProperty(`--am-c${i + 1}`, orbs[i]);
+    }
+    const waveCanvas = overlay.querySelector("[data-sc-wave-canvas]");
+    if (waveCanvas) waveCanvas._wavePaletteGrid = palette.grid || null;
+  }
+
+  function getOrSamplePalette(shotId, video, overlay) {
+    const cached = paletteCache.get(shotId);
+    if (cached?.sampled) return cached;
+    const sampled = sampleVideoFramePalette(video);
+    if (sampled.sampled) {
+      paletteCache.set(shotId, sampled);
+      return sampled;
+    }
+    if (video && !video._scPalettePending) {
+      video._scPalettePending = true;
+      const onReady = () => {
+        video._scPalettePending = false;
+        const fresh = sampleVideoFramePalette(video);
+        if (fresh.sampled) {
+          paletteCache.set(shotId, fresh);
+          const liveOverlay = columns.get(shotId)?.querySelector?.("[data-upscale-overlay]");
+          if (liveOverlay) applyPaletteToOverlay(liveOverlay, fresh);
+        }
+      };
+      video.addEventListener?.("loadeddata", onReady, { once: true });
+      video.addEventListener?.("seeked", onReady, { once: true });
+    }
+    return sampled;
+  }
+
+  function closeUpscalePopover() {
+    if (!popover || popover.hidden) return;
+    popover.hidden = true;
+    popoverShotId = "";
+    const caret = bar.querySelector("[data-upscale-menu-toggle]");
+    caret?.setAttribute("aria-expanded", "false");
+  }
+
+  function syncToolbarUpscaleLabel(item) {
+    const btn = bar.querySelector("[data-media-tool=upscale]");
+    if (!btn) return;
+    const effRes = resolveUpscaleResolution(item?.video?.videoWidth, item?.video?.videoHeight, upscalePrefs.resolution);
+    const spec = UPSCALE_RESOLUTIONS.find(r => r.value === effRes) || UPSCALE_RESOLUTIONS[1];
+    const model = UPSCALE_MODELS.find(m => m.value === upscalePrefs.preset) || UPSCALE_MODELS[0];
+    const span = btn.querySelector("span");
+    if (span) span.textContent = `变超清 · ${spec.label}`;
+    btn.title = `直接以 ${spec.label} · ${model.name} 开始 AI 超清（点右侧 ▾ 修改设置）`;
+  }
+
+  function renderUpscalePopover(item) {
+    if (!popover || !item || item.kind !== "video") return;
+    const srcW = Number(item.video?.videoWidth) || 0;
+    const srcH = Number(item.video?.videoHeight) || 0;
+    const srcLong = Math.max(srcW, srcH);
+    const effRes = resolveUpscaleResolution(srcW, srcH, upscalePrefs.resolution);
+    const preview = upscaleResolutionPreview(srcW, srcH, effRes);
+    popover.innerHTML = `<div class="sc-up-top">
+      <span>${e(preview.text)}</span>
+      <em>本机 AI · 0 积分</em>
+    </div>
+    <div class="sc-up-seg" role="radiogroup" aria-label="目标分辨率">
+      ${UPSCALE_RESOLUTIONS.map(r => {
+        const disabled = srcLong > 0 && r.longEdge < srcLong;
+        const active = r.value === effRes;
+        return `<button type="button" data-up-res="${r.value}" aria-pressed="${active}"${disabled ? ' disabled title="低于原片分辨率"' : ""}>${r.label}</button>`;
+      }).join("")}
+    </div>
+    <div class="sc-up-models" role="radiogroup" aria-label="AI 模型">
+      ${UPSCALE_MODELS.map(m => {
+        const active = m.value === upscalePrefs.preset;
+        return `<button type="button" class="sc-up-model" data-up-preset="${m.value}" aria-pressed="${active}"><span><strong>${e(m.name)}</strong><small>${e(m.note)}</small></span><i>✓</i></button>`;
+      }).join("")}
+    </div>
+    <button type="button" class="sc-up-run" data-up-start="${e(item.home)}">开始超清</button>`;
+  }
+
+  function openUpscalePopover(item) {
+    if (!popover || !item || item.kind !== "video") return;
+    popoverShotId = item.home;
+    renderUpscalePopover(item);
+    popover.hidden = false;
+    const caret = bar.querySelector("[data-upscale-menu-toggle]");
+    caret?.setAttribute("aria-expanded", "true");
+  }
+
+  async function autoAdoptUpscaleJob(shotId, job) {
+    if (!adoptUpscaledVideo || adoptingShots.has(shotId) || !job?.result?.url) return;
+    adoptingShots.add(shotId);
+    try {
+      const applied = await adoptUpscaledVideo({
+        shotId,
+        outputUrl: job.result.url,
+        engine: job.engine || UPSCALE_ENGINE,
+        resolution: job.resolution || job.result.resolution,
+        preset: job.preset || job.result.preset,
+        skipConfirm: true
+      });
+      if (applied) {
+        if (dismissUpscaleVideo) {
+          try { await dismissUpscaleVideo({ shotId, adopted: true }); } catch { /* ignore */ }
+        }
+        const cur = upscaleJobs.get(shotId);
+        if (cur) cur.adoptedAt = new Date().toISOString();
+        paletteCache.delete(shotId);
+      }
+    } catch (error) {
+      const cur = upscaleJobs.get(shotId);
+      if (cur) {
+        cur.status = "failed";
+        cur.error = error?.message || "应用超清版本失败";
+      }
+      onUpscaleNotice?.({ shotId, tone: "error", message: `${shotId} 超清应用失败 · ${error?.message || "请重试"}` });
+    } finally {
+      adoptingShots.delete(shotId);
+      renderUpscaleBadges();
+      dock();
+    }
+  }
+
+  function removeUpscaleOverlay(col) {
+    const preview = col?.querySelector?.(".sc-node-preview");
+    const cover = col?.querySelector?.(".sc-cover");
+    const overlay = cover?.querySelector?.("[data-upscale-overlay]");
+    const cancelBtn = preview?.querySelector?.("[data-upscale-cancel-shot]");
+    let removed = false;
+    if (overlay) { overlay.remove(); removed = true; }
+    if (cancelBtn) cancelBtn.remove();
+    preview?.classList?.remove?.("is-upscaling");
+    return removed;
+  }
+
+  function renderUpscaleBadges() {
+    let waveChanged = false;
+    for (const [shotId, col] of columns.entries()) {
+      const preview = col?.querySelector?.(".sc-node-preview");
+      const cover = col?.querySelector?.(".sc-cover");
+      if (!cover) continue;
+      const job = upscaleJobs.get(shotId);
+      const isRunning = job?.status === "running";
+      const isAdopting = job?.status === "completed" && !job.adoptedAt && Boolean(job.result?.url);
+      const isFailed = job?.status === "failed" || job?.status === "interrupted";
+
+      if (isAdopting && !adoptingShots.has(shotId)) {
+        void autoAdoptUpscaleJob(shotId, job);
+      }
+
+      if (isRunning || isAdopting) {
+        preview?.querySelector?.("[data-upscale-badge]")?.remove();
+        preview?.classList?.add?.("is-upscaling");
+        const pct = isAdopting ? 99 : Math.max(1, Math.min(99, Number(job.progressPercent) || 1));
+        const resLabel = String(job.resolution || "2k").toUpperCase();
+        const metaText = isAdopting
+          ? `${resLabel} · 正在替换成片`
+          : job.totalFrames > 0
+            ? `${resLabel} · ${job.completedFrames || 0} / ${job.totalFrames} 帧`
+            : `${resLabel} · ${job.stage === "encoding" ? "封装音轨" : job.stage === "extracting" ? "拆帧中" : "AI 准备中"}`;
+        const pillText = isAdopting ? "应用超清中..." : `超清中 ${pct}%...`;
+
+        let overlay = cover.querySelector("[data-upscale-overlay]");
+        if (!overlay) {
+          overlay = document.createElement("span");
+          overlay.className = "sc-upscale-overlay";
+          overlay.dataset.upscaleOverlay = shotId;
+          overlay.innerHTML = `<span class="sc-upscale-mesh" aria-hidden="true"><i class="sc-am-orb is-1"></i><i class="sc-am-orb is-2"></i><i class="sc-am-orb is-3"></i><i class="sc-am-orb is-4"></i></span><span class="sc-upscale-veil" aria-hidden="true"></span><canvas class="sc-wave-canvas" data-sc-wave-canvas data-wave-mode="upscale" data-wave-progress="${pct}" aria-hidden="true"></canvas><span class="sc-upscale-meta-pill" data-upscale-meta></span><span class="sc-loading-pill" data-upscale-pill></span>`;
+          cover.appendChild(overlay);
+          const video = cover.querySelector("video");
+          applyPaletteToOverlay(overlay, getOrSamplePalette(shotId, video, overlay));
+          waveChanged = true;
+        }
+        const waveCanvas = overlay.querySelector("[data-sc-wave-canvas]");
+        if (waveCanvas) waveCanvas.dataset.waveProgress = String(pct);
+        const metaEl = overlay.querySelector("[data-upscale-meta]");
+        if (metaEl && metaEl.textContent !== metaText) metaEl.textContent = metaText;
+        const pillEl = overlay.querySelector("[data-upscale-pill]");
+        if (pillEl && pillEl.textContent !== pillText) pillEl.textContent = pillText;
+
+        if (preview && cancelUpscaleVideo && !isAdopting) {
+          if (!preview.querySelector("[data-upscale-cancel-shot]")) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "sc-cancel-task sc-upscale-cancel";
+            btn.dataset.upscaleCancelShot = shotId;
+            btn.textContent = "取消超清";
+            preview.appendChild(btn);
+          }
+        } else {
+          preview?.querySelector?.("[data-upscale-cancel-shot]")?.remove();
+        }
+        continue;
+      }
+
+      if (removeUpscaleOverlay(col)) waveChanged = true;
+
+      const badgeHost = preview || cover;
+      let badge = badgeHost.querySelector("[data-upscale-badge]");
+      if (!isFailed) {
+        badge?.remove();
+        continue;
+      }
+      const failKey = `${shotId}:${job.updatedAt || job.startedAt || job.error || job.status}`;
+      if (!notifiedFailures.has(failKey)) {
+        notifiedFailures.add(failKey);
+        onUpscaleNotice?.({
+          shotId,
+          tone: "error",
+          message: `${shotId} 超清失败 · ${job.error || "请重试"}`
+        });
+      }
+      if (!badge) {
+        badge = document.createElement("span");
+        badge.className = "sc-upscale-badge";
+        badge.dataset.upscaleBadge = shotId;
+        badge.innerHTML = `<button type="button" class="sc-upscale-retry" data-upscale-retry="${e(shotId)}"><i></i><span></span></button><button type="button" class="sc-upscale-dismiss" data-upscale-dismiss="${e(shotId)}" aria-label="关闭失败提示">×</button>`;
+        badgeHost.appendChild(badge);
+      }
+      badge.dataset.state = job.status;
+      const retryBtn = badge.querySelector("[data-upscale-retry]");
+      if (retryBtn) {
+        const label = job.status === "interrupted" ? "超清中断 · 重试" : "超清失败 · 重试";
+        retryBtn.title = job.error || "点击重新超清";
+        const span = retryBtn.querySelector("span");
+        if (span && span.textContent !== label) span.textContent = label;
+      }
+    }
+    if (waveChanged) onWavesChanged?.();
+  }
+
+  function ensureUpscalePolling() {
+    if (disposed || !upscaleStatus) return;
+    const hasRunning = [...upscaleJobs.values()].some(job => job?.status === "running");
+    if (!hasRunning) {
+      if (upscalePollTimer) { clearInterval(upscalePollTimer); upscalePollTimer = null; }
+      return;
+    }
+    if (upscalePollTimer) return;
+    upscalePollTimer = setInterval(() => {
+      void refreshUpscaleJobs();
+    }, 900);
+  }
+
+  async function refreshUpscaleJobs() {
+    if (disposed || !upscaleStatus) return;
+    try {
+      const data = await upscaleStatus({});
+      if (disposed) return;
+      upscaleJobs.clear();
+      for (const job of Array.isArray(data?.jobs) ? data.jobs : []) {
+        if (job?.shotId) upscaleJobs.set(job.shotId, job);
+      }
+      renderUpscaleBadges();
+      ensureUpscalePolling();
+      dock();
+    } catch { /* ignore transient poll errors */ }
+  }
+
+  if (upscaleStatus) {
+    void refreshUpscaleJobs();
+  }
   function current() {
     if (view.deselected) return null;
     const mat = material.selectedTarget();
@@ -101,20 +445,75 @@ export function mountMediaToolbar({root,view,material,position,columns,popup,esc
     const video = columns.get(view.shotId)?.querySelector(".sc-cover video");
     return video ? {kind:"video",video,url:video.getAttribute("src"),home:view.shotId,box:position(view.shotId),name:view.shotId} : null;
   }
+  function overlaps(a, b) {
+    return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+  }
+  function activeEditorRect() {
+    const vpRect = viewport.getBoundingClientRect ? viewport.getBoundingClientRect() : { left: 0, top: 0 };
+    const panels = [root.querySelector(".sc-material-editor"), root.querySelector(".sc-inspector")];
+    for (const panel of panels) {
+      if (!panel || panel.hidden) continue;
+      let left = parseFloat(panel.style.left);
+      let top = parseFloat(panel.style.top);
+      let width = panel.offsetWidth;
+      let height = panel.offsetHeight;
+      if ((!Number.isFinite(left) || !Number.isFinite(top)) && panel.getBoundingClientRect) {
+        const r = panel.getBoundingClientRect();
+        left = r.left - vpRect.left;
+        top = r.top - vpRect.top;
+        width = width || r.width;
+        height = height || r.height;
+      }
+      if (!Number.isFinite(left) || !Number.isFinite(top) || !width || !height) continue;
+      return { left, top, right: left + width, bottom: top + height, width, height };
+    }
+    return null;
+  }
   function dock() {
     const item=current();
-    if (!item) {bar.hidden=true;return;}
+    const isUpscaling = item?.kind === "video" && upscaleJobs.get(item.home)?.status === "running";
+    if (!item || isUpscaling) {
+      bar.hidden = true;
+      closeUpscalePopover();
+      return;
+    }
     const b=item.box, x=view.x+b.x*view.scale, y=view.y+b.y*view.scale;
-    bar.hidden = x+b.width*view.scale < 0 || x > viewport.clientWidth || y+b.height*view.scale < 0 || y > viewport.clientHeight;
-    if (bar.hidden) return;
+    const nodeBottom = y + b.height * view.scale;
+    bar.hidden = x+b.width*view.scale < 0 || x > viewport.clientWidth || nodeBottom < 0 || y > viewport.clientHeight;
+    if (bar.hidden) {
+      closeUpscalePopover();
+      return;
+    }
+    if (popover && !popover.hidden && popoverShotId !== item.home) closeUpscalePopover();
     bar.dataset.kind=item.kind;
+    if (item.kind === "video") syncToolbarUpscaleLabel(item);
     const isPanorama = item.node?.asset?.projection === "equirectangular";
     bar.querySelector("[data-media-tool=panorama]").hidden = isPanorama;
     const pick = bar.querySelector("[data-media-tool=view]");
     const label = isPanorama ? "选取视角" : "按全景图取景";
     pick.title = label; pick.setAttribute("aria-label",label); pick.querySelector("span").textContent=label;
-    bar.style.left=Math.max(4,Math.min(viewport.clientWidth-bar.offsetWidth-4,x+(b.width*view.scale-bar.offsetWidth)/2))+"px";
-    bar.style.top=Math.max(4, y-34-bar.offsetHeight)+"px";
+    const barW = bar.offsetWidth, barH = bar.offsetHeight;
+    const inspector = root.querySelector(".sc-inspector");
+    const inspectorRightClear = inspector && !inspector.hidden && viewport.clientWidth > 760
+      ? (inspector.offsetWidth || 356) + 24
+      : 8;
+    const maxRight = Math.max(barW + 12, viewport.clientWidth - inspectorRightClear);
+    const left = Math.max(66, Math.min(maxRight - barW, x + (b.width * view.scale - barW) / 2));
+    let top = Math.max(62, y - 34 - barH);
+    const ed = activeEditorRect();
+    if (ed && overlaps({ left, top, right: left + barW, bottom: top + barH }, ed)) {
+      const belowNode = nodeBottom + 10;
+      const aboveEditor = ed.top - barH - 8;
+      const belowEditor = ed.bottom + 8;
+      const fitsBelowNode = belowNode + barH <= viewport.clientHeight - 62
+        && !overlaps({ left, top: belowNode, right: left + barW, bottom: belowNode + barH }, ed);
+      if (fitsBelowNode) top = belowNode;
+      else if (aboveEditor >= 62) top = aboveEditor;
+      else if (belowEditor + barH <= viewport.clientHeight - 62) top = belowEditor;
+      else top = Math.max(62, Math.min(viewport.clientHeight - barH - 62, belowNode));
+    }
+    bar.style.left = left + "px";
+    bar.style.top = top + "px";
   }
   function add(item,assets,cols) {
     const node=material.addImages(item.home,assets,item.box,cols);
@@ -143,124 +542,90 @@ export function mountMediaToolbar({root,view,material,position,columns,popup,esc
       }
     };
   }
-  function upscaleDialog(item) {
-    const srcW = Number(item.video?.videoWidth) || 0;
-    const srcH = Number(item.video?.videoHeight) || 0;
-    const srcLong = Math.max(srcW, srcH);
-    const resolutions = [
-      { value: "1080p", label: "1080P", longEdge: 1920 },
-      { value: "2k", label: "2K", longEdge: 2560 },
-      { value: "4k", label: "4K", longEdge: 3840 }
-    ];
-    let selectedResolution = srcLong >= 2560 ? "4k" : srcLong >= 1920 ? "2k" : "1080p";
-    if (srcLong > 0 && resolutions.find(r => r.value === selectedResolution)?.longEdge < srcLong) {
-      selectedResolution = "4k";
+  async function runInPlaceUpscale(item, overrides = {}) {
+    if (!item?.home || !item.url) return;
+    const shotId = item.home;
+    if (upscaleJobs.get(shotId)?.status === "running") return;
+    const resolution = overrides.resolution || resolveUpscaleResolution(item.video?.videoWidth, item.video?.videoHeight, upscalePrefs.resolution);
+    const preset = overrides.preset || upscalePrefs.preset || "anime";
+    const cleanUrl = String(item.url || "").split("#")[0];
+    closeUpscalePopover();
+
+    // Sample video frame colors immediately while the frame is live on screen
+    if (item.video) {
+      const sampled = sampleVideoFramePalette(item.video);
+      if (sampled.sampled) paletteCache.set(shotId, sampled);
     }
-    const sourceMeta = srcW && srcH ? `当前原片：${srcW} × ${srcH}` : `当前镜头：${item.home}`;
-    popup("视频变超清",`<div class="sc-upscale-form">
-      <p class="sc-upscale-meta">${e(sourceMeta)} · 本机离线处理，不消耗平台积分</p>
-      <label class="sc-media-mode">处理引擎
-        <select data-upscale-engine>
-          <option value="local-ffmpeg">本地超清（FFmpeg 高精度放大 + 降噪锐化）</option>
-        </select>
-      </label>
-      <div class="sc-media-mode"><span>目标分辨率</span>
-        <div class="sc-upscale-pills" role="radiogroup" aria-label="目标分辨率">
-          ${resolutions.map(r => {
-            const tooLow = srcLong > 0 && r.longEdge < srcLong;
-            const active = r.value === selectedResolution;
-            return `<button type="button" class="sc-upscale-pill" data-upscale-resolution="${r.value}" aria-pressed="${active}"${tooLow ? ' disabled title="低于原片分辨率"' : ""}>${r.label}</button>`;
-          }).join("")}
-        </div>
-      </div>
-      <label class="sc-media-mode">增强模式
-        <select data-upscale-preset>
-          <option value="anime">动漫 / 2.5D 增强（去噪去色带 + 自适应锐化）</option>
-          <option value="detail">细节锐化增强（更强纹理清晰度）</option>
-          <option value="clean">柔和降噪放大（保原质感、少锐化）</option>
-        </select>
-      </label>
-      <p class="sc-upscale-note">注：LibTV 官方 MCP 暂未开放 Topazlabs / HuoShan 超清提交接口，待官方开放后将同步接入。</p>
-      <footer><span role="status"></span><button type="button" data-upscale-run>开始变超清</button></footer>
-    </div>`,"upscale");
-    const engineEl = body.querySelector("[data-upscale-engine]");
-    const presetEl = body.querySelector("[data-upscale-preset]");
-    const pills = [...body.querySelectorAll("[data-upscale-resolution]")];
-    const go = body.querySelector("[data-upscale-run]");
-    const status = body.querySelector("[role=status]");
-    for (const pill of pills) {
-      pill.onclick = () => {
-        if (pill.disabled) return;
-        selectedResolution = pill.dataset.upscaleResolution;
-        for (const p of pills) p.setAttribute("aria-pressed", String(p === pill));
-      };
+
+    // Show immediate optimistic Apple Music fluid overlay right on the video card
+    upscaleJobs.set(shotId, {
+      shotId,
+      status: "running",
+      engine: UPSCALE_ENGINE,
+      resolution,
+      preset,
+      progressPercent: 1,
+      stage: "extracting",
+      stageLabel: "正在启动本机 AI 超清…",
+      completedFrames: 0,
+      totalFrames: 0,
+      startedAt: new Date().toISOString()
+    });
+    renderUpscaleBadges();
+    dock();
+
+    try {
+      if (startUpscaleVideo) {
+        const res = await startUpscaleVideo({ shotId, url: cleanUrl, engine: UPSCALE_ENGINE, resolution, preset });
+        if (disposed) return;
+        if (res?.job) upscaleJobs.set(shotId, res.job);
+        renderUpscaleBadges();
+        ensureUpscalePolling();
+        dock();
+        return;
+      }
+      const result = await upscaleVideo({ shotId, url: cleanUrl, engine: UPSCALE_ENGINE, resolution, preset });
+      if (disposed) return;
+      upscaleJobs.set(shotId, {
+        shotId,
+        status: "completed",
+        engine: UPSCALE_ENGINE,
+        resolution,
+        preset,
+        result
+      });
+      renderUpscaleBadges();
+      dock();
+    } catch (error) {
+      if (disposed) return;
+      upscaleJobs.delete(shotId);
+      renderUpscaleBadges();
+      dock();
+      onUpscaleNotice?.({ shotId, tone: "error", message: `${shotId} 超清启动失败 · ${error?.message || "请重试"}` });
     }
-    const setBusy = busy => {
-      go.disabled = busy;
-      engineEl.disabled = busy;
-      presetEl.disabled = busy;
-      for (const p of pills) {
-        const spec = resolutions.find(r => r.value === p.dataset.upscaleResolution);
-        p.disabled = busy || (srcLong > 0 && spec.longEdge < srcLong);
+  }
+
+  async function cancelInPlaceUpscale(shotId, buttonEl) {
+    if (!shotId || !cancelUpscaleVideo) return;
+    try {
+      if (buttonEl) {
+        buttonEl.disabled = true;
+        buttonEl.textContent = "取消中…";
       }
-    };
-    go.onclick = async () => {
-      try {
-        setBusy(true);
-        status.textContent = "正在本机渲染超清视频（约 5–30 秒）…";
-        const engine = engineEl.value;
-        const preset = presetEl.value;
-        const resolution = selectedResolution;
-        const cleanUrl = String(item.url || "").split("#")[0];
-        const result = await upscaleVideo({ shotId: item.home, url: cleanUrl, engine, resolution, preset });
-        if (!go.isConnected || !dialog.open) return;
-        const sizeMb = result.sizeBytes ? `${(result.sizeBytes / 1024 / 1024).toFixed(1)} MB` : "";
-        const summary = [
-          `${result.sourceWidth}×${result.sourceHeight} → ${result.width}×${result.height}`,
-          result.resolutionLabel,
-          result.presetLabel,
-          sizeMb
-        ].filter(Boolean).join(" · ");
-        body.innerHTML = `<video controls playsinline src="${e(result.url)}"></video>
-          <p class="sc-upscale-meta">${e(summary)}</p>
-          <footer><span role="status">超清视频已生成</span>
-            <div class="sc-upscale-actions">
-              <button type="button" class="sc-upscale-secondary" data-upscale-download>下载视频</button>
-              ${adoptUpscaledVideo ? '<button type="button" data-upscale-adopt>设为本镜视频</button>' : ""}
-            </div>
-          </footer>`;
-        body.querySelector("[data-upscale-download]").onclick = () =>
-          download(result.url, `${item.home}-超清-${result.resolutionLabel || resolution}.mp4`);
-        const adoptBtn = body.querySelector("[data-upscale-adopt]");
-        if (adoptBtn && adoptUpscaledVideo) {
-          adoptBtn.onclick = async () => {
-            const st = body.querySelector("[role=status]");
-            try {
-              adoptBtn.disabled = true;
-              st.textContent = "正在应用到本镜…";
-              const applied = await adoptUpscaledVideo({
-                shotId: item.home,
-                outputUrl: result.url,
-                engine,
-                resolution,
-                preset
-              });
-              if (applied && dialog.open) dialog.close();
-              else if (adoptBtn.isConnected) {
-                adoptBtn.disabled = false;
-                st.textContent = "超清视频已生成";
-              }
-            } catch (error) {
-              if (st?.isConnected) st.textContent = error.message;
-              if (adoptBtn.isConnected) adoptBtn.disabled = false;
-            }
-          };
-        }
-      } catch (error) {
-        if (status?.isConnected) status.textContent = error.message;
-        if (go.isConnected) setBusy(false);
+      const res = await cancelUpscaleVideo({ shotId });
+      if (res?.job && res.job.status === "running") upscaleJobs.set(shotId, res.job);
+      else upscaleJobs.delete(shotId);
+      renderUpscaleBadges();
+      ensureUpscalePolling();
+      dock();
+      onUpscaleNotice?.({ shotId, tone: "ready", message: `${shotId} 已取消超清` });
+    } catch (error) {
+      if (buttonEl?.isConnected) {
+        buttonEl.disabled = false;
+        buttonEl.textContent = "取消超清";
       }
-    };
+      onUpscaleNotice?.({ shotId, tone: "error", message: `${shotId} 取消超清失败 · ${error?.message || "请重试"}` });
+    }
   }
   async function panoramaViewer(item) {
     popup("全景取景",`<label class="sc-media-mode">取景方式 <select data-camera-mode disabled>${cameraModeOptions}</select></label><canvas class="sc-pano-view" tabindex="0" width="960" height="540" aria-label="取景预览，可用方向键移动"></canvas>
@@ -341,7 +706,91 @@ export function mountMediaToolbar({root,view,material,position,columns,popup,esc
       } catch(error) {body.querySelector("[role=status]").textContent=error.message;go.disabled=false;}
     };
   }
+  const onKeyDown = ev => {
+    if (ev.key === "Escape" && popover && !popover.hidden) {
+      ev.stopPropagation();
+      closeUpscalePopover();
+    }
+  };
+  root.addEventListener("keydown", onKeyDown);
+
   root.addEventListener("click",async ev=>{
+    const cancelBtn = ev.target.closest("[data-upscale-cancel-shot]");
+    if (cancelBtn) {
+      ev.stopPropagation();
+      await cancelInPlaceUpscale(cancelBtn.dataset.upscaleCancelShot, cancelBtn);
+      return;
+    }
+    const retryBtn = ev.target.closest("[data-upscale-retry]");
+    if (retryBtn) {
+      ev.stopPropagation();
+      const shotId = retryBtn.dataset.upscaleRetry;
+      const prev = upscaleJobs.get(shotId);
+      if (dismissUpscaleVideo) {
+        try { await dismissUpscaleVideo({ shotId }); } catch { /* ignore */ }
+      }
+      upscaleJobs.delete(shotId);
+      await runInPlaceUpscale(itemForShot(shotId), {
+        resolution: prev?.resolution,
+        preset: prev?.preset
+      });
+      return;
+    }
+    const dismissBtn = ev.target.closest("[data-upscale-dismiss]");
+    if (dismissBtn) {
+      ev.stopPropagation();
+      const shotId = dismissBtn.dataset.upscaleDismiss;
+      upscaleJobs.delete(shotId);
+      if (dismissUpscaleVideo) {
+        try { await dismissUpscaleVideo({ shotId }); } catch { /* ignore */ }
+      }
+      renderUpscaleBadges();
+      return;
+    }
+    const caret = ev.target.closest("[data-upscale-menu-toggle]");
+    if (caret) {
+      ev.stopPropagation();
+      const item = current();
+      if (!item || item.kind !== "video") return;
+      if (popover && !popover.hidden && popoverShotId === item.home) closeUpscalePopover();
+      else openUpscalePopover(item);
+      return;
+    }
+    const resBtn = ev.target.closest("[data-up-res]");
+    if (resBtn) {
+      ev.stopPropagation();
+      if (resBtn.disabled) return;
+      upscalePrefs = { ...upscalePrefs, resolution: resBtn.dataset.upRes };
+      saveUpscalePrefs(upscalePrefs);
+      const item = current();
+      if (item?.kind === "video") {
+        syncToolbarUpscaleLabel(item);
+        renderUpscalePopover(item);
+      }
+      return;
+    }
+    const presetBtn = ev.target.closest("[data-up-preset]");
+    if (presetBtn) {
+      ev.stopPropagation();
+      upscalePrefs = { ...upscalePrefs, preset: presetBtn.dataset.upPreset };
+      saveUpscalePrefs(upscalePrefs);
+      const item = current();
+      if (item?.kind === "video") {
+        syncToolbarUpscaleLabel(item);
+        renderUpscalePopover(item);
+      }
+      return;
+    }
+    const startBtn = ev.target.closest("[data-up-start]");
+    if (startBtn) {
+      ev.stopPropagation();
+      const shotId = startBtn.dataset.upStart;
+      await runInPlaceUpscale(itemForShot(shotId));
+      return;
+    }
+    if (popover && !popover.hidden && !ev.target.closest("[data-upscale-popover]")) {
+      closeUpscalePopover();
+    }
     const b=ev.target.closest("[data-media-tool],[data-player-frame],[data-pick-panorama]");
     if (!b) return;
     if (b.dataset.pickPanorama) material.selectNode(material.nodes.get(b.dataset.pickPanorama));
@@ -363,11 +812,16 @@ export function mountMediaToolbar({root,view,material,position,columns,popup,esc
       if (action==="original") popup(item.name,`<img class="sc-original-image" alt="${e(item.name)}" src="${e(item.url)}">`,"original");
       if (action==="grid") gridDialog(item);
       if (action==="frame") add(item,[canvasImageAsset(currentFrame(item.video),item.home+"-"+item.video.currentTime.toFixed(2)+"s.png")]);
-      if (action==="upscale") upscaleDialog(item);
+      if (action==="upscale") await runInPlaceUpscale(item);
       if (action==="subtitles") subtitleDialog(item);
       if (action==="view") await panoramaViewer(item);
       if (action==="panorama") await panoramaDialog(item);
     } catch(error) {if (root.isConnected) popup("媒体工具",`<p role="alert">${e(error.message)}</p>`,"media-error");}
   });
-  return {dock};
+  function dispose() {
+    disposed = true;
+    root.removeEventListener("keydown", onKeyDown);
+    if (upscalePollTimer) { clearInterval(upscalePollTimer); upscalePollTimer = null; }
+  }
+  return {dock, dispose, refreshUpscaleJobs, renderUpscaleBadges};
 }

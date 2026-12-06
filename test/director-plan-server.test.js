@@ -1231,3 +1231,141 @@ test("故事规划中止传播：在 runWithDurableTaskContext 中 abort 会立�
   await assert.rejects(runPromise, (err) => err?.code === "CLIENT_REQUEST_ABORTED");
   assert.equal(calls, 1, "中止后不得触发 coordinator 重试，也不得进入第 2 步终审");
 });
+
+test("AI 选题防同质化：差异化切口蓝图、挂载圣经去双重锚定、跨会话 topic_history 避重与成稿入档", async (t) => {
+  const { buildTopicsDiversityBrief } = await import("../src/director-plan-comedy-engines.js");
+  const { DirectorPlanLibrary } = await import("../src/director-plan-library.js");
+
+  // 1. 差异化切口蓝图：同批 4 槽含户外与室内切口、至多 1 条冒号标题体、轮换人物搭档
+  let seed = 0.13;
+  const detRandom = () => {
+    seed = (seed * 9301 + 49297) % 233280;
+    return seed / 233280;
+  };
+  const brief = buildTopicsDiversityBrief({
+    count: 4,
+    characterNames: ["星", "刃", "银狼", "卡芙卡", "流萤"],
+    fixedName: "星",
+    hasStyleBible: true,
+    random: detRandom
+  });
+  assert.match(brief, /选题 T1：/u);
+  assert.match(brief, /选题 T4：/u);
+  assert.match(brief, /推荐搭档：星 \+/u);
+  assert.equal((brief.match(/仅这一条允许用「角色名：……」冒号体/gu) || []).length, 1, "一批 4 题至多 1 条允许冒号体");
+  assert.equal((brief.match(/禁止用「角色名：……」冒号体/gu) || []).length, 3, "其余 3 题必须禁止冒号体");
+
+  // 2. 挂载风格圣经时不再重复整包拼入 6 套 COMEDY_PLOT_ENGINES，消除双重锚定
+  const promptWithBible = directorPlanTopicsPrompt({
+    creatorContext,
+    count: 4,
+    hasStyleBible: true,
+    diversityBrief: brief,
+    recentTopics: [{ title: "客厅猫洞缩水事件", tagline: "肥猫卡猫洞二舅嘴硬", cast: ["刃", "星"], source: "topic" }]
+  });
+  assert.ok(!promptWithBible.includes("## 可选喜剧剧情机关"), "已有风格圣经时不重复整包注入 6 套喜剧机关");
+  assert.match(promptWithBible, /本批差异化切口蓝图/u);
+  assert.match(promptWithBible, /客厅猫洞缩水事件/u);
+  assert.match(promptWithBible, /严禁出现「采用【XXX】」/u);
+
+  // 3. 端到端跨会话避重：第一轮生成的选题自动入库；第二轮即使 excludeTitles=[] 也能在 prompt 里看到历史摘要并拦截复读标题
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "dp-topic-diversity-"));
+  t.after(() => fs.rm(tmpDir, { recursive: true, force: true }));
+  const library = new DirectorPlanLibrary(path.join(tmpDir, "library.sqlite"), "test-secret");
+  const series = "星铁实测";
+  await library.save({ series, kind: "character", subject: "阿岚", facet: "默认形象", detail: "主角" });
+  await library.save({ series, kind: "character", subject: "小满", facet: "默认形象", detail: "搭档" });
+  await library.save({ series, kind: "character", subject: "团团", facet: "默认形象", detail: "小猫" });
+  library.setStyleBible({
+    series,
+    styleBible: { title: "轻喜剧圣经", content: "1. 系列定位\n日常轻喜剧。", enabled: true }
+  });
+
+  const batch1 = [
+    {
+      id: "T1",
+      title: "距离便利店关门还有三分钟",
+      tagline: "阿岚和小满为了最后一份限定饭团冲刺结账。",
+      openingHook: "便利店门帘刚拉一半，阿岚举着零钱包冲进门。",
+      coreConflict: "自助扫码机偏偏读不出条形码，两人现场轮流摆角度。",
+      endingTwist: "店员微笑递出刚上架的新一盘热饭团。",
+      cast: ["阿岚", "小满"],
+      estimatedSeconds: 55,
+      narrativeMode: "slice_of_life"
+    },
+    {
+      id: "T2",
+      title: "雨伞为什么越撑越小",
+      tagline: "雨天接人时三人挤一把折叠伞引发的平衡拉锯。",
+      openingHook: "地铁口暴雨倾盆，阿岚撑开一把迷你折叠伞。",
+      coreConflict: "为了护住小猫不淋雨，三人默契把伞越歪越离谱。",
+      endingTwist: "到家门口时只有团团一根毛没湿。",
+      cast: ["阿岚", "团团"],
+      estimatedSeconds: 60,
+      narrativeMode: "dramatic"
+    }
+  ];
+  const batch2DupThenFresh = [
+    {
+      topics: [
+        batch1[0],
+        { ...batch1[1], title: "停电半小时的阳台露营" }
+      ]
+    },
+    {
+      topics: [
+        { ...batch1[0], title: "谁把邻居家盆栽搬进电梯了" },
+        { ...batch1[1], title: "停电半小时的阳台露营" }
+      ]
+    }
+  ];
+  const draftOut = {
+    title: "谁把邻居家盆栽搬进电梯了",
+    storyText: "**1　内　电梯　日　（0–30 秒）**\n\n阿岚捧着一大盆龟背竹站在电梯角落。",
+    estimatedSeconds: 30,
+    suggestedFixedCharacter: "",
+    suggestedVertical: "",
+    dialogueLines: [],
+    aiFilledDetails: [],
+    notes: []
+  };
+  const batch3 = [
+    { ...batch1[0], title: "理发店门口的五分钟犹豫" },
+    { ...batch1[1], title: "超市试吃台前的沉默对峙" }
+  ];
+
+  const requests = [];
+  const answers = [{ topics: batch1 }, ...batch2DupThenFresh, draftOut, { topics: batch3 }];
+  const client = {
+    requestCompletion: async (request) => {
+      requests.push(request);
+      const next = answers.shift();
+      return { content: JSON.stringify(next), finishReason: "stop", usage: { promptTokens: 20, completionTokens: 20, totalTokens: 40 } };
+    }
+  };
+  const workflow = new WorkflowService({
+    clients: { MiMo: client },
+    stageDefaults: { storyPlanner: { provider: "MiMo", model: "mimo-v2.6-pro", maxCompletionTokens: 32768 } },
+    directorPlanLibrary: library
+  });
+
+  const r1 = await workflow.createDirectorPlanTopics({ series, creatorContext, count: 2 });
+  assert.equal(r1.topics.length, 2);
+  assert.ok(!requests[0].prompt.includes("## 可选喜剧剧情机关"), "已启用圣经时首次请求也不应双重注入机关表");
+
+  // 模拟刷新后的全新会话（不传 excludeTitles）：仍应带上第一轮的历史并拦截重复标题触发重试
+  const r2 = await workflow.createDirectorPlanTopics({ series, creatorContext, count: 2 });
+  assert.equal(r2.topics[0].title, "谁把邻居家盆栽搬进电梯了");
+  assert.match(requests[1].prompt, /距离便利店关门还有三分钟/u, "跨会话应把历史选题注入 prompt");
+  assert.match(requests[2].prompt, /DIRECTOR_PLAN_TOPIC_DUPLICATES_EXCLUDED/u, "重复历史标题应触发硬校验重试");
+
+  // 成稿生成后，自动以 draft 身份记入 topic_history，供后续选题标出 [已出稿]
+  await workflow.createDirectorPlanDraft({
+    series,
+    creatorContext,
+    planState: { ...createEmptyDirectorPlanState(), premise: "电梯偶遇邻居大盆栽" },
+    enableFinalReview: false
+  });
+  await workflow.createDirectorPlanTopics({ series, creatorContext, count: 2 });
+  assert.match(requests[4].prompt, /\[已出稿\] 谁把邻居家盆栽搬进电梯了/u);
+});

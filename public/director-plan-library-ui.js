@@ -12,6 +12,7 @@ export function createPlanLibraryUi({
   render,
   getCreatorContext = () => ({}),
   applyCreatorProfile = () => {},
+  onSeriesChange = () => {},
   confirm = (msg) => (typeof window !== "undefined" && typeof window.confirm === "function" ? window.confirm(msg) : false),
   prompt = (msg) => (typeof window !== "undefined" && typeof window.prompt === "function" ? window.prompt(msg) : ""),
   prepareImageFile = null,
@@ -175,6 +176,7 @@ export function createPlanLibraryUi({
         }
       }
       void refresh();
+      onSeriesChange(series);
     } catch (error) {
       if (status) status.textContent = "切换系列失败 · " + error.message;
     } finally {
@@ -464,6 +466,27 @@ export function createPlanLibraryUi({
     },
     refresh,
     draw,
+    setSeries(nextSeries) {
+      const clean = String(nextSeries || "").trim();
+      if (!clean || clean === series) return false;
+      series = clean;
+      if (!names.includes(series)) names.push(series);
+      try {
+        localStorage.setItem("directorPlanSeries", series);
+      } catch {}
+      disableStyleBible = false;
+      offers = [];
+      pinnedMemes = [];
+      options();
+      const targetProfile = seriesMeta[series]?.profile || null;
+      const targetBible = seriesStyleBibles[series] || null;
+      drawer?.setSeriesProfile(targetProfile);
+      drawer?.setStyleBibleInfo(targetBible, styleBiblePresets);
+      drawer?.refreshIfOpen();
+      drawHeaderButton();
+      void refresh();
+      return true;
+    },
     async acceptTyped(text) {
       if (
         offers.length !== 1 ||

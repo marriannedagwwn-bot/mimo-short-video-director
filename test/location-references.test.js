@@ -348,7 +348,7 @@ test("空景提示词：删掉写到登记角色名的分句，画风为空整�
     "布局：院门在画面左前方；院中央铺一大块蓝白条塑料布，摊满带壳沾泥的花生；右侧是屋檐；院里一棵树。",
     "光线：午后暖黄的光",
     "画风：二维日系动画",
-    "构图：平视广角全景，看得清整个地点的布局和固定的房屋、门、墙和树；画面干净清爽、光影柔和不过度写实杂乱，适合叠加前景角色，不要文字和水印。",
+    "构图：动画电影实景正常透视平视全景，机位置于场景内部自然取景（室内场景必须有完整天花板、四周封闭墙面与地面，严禁画成无天花板的微缩模型盒、建筑剖面图或三面舞台箱；室外场景自然延展天空与远景，不凭空添无关杂物）；画面干净清爽、光影柔和不过度写实杂乱，留出前景角色表演空间，未点名亮起的电子屏幕与灯具一律熄灭不发光，画面中不要出现多余文字、招牌字母或水印。",
     "本次需要输出 2 张候选图，都是同一个地点、同样的布局，取景角度可以轻微变化。"
   ].join("\n"));
   assert.doesNotMatch(buildLocationReferenceImagePrompt({ location: YARD_LOCATION, characterNames: [], artStyle: "" }), /画风|候选图/u);
@@ -358,18 +358,48 @@ test("空景提示词：删掉写到登记角色名的分句，画风为空整�
   assert.equal(locationImageSize("4:3"), "");
 });
 
-test("空景光线只取开场那个时段：第一句的第一个分句，不把后来的天气变化写进去", () => {
+test("空景光线保留开场静态细节与设备熄灭状态，同时截断后续天气/开关变化", () => {
   // run-cf9e4c2c 第一张空景：整段光线写进去，晴天、乌云和积水画进了同一张图。
   const yard = "午后暖黄的光，随乌云压来转为灰蓝；大雨时整体偏暗，只剩湿润的反光。";
   assert.equal(openingLighting(yard), "午后暖黄的光");
   assert.equal(openingLighting("雨中檐下偏暗但有锅里的热气和暖色；傍晚是柔和的橘灰光。"), "雨中檐下偏暗但有锅里的热气和暖色");
   assert.equal(openingLighting("毛毛雨中的灰亮柔光。"), "毛毛雨中的灰亮柔光");
-  // 只按标点切，不按词判断；后面的静态细节一并切掉，用户在预览框里补。
-  assert.equal(openingLighting("清晨低角度阳光，暖黄色斜光，屋檐下留柔和阴影"), "清晨低角度阳光");
+  // 静态开场细节完整保留，不再在第一个逗号处一刀切掉。
+  assert.equal(openingLighting("清晨低角度阳光，暖黄色斜光，屋檐下留柔和阴影"), "清晨低角度阳光，暖黄色斜光，屋檐下留柔和阴影");
+  assert.equal(
+    openingLighting("开场全屋陷入柔和深暗的夜色，书桌电脑、充电掌机与右侧小夜灯均处于关闭熄灭状态、不发光；房门推开时左侧走廊暖金光斜切入室。"),
+    "开场全屋陷入柔和深暗的夜色，书桌电脑、充电掌机与右侧小夜灯均处于关闭熄灭状态、不发光"
+  );
   assert.equal(openingLighting(""), "");
   const prompt = buildLocationReferenceImagePrompt({ location: { ...YARD_LOCATION, lighting: yard }, characterNames: ["咕嘎"] });
   assert.match(prompt, /^光线：午后暖黄的光$/mu);
   assert.doesNotMatch(prompt, /乌云|大雨|湿润/u);
+
+  // 2026-12-06（银狼的卧室实测）：自动带入开场固定陈设熄灭/黑屏状态，踢掉后续按亮和手持奶瓶，并禁止微缩剖面盒构图。
+  const bedroomPrompt = buildLocationReferenceImagePrompt({
+    location: {
+      name: "银狼的卧室",
+      sourceSceneIds: ["S2", "S3"],
+      layout: "房门位于最左侧；中左书桌放着电脑显示器与掌机充电座；右侧大床旁床头柜摆着蘑菇形床头小夜灯。",
+      lighting: "开场全屋陷入柔和深暗的夜色，书桌电脑、充电掌机与右侧小夜灯均处于关闭熄灭状态、不发光；两秒静音定格后，右侧床头小夜灯被按亮。"
+    },
+    characterNames: ["刃", "星", "银狼"],
+    props: [
+      {
+        name: "空奶瓶（后变为温热的奶瓶）",
+        appearanceAndSupport: "透明玻璃奶瓶。S1至S4被星抱在怀中，S4稳稳立放在刃卧室床头柜上。"
+      },
+      {
+        name: "银狼房间的电脑、游戏掌机与小夜灯",
+        appearanceAndSupport: "书桌中央的电脑显示器与桌角充电座上竖直安放的游戏掌机在S2至S3全程处于屏幕漆黑熄灭、无任何背光与画面的关闭状态；右侧床头柜的圆润小夜灯在S2开场处于关闭熄灭不发光状态，在两秒静音定格结束后亮起柔和暖黄光并持续至S3结束。"
+      }
+    ],
+    artStyle: "日系 2.5D 暖色系 Q 版动画"
+  });
+  assert.match(bedroomPrompt, /屏幕漆黑熄灭、无任何背光与画面的关闭状态/u);
+  assert.match(bedroomPrompt, /小夜灯在S2开场处于关闭熄灭不发光状态/u);
+  assert.doesNotMatch(bedroomPrompt, /亮起柔和暖黄光|空奶瓶/u);
+  assert.match(bedroomPrompt, /完整天花板.*严禁画成无天花板的微缩模型盒/u);
 });
 
 test("空景参照另一个地点的场景图：多一行说明参考图管什么，不带时逐字不变", () => {

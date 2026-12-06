@@ -140,19 +140,131 @@ function execution() {
   return { key: "mimo-" + (context?.taskId || randomUUID()), signal: context?.signal
     ? AbortSignal.any([context.signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs) };
 }
-export async function readLibTvGeneration(call, projectId, receipt, signal) {
+export function extractMcpProgressPercent(notification) {
+  if (!notification || typeof notification !== "object") return null;
+  const progress = Number(notification.progress);
+  const total = Number(notification.total);
+  if (Number.isFinite(total) && total > 0 && Number.isFinite(progress) && progress >= 0) {
+    return Math.min(99, Math.max(0, Math.round((progress / total) * 100)));
+  }
+  if (Number.isFinite(progress) && progress >= 0) {
+    if (progress > 0 && progress < 1) return Math.min(99, Math.max(1, Math.round(progress * 100)));
+    if (progress <= 100) return Math.min(99, Math.max(0, Math.round(progress)));
+  }
+  if (typeof notification.message === "string") {
+    const match = /(\d{1,2})\s*%/u.exec(notification.message);
+    if (match) return Math.min(99, Math.max(0, Number(match[1])));
+  }
+  return null;
+}
+
+export function extractLibTvProgressPercent(task, nodeData) {
+  const parseField = (raw, allowUnitFloat = false) => {
+    if (raw === null || raw === undefined || raw === "") return null;
+    const num = Number(raw);
+    if (!Number.isFinite(num) || num < 0) return null;
+    if (allowUnitFloat && num > 0 && num < 1) return Math.min(99, Math.max(1, Math.round(num * 100)));
+    return Math.min(99, Math.max(0, Math.round(num)));
+  };
+  for (const [value, unitFloat] of [
+    [task?.progressPercent, false],
+    [task?.progress_percent, false],
+    [task?.progress, true]
+  ]) {
+    const parsed = parseField(value, unitFloat);
+    if (parsed !== null) return parsed;
+  }
+  const info = nodeData?.taskInfo;
+  if (info && typeof info === "object") {
+    const statusNum = Number(info.status);
+    const terminal = info.loading === false || statusNum === 2 || statusNum === 3;
+    if (!terminal) {
+      for (const [value, unitFloat] of [
+        [info.progressPercent, false],
+        [info.progress_percent, false],
+        [info.progress, true]
+      ]) {
+        const parsed = parseField(value, unitFloat);
+        if (parsed !== null) return parsed;
+      }
+    }
+  }
+  return null;
+}
+
+export function formatLibTvFailureReason(task, nodeData) {
+  const nodeReason = String(nodeData?.taskInfo?.failedReason || "").trim();
+  if (nodeReason) return nodeReason;
+  const direct = String(task?.error?.message || "").trim();
+  if (direct) return direct;
+  const summary = String(task?.error?.summary || "").trim();
+  if (summary) {
+    const nestedMsg = /['"]message['"]\s*:\s*['"]([^'"]+)['"]/u.exec(summary)?.[1];
+    if (nestedMsg) {
+      if (/copyright/iu.test(nestedMsg)) return "生成视频可能涉及版权限制，请调整描述或素材后重试";
+      if (/sensitive|policy|safety|nsfw/iu.test(nestedMsg)) return "生成内容触发平台安全审核限制，请调整描述或素材后重试";
+      return nestedMsg;
+    }
+    return summary;
+  }
+  const code = String(task?.error?.code || "").trim();
+  if (code === "REVIEW_REJECTED") return "生成内容未通过平台审核，请调整描述或素材后重试";
+  return String(code || task?.result || task?.outcome || "未知原因").trim();
+}
+
+export async function readLibTvGeneration(call, projectId, receipt, signal, options = {}) {
   const taskId = receipt.task_id;
   const node = receipt.nodeId || receipt.operationResult?.subjectNodeId;
   if (!taskId || !node || taskId.startsWith("cop_")) throw new Error("LibTV 尚未确认生成任务。");
+  const candidateIndex = Math.max(0, Number(options.candidateIndex) || 0);
+  const candidateCount = Math.max(1, Number(options.candidateCount) || 1);
+  const heartbeat = (patch) => currentDurableTaskContext()?.heartbeat?.({ libTvProjectId: projectId, ...patch }, { stallMs: timeoutMs });
+  await heartbeat({ libTvNodeId: node, remoteTaskId: String(taskId), progressStage: "generating" });
+  let maxCandidatePercent = Number.isFinite(Number(options.initialMaxCandidatePercent))
+    ? Number(options.initialMaxCandidatePercent)
+    : null;
+  let lastReportedOverall = null;
   for (;;) {
     signal.throwIfAborted();
     const task = await call("task_status", { project_id: projectId, task_id: taskId });
     if (task.outcome === "SUCCEEDED") break;
     if (task.error || task.outcome || task.readiness === "TERMINAL_READY") {
-      throw new Error("LibTV 生成失败 · " + (task.error?.message || task.result || task.outcome || "未知原因"));
+      let failedNodeData = null;
+      try {
+        failedNodeData = (await call("read_node", { projectId, node }))?.node?.data || null;
+      } catch { /* ignore lookup failure when building error diagnostics */ }
+      throw new Error("LibTV 生成失败 · " + formatLibTvFailureReason(task, failedNodeData));
+    }
+    let candidatePercent = extractLibTvProgressPercent(task, null);
+    if (candidatePercent === null) {
+      try {
+        const snapshot = await call("read_node", { projectId, node });
+        candidatePercent = extractLibTvProgressPercent(task, snapshot?.node?.data);
+      } catch {
+        if (signal.aborted) throw signal.reason;
+      }
+    }
+    if (candidatePercent !== null && candidatePercent > 0) {
+      maxCandidatePercent = maxCandidatePercent === null ? candidatePercent : Math.max(maxCandidatePercent, candidatePercent);
+      const overall = Math.min(99, Math.max(1, Math.round(((candidateIndex + maxCandidatePercent / 100) / candidateCount) * 100)));
+      if (overall !== lastReportedOverall) {
+        lastReportedOverall = overall;
+        await heartbeat({
+          progressPercent: overall,
+          candidateProgressPercent: maxCandidatePercent,
+          progressSource: "provider",
+          progressStage: "generating"
+        });
+      }
     }
     await delay(2500, undefined, { signal });
   }
+  await heartbeat({
+    progressStage: "downloading",
+    ...(candidateIndex + 1 >= candidateCount && maxCandidatePercent !== null
+      ? { progressPercent: 99, progressSource: "provider" }
+      : {})
+  });
   const data = (await call("read_node", { projectId, node })).node?.data;
   if (String(data?.taskInfo?.taskId) !== String(taskId)) throw new Error("LibTV 节点已换成另一笔任务，无法绑定到本次生成。");
   const raw = libTvMediaUrl(data);
@@ -160,6 +272,15 @@ export async function readLibTvGeneration(call, projectId, receipt, signal) {
   const result = await fetch(remoteUrl(raw), { redirect: "error", signal });
   if (!result.ok) throw new Error("下载 LibTV 结果失败（HTTP " + result.status + "）。");
   return result;
+}
+
+export async function cancelLibTvTask(projectId, taskId) {
+  const pid = String(projectId || "").trim();
+  const tid = String(taskId || "").trim();
+  if (!pid || !tid) return { requested: false, ok: false };
+  const signal = AbortSignal.timeout(8000);
+  await withLibTv(callTool => callTool("task_cancel", { project_id: pid, task_id: tid }, { signal }));
+  return { requested: true, ok: true };
 }
 function controls(schema, requested) {
   if (schema?.anyOf) {
@@ -236,9 +357,13 @@ function libTvReferenceFilename(asset) {
 export async function generateLibTvVideo(request, runId, uploaded = new Map(), assertCurrent = async () => {}) {
   const { key, signal } = execution();
   return withLibTv(async callTool => {
-    const call = (name, args) => callTool(name, args, { signal });
+    const call = (name, args, opts = {}) => callTool(name, args, { signal, ...opts });
     const projectId = await projectFor(call, runId || key);
-    await currentDurableTaskContext()?.heartbeat?.({libTvProjectId: projectId});
+    await currentDurableTaskContext()?.heartbeat?.({
+      libTvProjectId: projectId,
+      progressStage: request.inputArtifacts.length ? "uploading" : "submitting",
+      progressSource: "stage"
+    }, { stallMs: timeoutMs });
     const { inputContract: contract } = await call("get_model", { model: request.model });
     const intent = request.inputArtifacts.length ? "reference" : "generate";
     const schema = contract?.parameterSchemas?.[intent];
@@ -259,6 +384,7 @@ export async function generateLibTvVideo(request, runId, uploaded = new Map(), a
       lines.push(kind + refs[asset.mediaType].length + " = {{Node " + node + "}}");
     }
     await assertCurrent();
+    await currentDurableTaskContext()?.heartbeat?.({ libTvProjectId: projectId, progressStage: "submitting", progressSource: "stage" }, { stallMs: timeoutMs });
     await beforeDurableProviderCall("libtv_video_submit", timeoutMs);
     currentDurableTaskContext()?.providerRequestStarted?.();
     const videoKey = key + "-video-" + request.parameters.candidateIndex;
@@ -267,16 +393,93 @@ export async function generateLibTvVideo(request, runId, uploaded = new Map(), a
       prompt: [...lines, request.prompt].join("\n"), params, run: true, intent, referenceImageNodes: refs.image, referenceVideoNodes: refs.video,
       referenceAudioNodes: refs.audio, idempotencyKey: videoKey };
     let receipt;
+    const candidateIndex = Math.max(0, Number(request.parameters.candidateIndex) || 0);
+    const candidateCount = Math.max(1, Number(request.parameters.candidateCount) || 1);
+    let maxSubmitPercent = null;
+    let lastSubmitOverall = null;
+    let discoveredNodeId = "";
+    let discoveredRemoteTaskId = "";
+    const pushSubmitProgress = (pct, extra = {}) => {
+      const patch = {
+        libTvProjectId: projectId,
+        progressStage: "generating",
+        ...(discoveredNodeId ? { libTvNodeId: discoveredNodeId } : {}),
+        ...(discoveredRemoteTaskId ? { remoteTaskId: discoveredRemoteTaskId } : {}),
+        ...extra
+      };
+      if (pct !== null && pct > 0) {
+        maxSubmitPercent = maxSubmitPercent === null ? pct : Math.max(maxSubmitPercent, pct);
+        const overall = Math.min(99, Math.max(1, Math.round(((candidateIndex + maxSubmitPercent / 100) / candidateCount) * 100)));
+        if (overall !== lastSubmitOverall || extra.libTvNodeId || extra.remoteTaskId) {
+          lastSubmitOverall = overall;
+          patch.progressPercent = overall;
+          patch.candidateProgressPercent = maxSubmitPercent;
+          patch.progressSource = "provider";
+          void currentDurableTaskContext()?.heartbeat?.(patch, { stallMs: timeoutMs })?.catch?.(() => {});
+        }
+        return;
+      }
+      if (extra.libTvNodeId || extra.remoteTaskId) {
+        void currentDurableTaskContext()?.heartbeat?.(patch, { stallMs: timeoutMs })?.catch?.(() => {});
+      }
+    };
+
+    // LibTV MCP generate_video(run=true) blocks until the remote generation finishes.
+    // Listen to both MCP notifications/progress AND read_node(args.name) in parallel so live
+    // progress and remoteTaskId/nodeId (for mid-flight cancellation) reach the UI immediately.
+    const watchController = new AbortController();
+    const watchSignal = AbortSignal.any([signal, watchController.signal]);
+    const watchTask = (async () => {
+      try {
+        await delay(3000, undefined, { signal: watchSignal });
+        while (!watchSignal.aborted) {
+          try {
+            const snap = await callTool("read_node", { projectId, node: args.name }, { signal: watchSignal });
+            const nodeObj = snap?.node || {};
+            const data = nodeObj.data || {};
+            const nextNodeId = String(nodeObj.nodeId || nodeObj.id || "");
+            const nextTaskId = String(data?.taskInfo?.taskId || "");
+            const extra = {};
+            if (nextNodeId && nextNodeId !== discoveredNodeId) {
+              discoveredNodeId = nextNodeId;
+              extra.libTvNodeId = nextNodeId;
+            }
+            if (nextTaskId && !nextTaskId.startsWith("cop_") && nextTaskId !== discoveredRemoteTaskId) {
+              discoveredRemoteTaskId = nextTaskId;
+              extra.remoteTaskId = nextTaskId;
+            }
+            const pct = extractLibTvProgressPercent(null, data);
+            pushSubmitProgress(pct, extra);
+          } catch {
+            if (watchSignal.aborted) break;
+          }
+          await delay(3000, undefined, { signal: watchSignal });
+        }
+      } catch { /* watch stopped when generate_video settled */ }
+    })();
+
     try {
-      receipt = await call("generate_video", args);
+      receipt = await call("generate_video", args, {
+        onprogress: (notification) => {
+          const pct = extractMcpProgressPercent(notification);
+          pushSubmitProgress(pct, pct !== null ? {} : { progressStage: "generating" });
+        }
+      });
     } catch (error) {
       if (!unsupportedDomainMethod(error)) throw error;
       const node = await findLibTvWrittenNode(call, args, "video");
       const taskId = node?.data.taskInfo?.taskId;
       if (!taskId) throw Error("LibTV 提交视频时返回 DOMAIN_METHOD_UNSUPPORTED，原项目里暂未查到本次视频订单。可稍后点「重新获取结果」查询。", {cause:error});
       receipt = {task_id:String(taskId), nodeId:node.id};
+    } finally {
+      watchController.abort();
+      await watchTask;
     }
-    const response = await readLibTvGeneration(call, projectId, receipt, signal);
+    const response = await readLibTvGeneration(call, projectId, receipt, signal, {
+      candidateIndex,
+      candidateCount,
+      initialMaxCandidatePercent: maxSubmitPercent
+    });
     await assertCurrent();
     await fs.writeFile(request.outputPath, response.body, { signal });
     return { provider: "LibTV", taskId: receipt.task_id, projectId, nodeId: receipt.nodeId, resolution: receipt.plan?.preflight?.effectiveParameters?.resolution || "" };

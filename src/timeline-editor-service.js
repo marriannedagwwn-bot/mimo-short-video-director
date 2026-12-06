@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { ProductionStateError } from "./production-lineage.js";
 import { replaceFile } from "./atomic-file.js";
 import { renderSubtitleCopy } from "./canvas-subtitles.js";
-import { renderUpscaledVideo } from "./canvas-upscale.js";
+import { normalizeUpscaleOptions, renderUpscaledVideo } from "./canvas-upscale.js";
 import { GeminiClient } from "./gemini-client.js";
 import {
   TIMELINE_AI_ACTION_IDS,
@@ -1079,6 +1079,242 @@ export function createTimelineEditorService({
     }));
   }
 
+  const activeUpscaleJobs = new Map();
+
+  function upscaleJobsFileFor(projectId, runId, variantId) {
+    return path.join(store.runDirectory(projectId, runId), "canvas", `upscale-jobs-${variantId}.json`);
+  }
+
+  function activeUpscaleKey(projectId, runId, variantId, shotId) {
+    return `${projectId}/${runId}/${variantId}/${shotId}`;
+  }
+
+  async function readPersistedUpscaleJobs(filePath) {
+    try {
+      const raw = JSON.parse(await fs.readFile(filePath, "utf8"));
+      return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    } catch (error) {
+      if (error?.code === "ENOENT") return {};
+      return {};
+    }
+  }
+
+  async function writePersistedUpscaleJobs(filePath, jobsMap) {
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    const tmp = `${filePath}.${randomUUID()}.tmp`;
+    await fs.writeFile(tmp, JSON.stringify(jobsMap, null, 2), "utf8");
+    await replaceFile(tmp, filePath);
+  }
+
+  async function saveUpscaleJob(projectId, runId, variantId, shotId, job) {
+    const filePath = upscaleJobsFileFor(projectId, runId, variantId);
+    await store.withRunLock(projectId, runId, async () => {
+      const all = await readPersistedUpscaleJobs(filePath);
+      if (job === null) delete all[shotId];
+      else all[shotId] = job;
+      await writePersistedUpscaleJobs(filePath, all);
+    });
+  }
+
+  async function upscaleStart(input) {
+    const ctx = await resolveContext(input);
+    const source = await resolveTrustedTimelineMediaPath({
+      url: input.url,
+      videoOutputRoot: ctx.videoOutputRoot,
+      videoPublicBasePath: ctx.videoPublicBasePath,
+      allowedExts: [".mp4", ".mov", ".webm"]
+    });
+    const options = normalizeUpscaleOptions({
+      engine: input.engine,
+      resolution: input.resolution,
+      preset: input.preset
+    });
+    const shotId = typeof input.shotId === "string" && SEGMENT_RE.test(input.shotId) ? input.shotId : "shot";
+    const key = activeUpscaleKey(ctx.projectId, ctx.runId, ctx.variantId, shotId);
+    const existing = activeUpscaleJobs.get(key);
+    if (existing && existing.job.status === "running") {
+      return { job: structuredClone(existing.job), reused: true };
+    }
+
+    const prefix = `${ctx.revision}-${String(ctx.artifact.contentDigest || "").slice(0, 12)}`;
+    const now = new Date().toISOString();
+    const controller = new AbortController();
+    const job = {
+      jobId: randomUUID(),
+      projectId: ctx.projectId,
+      runId: ctx.runId,
+      variantId: ctx.variantId,
+      revision: ctx.revision,
+      shotId,
+      sourceUrl: String(input.url || "").split("#")[0],
+      engine: options.engine,
+      resolution: options.resolution,
+      preset: options.preset,
+      status: "running",
+      stage: "queued",
+      stageLabel: "正在启动超清任务…",
+      progressPercent: 1,
+      completedFrames: 0,
+      totalFrames: 0,
+      startedAt: now,
+      updatedAt: now,
+      finishedAt: null,
+      adoptedAt: null,
+      result: null,
+      error: ""
+    };
+
+    let lastDiskWrite = Date.now();
+    await saveUpscaleJob(ctx.projectId, ctx.runId, ctx.variantId, shotId, structuredClone(job));
+
+    const runPromise = (async () => {
+      try {
+        const result = await renderUpscaledVideo(source, options, (file, metadata) => store.withRunLock(ctx.projectId, ctx.runId, async () => {
+          await resolveContext(input);
+          const name = `${prefix}-${shotId}-upscale-${metadata.resolution}-${randomUUID()}.mp4`;
+          await fs.mkdir(ctx.videoOutputRoot, { recursive: true });
+          const dest = path.join(ctx.videoOutputRoot, name);
+          try { await fs.copyFile(file, dest); }
+          catch (error) { await fs.rm(dest, { force: true }); throw error; }
+          return {
+            url: `${ctx.videoPublicBasePath}/${encodeURIComponent(name)}`,
+            ...metadata
+          };
+        }), {
+          signal: controller.signal,
+          onProgress: (patch) => {
+            Object.assign(job, patch, { updatedAt: new Date().toISOString() });
+            const nowMs = Date.now();
+            if (nowMs - lastDiskWrite >= 4000) {
+              lastDiskWrite = nowMs;
+              void saveUpscaleJob(ctx.projectId, ctx.runId, ctx.variantId, shotId, structuredClone(job)).catch(() => {});
+            }
+          }
+        });
+        const doneAt = new Date().toISOString();
+        Object.assign(job, {
+          status: "completed",
+          stage: "completed",
+          stageLabel: "超清视频已生成",
+          progressPercent: 100,
+          updatedAt: doneAt,
+          finishedAt: doneAt,
+          result,
+          error: ""
+        });
+        await saveUpscaleJob(ctx.projectId, ctx.runId, ctx.variantId, shotId, structuredClone(job));
+      } catch (error) {
+        const endAt = new Date().toISOString();
+        const isCancelled = controller.signal.aborted || error?.code === "CANVAS_UPSCALE_CANCELLED";
+        Object.assign(job, {
+          status: isCancelled ? "cancelled" : "failed",
+          stage: isCancelled ? "cancelled" : "failed",
+          stageLabel: isCancelled ? "已取消超清" : "超清失败",
+          updatedAt: endAt,
+          finishedAt: endAt,
+          error: isCancelled ? "" : String(error?.message || "视频变超清失败。")
+        });
+        await saveUpscaleJob(ctx.projectId, ctx.runId, ctx.variantId, shotId, structuredClone(job)).catch(() => {});
+      } finally {
+        if (activeUpscaleJobs.get(key)?.job.jobId === job.jobId) {
+          activeUpscaleJobs.delete(key);
+        }
+      }
+    })();
+
+    activeUpscaleJobs.set(key, { job, controller, promise: runPromise });
+    return { job: structuredClone(job), reused: false };
+  }
+
+  async function upscaleStatus(input = {}) {
+    const { projectId, runId, variantId } = input;
+    if (![projectId, runId, variantId].every((s) => typeof s === "string" && SEGMENT_RE.test(s))) {
+      fail("时间轴项目标识无效。", 400, "TIMELINE_ID_INVALID");
+    }
+    const filePath = upscaleJobsFileFor(projectId, runId, variantId);
+    const persisted = await readPersistedUpscaleJobs(filePath);
+    let dirty = false;
+    const merged = {};
+    for (const [shotId, record] of Object.entries(persisted)) {
+      if (!record || typeof record !== "object") continue;
+      const key = activeUpscaleKey(projectId, runId, variantId, shotId);
+      const live = activeUpscaleJobs.get(key);
+      if (live) {
+        merged[shotId] = structuredClone(live.job);
+      } else if (record.status === "running") {
+        // 服务重启后遗留的 running 记录自动标为 interrupted，防止前端假卡死
+        const interrupted = {
+          ...record,
+          status: "interrupted",
+          stage: "interrupted",
+          stageLabel: "服务已重启，超清已中断",
+          error: "服务已重启，上次超清未完成，可重新开始。",
+          updatedAt: new Date().toISOString()
+        };
+        merged[shotId] = interrupted;
+        persisted[shotId] = interrupted;
+        dirty = true;
+      } else {
+        merged[shotId] = record;
+      }
+    }
+    for (const [key, entry] of activeUpscaleJobs.entries()) {
+      if (key.startsWith(`${projectId}/${runId}/${variantId}/`)) {
+        merged[entry.job.shotId] = structuredClone(entry.job);
+      }
+    }
+    if (dirty) {
+      await store.withRunLock(projectId, runId, async () => {
+        await writePersistedUpscaleJobs(filePath, persisted);
+      }).catch(() => {});
+    }
+    const jobs = Object.values(merged).filter(Boolean);
+    const shotId = typeof input.shotId === "string" && SEGMENT_RE.test(input.shotId) ? input.shotId : "";
+    return {
+      jobs,
+      ...(shotId ? { job: merged[shotId] || null } : {})
+    };
+  }
+
+  async function upscaleCancel(input = {}) {
+    const { projectId, runId, variantId, shotId } = input;
+    if (![projectId, runId, variantId, shotId].every((s) => typeof s === "string" && SEGMENT_RE.test(s))) {
+      fail("时间轴项目标识无效。", 400, "TIMELINE_ID_INVALID");
+    }
+    const key = activeUpscaleKey(projectId, runId, variantId, shotId);
+    const active = activeUpscaleJobs.get(key);
+    if (active) {
+      active.controller.abort();
+      await active.promise.catch(() => {});
+      return { job: structuredClone(active.job), cancelled: true };
+    }
+    const status = await upscaleStatus({ projectId, runId, variantId, shotId });
+    return { job: status.job || null, cancelled: false };
+  }
+
+  async function upscaleDismiss(input = {}) {
+    const { projectId, runId, variantId, shotId } = input;
+    if (![projectId, runId, variantId, shotId].every((s) => typeof s === "string" && SEGMENT_RE.test(s))) {
+      fail("时间轴项目标识无效。", 400, "TIMELINE_ID_INVALID");
+    }
+    const key = activeUpscaleKey(projectId, runId, variantId, shotId);
+    if (activeUpscaleJobs.has(key)) {
+      return { job: structuredClone(activeUpscaleJobs.get(key).job), dismissed: false };
+    }
+    if (input.adopted) {
+      const filePath = upscaleJobsFileFor(projectId, runId, variantId);
+      const persisted = await readPersistedUpscaleJobs(filePath);
+      const existing = persisted[shotId];
+      if (existing) {
+        const updated = { ...existing, adoptedAt: new Date().toISOString() };
+        await saveUpscaleJob(projectId, runId, variantId, shotId, updated);
+        return { job: updated, dismissed: true };
+      }
+    }
+    await saveUpscaleJob(projectId, runId, variantId, shotId, null);
+    return { job: null, dismissed: true };
+  }
+
   async function upscaleVideo(input) {
     const ctx = await resolveContext(input);
     const source = await resolveTrustedTimelineMediaPath({
@@ -1115,11 +1351,19 @@ export function createTimelineEditorService({
     if (action === "upload-bgm") return uploadBgm(input);
     if (action === "remove-subtitles") return removeSubtitles(input);
     if (action === "upscale-video") return upscaleVideo(input);
+    if (action === "upscale-start") return upscaleStart(input);
+    if (action === "upscale-status") return upscaleStatus(input);
+    if (action === "upscale-cancel") return upscaleCancel(input);
+    if (action === "upscale-dismiss") return upscaleDismiss(input);
     if (action === "upload-video") return uploadVideo(input);
     if (action === "review") return review(input);
     if (action === "export") return exportVideo(input);
     fail(`未知的时间轴接口：${action}`, 404, "TIMELINE_ROUTE_NOT_FOUND");
   }
 
-  return { request, load, save, probe, uploadBgm, uploadVideo, upscaleVideo, review, exportVideo };
+  return {
+    request, load, save, probe, uploadBgm, uploadVideo,
+    upscaleVideo, upscaleStart, upscaleStatus, upscaleCancel, upscaleDismiss,
+    review, exportVideo
+  };
 }

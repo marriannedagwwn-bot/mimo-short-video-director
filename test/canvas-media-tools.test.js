@@ -6,9 +6,17 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { renderSubtitleCopy, subtitleFilter } from "../src/canvas-subtitles.js";
-import { normalizeUpscaleOptions, renderUpscaledVideo, upscaleFilter, upscaleTargetDimensions } from "../src/canvas-upscale.js";
+import {
+  normalizeUpscaleOptions,
+  renderUpscaledVideo,
+  resolveRealEsrganRuntime,
+  selectRealEsrganPlan,
+  upscaleFilter,
+  upscaleTargetDimensions
+} from "../src/canvas-upscale.js";
 import { createTimelineEditorService } from "../src/timeline-editor-service.js";
-import { mediaToolbarHtml } from "../public/storyboard-media-toolbar.js";
+import { mediaToolbarHtml, resolveUpscaleResolution, upscaleResolutionPreview } from "../public/storyboard-media-toolbar.js";
+import { renderParticleWaveFrame, sampleVideoFramePalette } from "../public/canvas-particle-wave.js";
 import { captureCanvas, restoreCanvas } from "../public/storyboard-canvas-draft.js";
 import { shotNodeInputs } from "../public/storyboard-material-nodes.js";
 
@@ -91,9 +99,20 @@ test("视频变超清参数校验、横竖屏目标尺寸与拒绝降质", () =>
   assert.deepEqual(normalizeUpscaleOptions({ engine: "local-ffmpeg", resolution: "2K", preset: "detail" }), {
     engine: "local-ffmpeg", resolution: "2k", preset: "detail"
   });
+  assert.deepEqual(normalizeUpscaleOptions({ engine: "local-realesrgan", resolution: "1080P", preset: "anime" }), {
+    engine: "local-realesrgan", resolution: "1080p", preset: "anime"
+  });
   assert.throws(() => normalizeUpscaleOptions({ engine: "unknown" }), { code: "CANVAS_UPSCALE_PARAM_INVALID" });
   assert.throws(() => normalizeUpscaleOptions({ resolution: "720p" }), { code: "CANVAS_UPSCALE_PARAM_INVALID" });
   assert.throws(() => normalizeUpscaleOptions({ preset: "bogus" }), { code: "CANVAS_UPSCALE_PARAM_INVALID" });
+
+  assert.equal(selectRealEsrganPlan(1280, 720, "1080p", "anime").scale, 2);
+  assert.equal(selectRealEsrganPlan(854, 480, "1080p", "anime").scale, 3);
+  assert.equal(selectRealEsrganPlan(854, 480, "1080p", "anime").weightStem, "realesr-animevideov3-x3");
+  assert.equal(selectRealEsrganPlan(854, 480, "4k", "anime").scale, 4);
+  assert.equal(selectRealEsrganPlan(854, 480, "1080p", "detail").weightStem, "realesrgan-x4plus-anime");
+  assert.equal(selectRealEsrganPlan(854, 480, "1080p", "detail").scale, 4);
+  assert.equal(selectRealEsrganPlan(854, 480, "1080p", "clean").weightStem, "realesrgan-x4plus");
 
   assert.deepEqual(upscaleTargetDimensions(1280, 720, "1080p"), { width: 1920, height: 1080, upscaled: true });
   assert.deepEqual(upscaleTargetDimensions(1280, 720, "2k"), { width: 2560, height: 1440, upscaled: true });
@@ -147,6 +166,25 @@ test("视频变超清实际通过 FFmpeg 输出 1080P、保留无损 AAC 音轨�
     });
   }
 
+  await assert.rejects(
+    renderUpscaledVideo(source, { engine: "local-realesrgan", resolution: "1080p", preset: "anime" }, async () => {}, {
+      realEsrganRuntime: { available: false, reason: "测试模拟缺失" }
+    }),
+    { code: "CANVAS_UPSCALE_ENGINE_UNAVAILABLE" }
+  );
+
+  const realRuntime = await resolveRealEsrganRuntime();
+  if (realRuntime.available) {
+    await renderUpscaledVideo(source, { engine: "local-realesrgan", resolution: "1080p", preset: "anime" }, async (file, meta) => {
+      assert.equal(meta.engine, "local-realesrgan");
+      assert.equal(meta.model, "realesr-animevideov3");
+      assert.equal(meta.scale, 3);
+      assert.equal(meta.width, 1920);
+      assert.equal(meta.height, 1080);
+      assert.equal(await audioHash(file), originalAudio);
+    }, { realEsrganRuntime: realRuntime });
+  }
+
   const digest = "abcdef123456" + "0".repeat(52);
   const manifest = {
     latest: { "animationPlan:V1": "plan-r1" },
@@ -189,4 +227,89 @@ test("视频变超清实际通过 FFmpeg 输出 1080P、保留无损 AAC 音轨�
     }),
     { code: "TIMELINE_MEDIA_UNTRUSTED" }
   );
+
+  // 异步后台任务：实时进度、去重复用、持久化跨刷新恢复、采用清理与重启中断归位
+  const started = await service.request("upscale-start", {
+    projectId: "proj1", runId: "run1", variantId: "V1", revision: "plan-r1",
+    shotId: "A01", url: `${baseUrl}/${sourceName}`, engine: "local-ffmpeg", resolution: "1080p", preset: "anime"
+  });
+  assert.equal(started.job.shotId, "A01");
+  assert.equal(started.reused, false);
+  const dup = await service.request("upscale-start", {
+    projectId: "proj1", runId: "run1", variantId: "V1", revision: "plan-r1",
+    shotId: "A01", url: `${baseUrl}/${sourceName}`, engine: "local-ffmpeg", resolution: "1080p", preset: "anime"
+  });
+  if (dup.job.status === "running") {
+    assert.equal(dup.reused, true);
+    assert.equal(dup.job.jobId, started.job.jobId);
+  }
+  let finalJob = started.job;
+  for (let i = 0; i < 60 && finalJob.status === "running"; i++) {
+    await new Promise(resolve => setTimeout(resolve, 100));
+    const snap = await service.request("upscale-status", { projectId: "proj1", runId: "run1", variantId: "V1", shotId: "A01" });
+    finalJob = snap.job;
+  }
+  assert.equal(finalJob.status, "completed");
+  assert.equal(finalJob.progressPercent, 100);
+  assert.equal(finalJob.result.width, 1920);
+  assert.equal(finalJob.result.height, 1080);
+
+  // 模拟页面刷新 / 新服务实例读取持久化状态
+  const restartedService = createTimelineEditorService({
+    store: {
+      readManifest: async () => manifest,
+      readArtifactContent: async () => ({ title: "超清测试", productionStrategy: { targetAspectRatio: "16:9" } }),
+      runDirectory: () => runDir,
+      withRunLock: async (_p, _r, fn) => fn()
+    },
+    workspaces: null,
+    publicDir,
+    getConfig: () => ({})
+  });
+  const recovered = await restartedService.request("upscale-status", { projectId: "proj1", runId: "run1", variantId: "V1", shotId: "A01" });
+  assert.equal(recovered.job.status, "completed");
+  assert.equal(recovered.job.result.url, finalJob.result.url);
+
+  const dismissed = await restartedService.request("upscale-dismiss", { projectId: "proj1", runId: "run1", variantId: "V1", shotId: "A01", adopted: true });
+  assert.ok(dismissed.job.adoptedAt);
+
+  // 模拟服务异常重启遗留 running 状态，应自动归一化为 interrupted 而非假卡死
+  const jobsFile = path.join(runDir, "canvas", "upscale-jobs-V1.json");
+  await fs.writeFile(jobsFile, JSON.stringify({
+    A02: { jobId: "dead-1", shotId: "A02", status: "running", progressPercent: 45, startedAt: new Date().toISOString() }
+  }));
+  const afterCrash = await restartedService.request("upscale-status", { projectId: "proj1", runId: "run1", variantId: "V1", shotId: "A02" });
+  assert.equal(afterCrash.job.status, "interrupted");
+});
+
+test("变超清工具栏提供分裂按钮与悬浮气泡，按原片尺寸推导目标分辨率并支持帧取色粒子渲染", () => {
+  const html = mediaToolbarHtml();
+  assert.match(html, /data-upscale-menu-toggle/);
+  assert.match(html, /data-upscale-popover/);
+  assert.equal(resolveUpscaleResolution(854, 480, "2k"), "2k");
+  assert.equal(resolveUpscaleResolution(2560, 1440, "1080p"), "2k");
+  assert.equal(resolveUpscaleResolution(3840, 2160, "2k"), "4k");
+  assert.equal(upscaleResolutionPreview(854, 480, "2k").text, "854×480 → 2560×1438");
+
+  // 无视频帧时平稳回退默认四色流光
+  const fallback = sampleVideoFramePalette(null);
+  assert.equal(fallback.sampled, false);
+  assert.equal(fallback.orbs.length, 4);
+
+  // 带帧取色网格渲染时跳过暗色渐变底并按帧色着色粒子
+  const grid = { width: 2, height: 2, data: new Uint8Array([240, 120, 40, 40, 180, 240, 120, 220, 90, 220, 80, 180]) };
+  let fillRectCalls = 0;
+  const fillColors = new Set();
+  const mockCtx = {
+    clearRect() {},
+    createRadialGradient() { return { addColorStop() {} }; },
+    fillRect() { fillRectCalls += 1; },
+    beginPath() {},
+    arc() {},
+    fill() {},
+    set fillStyle(v) { fillColors.add(v); }
+  };
+  renderParticleWaveFrame(mockCtx, 620, 348, 1.2, 0.5, { paletteGrid: grid, transparentBg: true });
+  assert.equal(fillRectCalls, 0);
+  assert.ok(fillColors.size > 10, "帧取色粒子应输出多样化画面色");
 });

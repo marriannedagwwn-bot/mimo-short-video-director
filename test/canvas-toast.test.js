@@ -53,6 +53,7 @@ function makeFakeElement(tag = "div") {
 
 test("classifyShotVideoToast 过滤被动就绪文案，并按镜头编号归并进度与结果", () => {
   assert.equal(normalizeToastTone("ready"), "success");
+  assert.equal(normalizeToastTone("info"), "success");
   assert.equal(normalizeToastTone("active"), "loading");
   assert.equal(normalizeToastTone("warn"), "warn");
   assert.equal(normalizeToastTone("error"), "error");
@@ -65,20 +66,25 @@ test("classifyShotVideoToast 过滤被动就绪文案，并按镜头编号归并
   );
   assert.deepEqual(
     classifyShotVideoToast("正在校验视频参考素材…", "active", { shotId: "A01" }),
-    { action: "ignore" }
+    { action: "dismiss", key: "shot-video:A01" }
   );
 
+  // 视频生成、提示词起草与终审均已在画布节点/检查器原地反馈，顶部不再挂常驻 loading 弹窗
   assert.deepEqual(
     classifyShotVideoToast("正在生成镜头视频 · doubao-seedance-2-0", "active", { shotId: "A01" }),
-    { action: "show", key: "shot-video:A01", tone: "loading", message: "A01 · 正在生成镜头视频 · doubao-seedance-2-0" }
+    { action: "dismiss", key: "shot-video:A01" }
+  );
+  assert.deepEqual(
+    classifyShotVideoToast("AI 正在对照当前参考图终审本镜提示词…", "active", { shotId: "A01" }),
+    { action: "dismiss", key: "shot-video:A01" }
   );
   assert.deepEqual(
     classifyShotVideoToast("A01 生成完成", "ready", { shotId: "A01" }),
     { action: "show", key: "shot-video:A01", tone: "success", message: "A01 生成完成" }
   );
-  assert.match(toastIconMarkup("success"), /#52c41a/);
-  assert.match(toastIconMarkup("error"), /#ff4d4f/);
-  assert.match(toastIconMarkup("warn"), /#faad14/);
+  assert.match(toastIconMarkup("success"), /#7bc89c/);
+  assert.match(toastIconMarkup("error"), /#ff8e83/);
+  assert.match(toastIconMarkup("warn"), /#f0a85c/);
   assert.match(toastIconMarkup("loading"), /sc-toast-spinner/);
 });
 

@@ -136,6 +136,7 @@ import { directorAgentEditTarget } from "./director-agent-actions.js";
 import { DIRECTOR_PLAN_LIMITS, formatDirectorPlanMarkdown } from "./director-plan-state.js";
 import { createDirectorPlanVideoSession, classifyDirectorPlanMediaFile, directorPlanRequestOptions, prepareDirectorPlanMediaFile } from "./director-plan-media.js";
 import { createPlanLibraryUi } from "./director-plan-library-ui.js";
+import { createPlanHistoryUi } from "./director-plan-history-ui.js";
 import { openLibraryImagePicker } from "./library-image-picker.js";
 import { openLibraryAudioPicker } from "./library-audio-picker.js";
 import { createDirectorPlanController } from "./director-plan-controller.js";
@@ -347,7 +348,7 @@ const elements = {
   directorPlanInput: $("#directorPlanInput"), directorPlanSend: $("#directorPlanSend"),
   directorPlanSuggestTopics: $("#directorPlanSuggestTopics"), directorPlanStyleBibleToggle: $("#directorPlanStyleBibleToggle"),
   directorPlanFinalReviewToggle: $("#directorPlanFinalReviewToggle"),
-  directorPlanBringLeft: $("#directorPlanBringLeft"), directorPlanDelegateAll: $("#directorPlanDelegateAll"),
+  directorPlanBringLeft: $("#directorPlanBringLeft"),
   directorPlanReset: $("#directorPlanReset"), directorPlanCopy: $("#directorPlanCopy"),
   directorAgentEntry: $("#directorAgentEntry"), directorAgentSteps: $("#directorAgentSteps"), directorAgentBusy: $("#directorAgentBusy"),
   directorAgentMessages: $("#directorAgentMessages"), directorAgentComposer: $("#directorAgentComposer"),
@@ -566,11 +567,33 @@ const planLibraryUi = createPlanLibraryUi({
   render: renderDirectorPlan,
   getCreatorContext: () => directorPlanCreatorContext(),
   applyCreatorProfile: (seriesProfile) => applyDirectorPlanSeriesProfile(seriesProfile),
+  onSeriesChange: () => planHistoryUi.onSeriesChanged(),
   confirm: (msg) => window.confirm(msg),
   prompt: (msg) => (typeof window.prompt === "function" ? window.prompt(msg) : ""),
   prepareImageFile: (file) => prepareLibraryImageFile(file),
   prepareAudioFile: (file) => prepareLibraryAudioFile(file),
   withModelOverrides: (body) => withModelOverrides(body),
+  fetcher: (...args) => fetch(...args)
+});
+const planHistoryUi = createPlanHistoryUi({
+  find: $,
+  plan: directorPlan,
+  getSeries: () => planLibraryUi.series,
+  setSeries: (nextSeries) => planLibraryUi.setSeries(nextSeries),
+  getCurrentStoryContext: () => directorPlanCurrentStoryContext(),
+  onBeforeSwitch: () => {
+    stopDirectorPlanPending();
+    directorPlanVideoSession.reset();
+    planLibraryUi.clear();
+    if (elements.directorPlanMediaStatus) elements.directorPlanMediaStatus.textContent = "";
+    if (elements.directorPlanInput) elements.directorPlanInput.value = "";
+  },
+  onResetToNew: () => {
+    resetDirectorPlan();
+  },
+  render: (options) => renderDirectorPlan(options),
+  confirm: (msg) => window.confirm(msg),
+  prompt: (msg, def) => (typeof window.prompt === "function" ? window.prompt(msg, def) : ""),
   fetcher: (...args) => fetch(...args)
 });
 let directorAgentTab = "plan";
@@ -849,8 +872,13 @@ function bindEvents() {
     if (toggleDriveButton) return toggleUploadedAudioDriveSource(toggleDriveButton.dataset.toggleAudioDrive);
     const playRefAudioButton = event.target.closest("[data-play-shot-video-audio]");
     if (playRefAudioButton) return toggleShotVideoRefAudioPreview(playRefAudioButton);
+    const inlineTailButton = event.target.closest("[data-sc-insert-tail-inline]");
+    if (inlineTailButton) return void insertPreviousTailFrame();
+    const togglePromptBtn = event.target.closest("[data-sc-toggle-prompt-edit]");
+    if (togglePromptBtn) return storyboardCanvas?.togglePromptEdit?.();
+    if (event.target.closest("#shotVideoPromptReader")) return storyboardCanvas?.enterPromptEdit?.();
   });
-  elements.shotVideoUploadShortcut.addEventListener("click", () => elements.shotVideoReferenceInput.click());
+  elements.shotVideoUploadShortcut?.addEventListener("click", () => elements.shotVideoReferenceInput.click());
   elements.shotVideoLibraryAudioButton?.addEventListener("click", () => void pickShotVideoAudioFromLibrary());
   $("#shotVideoCanvasModel").addEventListener("click", event => openCanvasMediaModels("shotVideo", event.currentTarget));
   $("#shotVideoCanvasParameters").addEventListener("click", event => {
@@ -916,19 +944,21 @@ function bindEvents() {
     event.target.value = "";
     if (files.length) await addShotVideoReferenceFiles(files);
   });
-  ["dragenter", "dragover"].forEach((name) => elements.shotVideoUploadShortcut.addEventListener(name, (event) => {
-    event.preventDefault();
-    elements.shotVideoUploadShortcut.classList.add("dragging");
-  }));
-  ["dragleave", "drop"].forEach((name) => elements.shotVideoUploadShortcut.addEventListener(name, (event) => {
-    event.preventDefault();
-    elements.shotVideoUploadShortcut.classList.remove("dragging");
-  }));
-  elements.shotVideoUploadShortcut.addEventListener("drop", async (event) => {
-    if (state.shotVideoGeneration.running) return;
-    const files = [...(event.dataTransfer?.files || [])];
-    if (files.length) await addShotVideoReferenceFiles(files);
-  });
+  if (elements.shotVideoUploadShortcut) {
+    ["dragenter", "dragover"].forEach((name) => elements.shotVideoUploadShortcut.addEventListener(name, (event) => {
+      event.preventDefault();
+      elements.shotVideoUploadShortcut.classList.add("dragging");
+    }));
+    ["dragleave", "drop"].forEach((name) => elements.shotVideoUploadShortcut.addEventListener(name, (event) => {
+      event.preventDefault();
+      elements.shotVideoUploadShortcut.classList.remove("dragging");
+    }));
+    elements.shotVideoUploadShortcut.addEventListener("drop", async (event) => {
+      if (state.shotVideoGeneration.running) return;
+      const files = [...(event.dataTransfer?.files || [])];
+      if (files.length) await addShotVideoReferenceFiles(files);
+    });
+  }
   elements.shotVideoPromptPreview.addEventListener("input", () => {
     storyboardCanvas?.refreshMaterials();
     canvasPromptEdited();
@@ -1241,6 +1271,7 @@ function clearVideoWorkspaceUi({ keepSource = false } = {}) {
   activeShotPromptReviewController?.abort();
   activeShotPromptReviewController = null;
   activeShotPromptReviewShotId = "";
+  activeShotPromptDraftShots.clear();
   shotPromptReviewStateByShot.clear();
   renderShotPromptFinalReviewPanel();
   if (elements.saveModelSettings) elements.saveModelSettings.disabled = false;
@@ -1734,6 +1765,9 @@ async function runStoryEntryWorkflow() {
         const started = await startStoryEntryRun(creatorProfile, storySource, workspaceEpoch);
         if (!started) return;
         workspaceEpoch = started.epoch;
+        if (state.production.runId && storySource.storyMode === STORY_MODE_FULL_TEXT) {
+          void planHistoryUi.linkRunToAdoptedSession(state.production.runId, storySource.storyText || "");
+        }
       }
       elements.empty.classList.add("hidden");
       elements.resultStack.classList.remove("hidden");
@@ -4777,24 +4811,53 @@ function renderStoryboardCanvasPage(data, variantId) {
   }
   disposeCanvasBilling();
   storyboardCanvas?.dispose();
-  elements.canvasHost.innerHTML = storyboardCanvasHtml(data, canvasView.shotId, shotVideoStateItem, escape);
+  elements.canvasHost.innerHTML = storyboardCanvasHtml(data, canvasView.shotId, shotVideoStateItem, escape, {
+    getReadiness: id => canvasShotReadiness(data, variantId, id)
+  });
   const root = elements.canvasHost.querySelector(".sc-board");
   if (!root) return;
   if (entering) root.querySelector("h1").focus({ preventScroll: true });
   root.querySelector("[data-sc-editor]").append(elements.shotVideoModal);
   const materialView = canvasView;
   const imageTools = canvasImageTools(data,variantId);
-  storyboardCanvas = mountStoryboardCanvas(root, { plan: data, view: canvasView, getItem: shotVideoStateItem, changed:markCanvasChanged,
+  storyboardCanvas = mountStoryboardCanvas(root, { plan: data, view: canvasView, getItem: shotVideoStateItem,
+    getReadiness: id => canvasShotReadiness(data, variantId, id),
+    getPromptActivity: id => canvasPromptActivity(variantId, id),
+    cancelShotVideo: id => cancelShotVideoTaskForCanvas(variantId, id),
+    changed:markCanvasChanged,
     escape, renderResult: renderShotVideoResult, use: selectShotVideoCandidate,
     restore: restoreShotVideoVersion, getHistory: shotVideoHistoryFor,
-    requestPreview: id => ({
-      settings: [shotVideoSetting().model || shotVideoProviderLabel(), canvasVideoRatio(data),
+    requestPreview: id => {
+      const settingTags = [shotVideoSetting().model || shotVideoProviderLabel(), canvasVideoRatio(data),
         shotVideoResolutionState().selected, formatShotDurationSeconds(shotFrameContext(id)?.shot),
-        elements.shotVideoCount.value + " 条"].filter(Boolean).join(" · "),
-      assets: allReferenceAssetDescriptors(id).map(asset => asset.imageRole
-        ? [promptImageRoles[asset.imageRole], asset.subjectName, asset.name].filter(Boolean).join(" · ") : asset.name),
-      prompt: currentShotInputPrompt()
-    }),
+        elements.shotVideoCount.value + " 条"].filter(Boolean);
+      const descriptors = allReferenceAssetDescriptors(id);
+      return {
+        settings: settingTags.join(" · "),
+        settingTags,
+        assets: descriptors.map(asset => asset.imageRole
+          ? [promptImageRoles[asset.imageRole], asset.subjectName, asset.name].filter(Boolean).join(" · ") : asset.name),
+        assetItems: descriptors.map(asset => {
+          const isAudio = asset.mediaType === "audio";
+          const roleLabel = isAudio
+            ? (asset.source === "dialogue_drive_audio" ? "对白驱动" : "音色")
+            : (asset.imageRole ? (promptImageRoles[asset.imageRole] || "参考图").replace(/参考$/u, "") : "素材");
+          const roleKind = isAudio ? "audio" : (asset.imageRole === "scene" || asset.imageRole === "location" ? "scene" : asset.imageRole === "tail_frame" ? "frame" : "character");
+          const subjectName = String(asset.subjectName || asset.sourceCharacterName || asset.slotName || asset.name || "参考素材").trim();
+          const fileName = String(asset.name || "").trim();
+          return {
+            roleLabel,
+            roleKind,
+            subjectName,
+            fileName: fileName && fileName !== subjectName ? fileName : "",
+            mediaType: asset.mediaType || "image",
+            previewUrl: !isAudio && asset.dataUrl ? asset.dataUrl : "",
+            durationSeconds: Number(asset.durationSeconds) || 0
+          };
+        }),
+        prompt: currentShotInputPrompt()
+      };
+    },
     materialTools: {
       removeSubtitles: options => canvasRequest("timeline/remove-subtitles",{
         projectId:state.production.projectId,runId:materialView.runId,variantId,
@@ -4804,7 +4867,24 @@ function renderStoryboardCanvasPage(data, variantId) {
         projectId:state.production.projectId,runId:materialView.runId,variantId,
         revision:state.production.artifacts[animationPlanArtifactId(variantId)]?.revision,...options
       }),
+      startUpscaleVideo: options => canvasRequest("timeline/upscale-start",{
+        projectId:state.production.projectId,runId:materialView.runId,variantId,
+        revision:state.production.artifacts[animationPlanArtifactId(variantId)]?.revision,...options
+      }),
+      upscaleStatus: (options = {}) => canvasRequest("timeline/upscale-status",{
+        projectId:state.production.projectId,runId:materialView.runId,variantId,...options
+      }),
+      cancelUpscaleVideo: options => canvasRequest("timeline/upscale-cancel",{
+        projectId:state.production.projectId,runId:materialView.runId,variantId,...options
+      }),
+      dismissUpscaleVideo: options => canvasRequest("timeline/upscale-dismiss",{
+        projectId:state.production.projectId,runId:materialView.runId,variantId,...options
+      }),
       adoptUpscaledVideo: options => adoptUpscaledShotVideoForCanvas(variantId, options),
+      onUpscaleNotice: ({ shotId, tone, message }) => {
+        if (!message) return;
+        ensureCanvasToasts().show({ key: `shot-video-upscale:${shotId || "current"}`, tone: tone || "ready", message });
+      },
       locked: target => (target && typeof target === "object"
         ? isMaterialNodeLocked(target, variantId)
         : target ? isShotVideoRunning(target, variantId) : false),
@@ -5204,7 +5284,7 @@ function canvasImageTools(plan, variantId) {
       });
       const location = plan.visualDesign.locations.find(row=>row.name===ref.name);
       return location ? buildLocationReferenceImagePrompt({location, characterNames:plan.productionStrategy.characterNames,
-        artStyle:plan.productionStrategy.artStyle,count}) : "";
+        props: plan.visualDesign?.props, artStyle:plan.productionStrategy.artStyle,count}) : "";
     },
     async generate(ref, prompt, referenceImage, referenceName, node, onCreated) {
       const { count, size, outputAspectRatio, supported } = parameters(node);
@@ -5227,7 +5307,6 @@ function canvasImageTools(plan, variantId) {
       assertPlanProductionContextCurrent(productionContext);
       onCreated(created.task.taskId);
       const toastKey = "node-image:" + node.id;
-      ensureCanvasToasts().show({ key: toastKey, tone: "active", message: `正在生成「${ref.name}」图片…` });
       try {
         const task = await waitForDurableTask(created.task);
         assertPlanProductionContextCurrent(productionContext);
@@ -6022,9 +6101,15 @@ function updateInsertTailFrameButton() {
   const button = elements.shotVideoInsertTailFrame;
   const previous = previousShotVideoReferenceContext(shotId);
   const pending = canvasView && pendingTailFrames.get(canvasView)?.has(shotId);
-  button.disabled = !storyboardCanvas || !previous.available || running || Boolean(pending);
+  const isDisabled = !storyboardCanvas || !previous.available || running || Boolean(pending);
+  button.disabled = isDisabled;
   button.title = pending ? "正在读取尾帧…" : previous.reason || "把上一镜已采用视频的最后一帧连到本镜";
   button.setAttribute("aria-busy", String(Boolean(pending)));
+  const inlineBtn = elements.shotVideoReferenceList?.querySelector?.("[data-sc-insert-tail-inline]");
+  if (inlineBtn) {
+    inlineBtn.disabled = isDisabled;
+    inlineBtn.textContent = pending ? "读取尾帧中…" : "+ 插入尾帧";
+  }
 }
 
 async function insertPreviousTailFrame() {
@@ -6287,10 +6372,12 @@ async function updateShotVideoGeneratorPreview(options = {}) {
         state.shotVideoGeneration.promptKey = key;
       }
     } else if (pending || options.regeneratePrompt || changed || !elements.shotVideoPromptPreview.value.trim()) {
+      activeShotPromptDraftShots.add(shotId);
       setShotVideoStatus(shotPromptAutoReviewEnabled() ? "AI 正在起草并终审本镜提示词…" : "AI 正在编写本镜视频提示词…", "active");
       elements.shotVideoPromptPreview.disabled = true;
       $("#regenerateShotVideoPrompt").disabled = true;
       if (elements.reviewShotVideoPrompt) elements.reviewShotVideoPrompt.disabled = true;
+      storyboardCanvas?.syncPromptReader?.();
       const result = await (pending || requestStoryboardShotPrompt(context, options.regeneratePrompt));
       if (!browserWorkspace.isCurrent(workspaceEpoch) || validationRevision !== state.shotVideoGeneration.validationRevision || !state.shotVideoGeneration.open) return false;
       if (key !== currentStoryboardPromptKey(shotFrameContext(shotId))) throw new Error("分镜或模型设置已变化，请重新生成本镜提示词。");
@@ -6298,6 +6385,7 @@ async function updateShotVideoGeneratorPreview(options = {}) {
       syncShotPromptReviewFromArtifact(context, result, { force: true });
       state.shotVideoGeneration.promptKey = key;
       storyboardCanvas?.refreshMaterials();
+      if (result.finalReview?.applied) storyboardCanvas?.flashPromptReviewDone?.();
       markCanvasChanged();
     }
   } catch (error) {
@@ -6307,11 +6395,13 @@ async function updateShotVideoGeneratorPreview(options = {}) {
     }
     return false;
   } finally {
+    activeShotPromptDraftShots.delete(shotId);
     if (browserWorkspace.isCurrent(workspaceEpoch) && validationRevision === state.shotVideoGeneration.validationRevision) {
       const shotBusy = isShotVideoRunning(shotId, context.variant?.id);
       elements.shotVideoPromptPreview.disabled = shotBusy;
       $("#regenerateShotVideoPrompt").disabled = shotBusy;
       renderShotPromptFinalReviewPanel();
+      storyboardCanvas?.syncPromptReader?.();
     }
   }
   const validation = await evaluateAllReferenceAssets(shotId);
@@ -6369,6 +6459,28 @@ function syncCanvasGenerateButton() {
   if (canvasView?.waitingForText && !elements.confirmGenerateShotVideo.disabled) {
     canvasView.waitingForText = false;
     setShotVideoStatus("");
+  }
+  const meta = document.querySelector("#shotVideoPromptMeta");
+  if (meta) {
+    const countEl = meta.querySelector("[data-sc-char-count]");
+    const reviewEl = meta.querySelector("[data-sc-review-pill]");
+    const text = String(elements.shotVideoPromptPreview?.value || "").trim();
+    if (countEl) countEl.textContent = text ? `${text.length} 字` : "";
+    storyboardCanvas?.syncPromptReader?.();
+    if (reviewEl && state.shotVideoGeneration.shotId && canvasView?.variantId) {
+      const plan = state.animationPlans[canvasView.variantId];
+      const info = canvasShotReadiness(plan, canvasView.variantId, state.shotVideoGeneration.shotId);
+      if (info?.reviewed) {
+        reviewEl.textContent = "✓ 6 维终审通过";
+        reviewEl.className = "sc-prompt-review-state is-ok";
+      } else if (info?.hasPrompt) {
+        reviewEl.textContent = "提示词就绪";
+        reviewEl.className = "sc-prompt-review-state";
+      } else {
+        reviewEl.textContent = "";
+        reviewEl.className = "sc-prompt-review-state";
+      }
+    }
   }
 }
 
@@ -6451,6 +6563,17 @@ async function requestStoryboardShotPrompt(context, regenerate = false) {
 const shotPromptReviewStateByShot = new Map();
 let activeShotPromptReviewController = null;
 let activeShotPromptReviewShotId = "";
+const activeShotPromptDraftShots = new Set();
+
+function canvasPromptActivity(variantId, shotId) {
+  if (!shotId) return "idle";
+  if (activeShotPromptReviewController && activeShotPromptReviewShotId === shotId) return "reviewing";
+  if (activeShotPromptDraftShots.has(shotId)) return "drafting";
+  if (variantId && isActiveTask(taskForUi({ kinds: ["shotVideoPrompt"], artifactId: storyboardPromptArtifactId(variantId, shotId) }))) {
+    return "drafting";
+  }
+  return "idle";
+}
 
 function shotPromptAutoReviewEnabled() {
   return elements.shotVideoAutoReview ? Boolean(elements.shotVideoAutoReview.checked) : false;
@@ -6559,6 +6682,7 @@ async function runManualShotPromptReview() {
   elements.shotVideoPromptPreview.disabled = true;
   $("#regenerateShotVideoPrompt").disabled = true;
   renderShotPromptFinalReviewPanel();
+  storyboardCanvas?.syncPromptReader?.();
   setShotVideoStatus("AI 正在对照当前参考图终审本镜提示词…", "active", { shotId });
   try {
     const referenceImages = await preparePromptImages(images);
@@ -6590,6 +6714,7 @@ async function runManualShotPromptReview() {
       markCanvasChanged();
       syncCanvasGenerateButton();
     }
+    storyboardCanvas?.flashPromptReviewDone?.();
     const statusMsg = warnings.length
       ? `终审完成：发现 ${warnings.length} 条连线提醒，已精修 ${fixedCount} 项。`
       : fixedCount
@@ -6613,6 +6738,7 @@ async function runManualShotPromptReview() {
       elements.shotVideoPromptPreview.disabled = shotBusy;
       $("#regenerateShotVideoPrompt").disabled = shotBusy;
       renderShotPromptFinalReviewPanel();
+      storyboardCanvas?.syncPromptReader?.();
     }
   }
 }
@@ -7087,7 +7213,7 @@ function setShotVideoGeneratorRunning(running) {
   elements.shotVideoResolution.disabled = running;
   updateInsertTailFrameButton();
   elements.shotVideoReferenceInput.disabled = running;
-  elements.shotVideoUploadShortcut.disabled = running;
+  if (elements.shotVideoUploadShortcut) elements.shotVideoUploadShortcut.disabled = running;
   elements.shotVideoReferenceList.querySelectorAll("button").forEach(button => { button.disabled = running; });
   if (elements.shotVideoLibraryAudioButton) elements.shotVideoLibraryAudioButton.disabled = running;
   elements.shotVideoPromptPreview.disabled = running;
@@ -7095,7 +7221,7 @@ function setShotVideoGeneratorRunning(running) {
   if (storyboardCanvas) syncCanvasGenerateButton();
   elements.closeShotVideoModal.disabled = running;
   elements.confirmGenerateShotVideo.classList.toggle("running", running);
-  elements.confirmGenerateShotVideo.querySelector("span").textContent = running ? "生成中…" : storyboardCanvas ? "生成" : `用 ${shotVideoProviderLabel()} 生成`;
+  elements.confirmGenerateShotVideo.querySelector("span").textContent = running ? "生成中…" : storyboardCanvas ? "生成视频" : `用 ${shotVideoProviderLabel()} 生成`;
   renderShotVideoH3Controls();
   storyboardCanvas?.refreshMaterials();
 }
@@ -7475,7 +7601,9 @@ function renderShotVideoReferenceList(shotId) {
         && !assets.some(a => a.imageRole === "character" && a.subjectName === name))
     : [];
   const missingCharacterNotice = missingCharacterNames.length
-    ? `<p class="story-status warn">提醒：本镜出场的「${escape(missingCharacterNames.join("、"))}」尚未设置人物参考图，直接生成容易跨镜换脸；建议先去分镜页生成并设为人物参考图。</p>`
+    ? (storyboardCanvas
+      ? `<div class="sc-warn-chip" title="${escape(`本镜出场的「${missingCharacterNames.join("、")}」尚未设置人物参考图，直接生成容易跨镜换脸；建议先去分镜页生成并设为人物参考图。`)}"><i class="sc-warn-dot" aria-hidden="true"></i><span>缺角色参考图：${escape(missingCharacterNames.join("、"))}</span></div>`
+      : `<p class="story-status warn">提醒：本镜出场的「${escape(missingCharacterNames.join("、"))}」尚未设置人物参考图，直接生成容易跨镜换脸；建议先去分镜页生成并设为人物参考图。</p>`)
     : "";
   const previousStateItem = context?.variant && previousReference.previousShot
     ? shotVideoStateItem(previousReference.previousShot.shotId, context.variant.id)
@@ -7492,12 +7620,28 @@ function renderShotVideoReferenceList(shotId) {
         referenceAssets: assets
       })
     : [];
+  const disabled = state.shotVideoGeneration.running ? " disabled" : "";
+  const formatCanvasWarningChip = (warning) => {
+    const prevId = String(previousReference.previousShot?.shotId || "上一镜");
+    if (/continuous.*尚未接入上一镜.*插入尾帧/u.test(warning)) {
+      return `<div class="sc-warn-chip" title="${escape(warning)}"><i class="sc-warn-dot" aria-hidden="true"></i><span>未接 ${escape(prevId)} 尾帧 · 连续衔接</span><button type="button" class="sc-warn-action" data-sc-insert-tail-inline${disabled}>+ 插入尾帧</button></div>`;
+    }
+    if (/continuous.*尚无可用成片/u.test(warning)) {
+      return `<div class="sc-warn-chip" title="${escape(warning)}"><i class="sc-warn-dot" aria-hidden="true"></i><span>连续衔接 · 需先生成 ${escape(prevId)}</span></div>`;
+    }
+    if (/跨视频模型/u.test(warning)) {
+      return `<div class="sc-warn-chip" title="${escape(warning)}"><i class="sc-warn-dot" aria-hidden="true"></i><span>与 ${escape(prevId)} 模型不同，注意画风一致</span></div>`;
+    }
+    if (/回切主全景/u.test(warning)) {
+      return `<div class="sc-warn-chip" title="${escape(warning)}"><i class="sc-warn-dot" aria-hidden="true"></i><span>含回切主全景，建议连入机位图</span></div>`;
+    }
+    return `<div class="sc-warn-chip" title="${escape(warning)}"><i class="sc-warn-dot" aria-hidden="true"></i><span>${escape(warning.replace(/^提醒：/u, ""))}</span></div>`;
+  };
   const continuityNoticeHtml = continuityWarnings
-    .map((warning) => `<p class="story-status warn">${escape(warning)}</p>`)
+    .map((warning) => (storyboardCanvas ? formatCanvasWarningChip(warning) : `<p class="story-status warn">${escape(warning)}</p>`))
     .join("");
   const attached = assets.filter(asset => asset.mediaType === "audio"
     || state.shotVideoGeneration.referenceAssets.some(upload => upload.id === asset.id && !upload.slotType));
-  const disabled = state.shotVideoGeneration.running ? " disabled" : "";
   const restore = excludedShotVoiceIds(shotId).length
     ? `<button type="button" class="sc-restore-voices" data-restore-shot-voices${disabled}>恢复本镜自动音色</button>` : "";
   const labels = { image: "图片", video: "视频", audio: "音频" };
@@ -7577,6 +7721,120 @@ function controlDurableTask(taskId, action) {
   });
 }
 
+function shotVideoRunningStateFromTask(task, expectedCount = 1, fallbackProvider = "") {
+  const progress = task?.progress || {};
+  const completed = Number.isInteger(Number(progress.candidateIndex))
+    ? Number(progress.candidateIndex) + 1
+    : Number(progress.completedCandidates) || 0;
+  const rawPercent = progress.progressPercent;
+  const hasProviderPercent = progress.progressSource === "provider"
+    && rawPercent !== null
+    && rawPercent !== undefined
+    && rawPercent !== ""
+    && Number.isFinite(Number(rawPercent));
+  const progressPercent = hasProviderPercent
+    ? Math.max(0, Math.min(99, Math.round(Number(rawPercent))))
+    : null;
+  const progressStage = task?.status === "queued"
+    ? "queued"
+    : String(progress.progressStage || "generating");
+  const stageText = {
+    queued: "镜头视频任务正在排队…",
+    preparing: "正在准备参考素材…",
+    uploading: "正在上传参考素材…",
+    submitting: "正在提交视频生成…",
+    downloading: "视频已生成，正在下载成片…",
+    generating: progressPercent !== null
+      ? `视频生成中 ${progressPercent}%…`
+      : `镜头视频生成中${completed ? ` · 已完成 ${completed}` : ""}`
+  }[progressStage] || (progressPercent !== null ? `视频生成中 ${progressPercent}%…` : "镜头视频生成中…");
+  return {
+    status: "running",
+    taskId: task?.taskId || "",
+    provider: task?.modelSnapshot?.shotVideo?.provider || fallbackProvider || "",
+    progressPercent,
+    progressSource: hasProviderPercent ? "provider" : (progress.progressSource || "stage"),
+    progressStage,
+    startedAt: task?.startedAt || task?.createdAt || new Date().toISOString(),
+    expectedCount: Math.max(1, Number(expectedCount) || 1),
+    completedCandidates: completed,
+    message: stageText
+  };
+}
+
+function canvasShotReadiness(plan, variantId, shotId) {
+  const shot = plan?.shotPlan?.find(item => item.shotId === shotId);
+  if (!shot) return null;
+  const promptArtifact = state.shotVideoPrompts?.[storyboardPromptArtifactId(variantId, shotId)] || null;
+  const promptKey = (() => {
+    const context = shotFrameContext(shotId);
+    return context && planProductionContext(state.production, animationPlanArtifactId(variantId))
+      ? currentStoryboardPromptKey(context)
+      : "";
+  })();
+  const draft = promptKey ? canvasDrafts.get(promptKey) : null;
+  const activeText = state.shotVideoGeneration.open && state.shotVideoGeneration.shotId === shotId
+    ? String(elements.shotVideoPromptPreview?.value || "").trim()
+    : "";
+  const promptText = activeText || String(draft?.text ?? promptArtifact?.videoPrompt ?? shot.videoPrompt ?? "").trim();
+  const hasReviewed = Boolean(promptArtifact?.finalReview?.passed || promptArtifact?.reviewedAt || draft?.reviewed);
+  let refImageCount = 0;
+  try {
+    refImageCount = allReferenceAssetDescriptors(shotId).filter(a => a.mediaType === "image" && (a.dataUrl || a.url)).length;
+  } catch {
+    refImageCount = 0;
+  }
+  return {
+    hasPrompt: Boolean(promptText),
+    reviewed: hasReviewed,
+    refImageCount
+  };
+}
+
+async function cancelShotVideoTaskForCanvas(variantId, shotId) {
+  const artifactId = shotVideoArtifactId(variantId, shotId);
+  const currentItem = shotVideoStateItem(shotId, variantId);
+  const activeTask = taskForUi({ kinds: ["shotVideo"], artifactId });
+  const taskId = currentItem?.taskId || activeTask?.taskId || "";
+  if (!taskId) {
+    ensureCanvasToasts().show({ key: `cancel:${shotId}`, tone: "warn", message: `${shotId} 正在准备提交，请稍候片刻再取消。` });
+    return false;
+  }
+  const provider = currentItem?.provider || activeTask?.modelSnapshot?.shotVideo?.provider || "";
+  const confirmText = provider === "LibTV"
+    ? `确定取消 ${shotId} 的视频生成任务吗？\n系统将立即停止本机等待并向 LibTV 发送取消请求；已进入渲染的云端任务最终是否扣费以平台为准。`
+    : `确定取消 ${shotId} 的视频生成等待吗？\n系统将释放本机任务槽位；已提交到云端的任务仍可能继续执行并计费。`;
+  if (typeof window.confirm === "function" && !window.confirm(confirmText)) return false;
+  const projectId = state.production.projectId;
+  const runId = state.production.runId;
+  try {
+    const response = await api(`/api/tasks/${encodeURIComponent(taskId)}/release`, {
+      projectId,
+      runId,
+      requestRemoteCancel: true
+    });
+    if (response?.task) updateTaskSnapshot(response.task);
+    let restored = null;
+    try {
+      const run = await reloadActiveProductionRun(state.production, { preserveSelectedVariant: true });
+      const existing = run?.latestArtifacts?.[artifactId]?.content;
+      if (existing?.status === "ready") restored = existing;
+    } catch { /* ignore reload failure on cancel */ }
+    setShotVideoStateItem(shotId, restored, variantId);
+    updateShotVideoResult(shotId);
+    renderShotVideoModalResults();
+    syncShotVideoTaskStatus({ shotId });
+    const remoteNote = response?.remoteCancel?.requested
+      ? (response.remoteCancel.ok ? "（已通知 LibTV 取消）" : "（本机已释放，远端取消未确认）")
+      : "";
+    ensureCanvasToasts().show({ key: `cancel:${shotId}`, tone: "ready", message: `${shotId} 视频任务已取消${remoteNote}` });
+    return true;
+  } catch (error) {
+    ensureCanvasToasts().show({ key: `cancel:${shotId}`, tone: "error", message: error.message || "取消任务失败" });
+    return false;
+  }
+}
+
 async function generateShotVideo(shotId, promptOverride = "", options = {}) {
   const workspaceEpoch = browserWorkspace.epoch;
   const activeVariant = selectedVariant();
@@ -7592,7 +7850,17 @@ async function generateShotVideo(shotId, promptOverride = "", options = {}) {
   const mediaArtifactId = shotVideoArtifactId(variant.id, shotId);
   const count = Math.max(1, Math.min(4, Number(options.count) || 1));
   const billing = storyboardCanvas && videoSetting.provider === "LibTV" ? canvasBilling : null;
-  setShotVideoStateItem(shotId, { status: "running", message: `正在调用 ${shotVideoProviderLabel(videoSetting.provider)} · ${count} 条…`, expectedCount: count }, variant.id);
+  const submitStartedAt = new Date().toISOString();
+  setShotVideoStateItem(shotId, {
+    status: "running",
+    provider: videoSetting.provider,
+    progressPercent: null,
+    progressSource: "stage",
+    progressStage: "preparing",
+    startedAt: submitStartedAt,
+    message: `正在调用 ${shotVideoProviderLabel(videoSetting.provider)} · ${count} 条…`,
+    expectedCount: count
+  }, variant.id);
   updateShotVideoResult(shotId);
   renderShotVideoModalResults();
   setAnimationStatus(`正在用 ${shotVideoProviderLabel(videoSetting.provider)} 生成 ${shotId} 镜头视频 · ${count} 条候选…`, "active");
@@ -7630,14 +7898,8 @@ async function generateShotVideo(shotId, promptOverride = "", options = {}) {
       productionContext
     }));
     const task = await waitForDurableTask(created.task, (current) => {
-      const completed = Number.isInteger(Number(current.progress?.candidateIndex))
-        ? Number(current.progress.candidateIndex) + 1
-        : Number(current.progress?.completedCandidates) || 0;
-      setShotVideoStateItem(shotId, {
-        status: "running",
-        message: current.status === "queued" ? "镜头视频任务正在排队…" : `镜头视频生成中${completed ? ` · 已完成 ${completed}` : ""}`,
-        expectedCount: count
-      }, variant.id);
+      if (!["queued", "running"].includes(current.status)) return;
+      setShotVideoStateItem(shotId, shotVideoRunningStateFromTask(current, count, videoSetting.provider), variant.id);
       updateShotVideoResult(shotId);
       renderShotVideoModalResults();
     });
@@ -7657,10 +7919,19 @@ async function generateShotVideo(shotId, promptOverride = "", options = {}) {
     scheduleShotVideoHistoryRefresh();
   } catch (error) {
     if (!browserWorkspace.isCurrent(workspaceEpoch)) return;
+    if (error.code === "TASK_ABANDONED") {
+      if (shotVideoStateItem(shotId, variant.id)?.status === "running") {
+        setShotVideoStateItem(shotId, null, variant.id);
+      }
+      updateShotVideoResult(shotId);
+      renderShotVideoModalResults();
+      return false;
+    }
     if (!["STALE_ASYNC_RESULT", "STALE_MEDIA_RESULT"].includes(error.code)) {
       setShotVideoStateItem(shotId, {
         status: isTaskCapacityError(error) ? "capacity" : "error",
         provider: error.task?.modelSnapshot?.shotVideo?.provider || videoSetting.provider, taskId: error.task?.taskId,
+        remoteTaskId: error.task?.progress?.remoteTaskId || "",
         remoteProjectId: error.task?.progress?.lovartReceipt?.projectId,
         message: isTaskCapacityError(error) ? taskCapacityMessage(error) : error.message || "镜头视频生成失败"
       }, variant.id);
@@ -8021,6 +8292,7 @@ function renderLocationImagePromptPreview() {
   elements.locationImagePromptPreview.value = choice ? buildLocationReferenceImagePrompt({
     location: choice.location,
     characterNames: plan?.productionStrategy?.characterNames,
+    props: plan?.visualDesign?.props,
     artStyle: plan?.productionStrategy?.artStyle,
     count: Number(elements.locationImageCount.value) || state.locationImageGeneration.count || 1,
     referenceLocationName: currentLocationImageReference()?.location.name || ""
@@ -8329,13 +8601,13 @@ async function recoverShotVideoForCanvas(variantId, shotId, taskId, provider) {
   }
 }
 
-async function adoptUpscaledShotVideoForCanvas(variantId, { shotId, outputUrl, engine, resolution, preset }) {
+async function adoptUpscaledShotVideoForCanvas(variantId, { shotId, outputUrl, engine, resolution, preset, skipConfirm = false }) {
   const workspaceEpoch = browserWorkspace.epoch;
   if (!state.production.projectId || !state.production.runId) {
     throw new Error("当前没有活跃的生产项目，无法应用超清视频。");
   }
   const dependents = shotVideoHistoryFor(shotId)?.dependents || [];
-  if (dependents.length && !window.confirm(`设为当前视频后，${dependents.join("、")} 用原视频抽帧生成的镜头会失效，需要重新生成。继续吗？`)) {
+  if (!skipConfirm && dependents.length && !window.confirm(`设为当前视频后，${dependents.join("、")} 用原视频抽帧生成的镜头会失效，需要重新生成。继续吗？`)) {
     return false;
   }
   const artifactId = shotVideoArtifactId(variantId, shotId);
@@ -10110,7 +10382,7 @@ function updateShotVideoProviderUi() {
   const setting = shotVideoSetting();
   const label = shotVideoProviderLabel(setting.provider);
   if (elements.shotVideoEyebrow) elements.shotVideoEyebrow.textContent = SHOT_VIDEO_PROVIDER_EYEBROWS[setting.provider] || String(setting.provider || "VIDEO").toUpperCase();
-  if (!state.shotVideoGeneration.running) elements.confirmGenerateShotVideo.querySelector("span").textContent = storyboardCanvas ? "生成" : `用 ${label} 生成`;
+  if (!state.shotVideoGeneration.running) elements.confirmGenerateShotVideo.querySelector("span").textContent = storyboardCanvas ? "生成视频" : `用 ${label} 生成`;
   elements.animationPlan.querySelectorAll("[data-generate-shot-video]").forEach((button) => {
     button.textContent = `用 ${label} 生成此镜头视频`;
   });
@@ -10390,7 +10662,7 @@ function markRestoredTaskRunning(task) {
     state.animationRunning = true;
     syncStoryTaskStatus();
   } else if (task.kind === "shotVideo" && target.shotId) {
-    setShotVideoStateItem(target.shotId, { status: "running", message: "已重新接管服务端视频任务…" }, target.variantId);
+    setShotVideoStateItem(target.shotId, shotVideoRunningStateFromTask(task, 1), target.variantId);
   } else if (task.kind === "characterReferenceImages") {
     adoptCharacterImageTaskTarget(task);
     state.characterImageGeneration.running = true;
@@ -10415,6 +10687,14 @@ async function attachRestoredStandaloneTask(task) {
   try {
     const completed = await waitForDurableTask(task, (current) => {
       if (current.kind === "characterReferenceImages") applyCharacterImageTaskProgress(current);
+      if (current.kind === "shotVideo" && ["queued", "running"].includes(current.status)) {
+        const target = durableTaskTargetContext(current);
+        if (target.shotId) {
+          setShotVideoStateItem(target.shotId, shotVideoRunningStateFromTask(current, 1), target.variantId);
+          updateShotVideoResult(target.shotId);
+          renderShotVideoModalResults();
+        }
+      }
     });
     state.productionTasks ||= {};
     for (const artifactId of completed.targetArtifactIds || []) state.productionTasks[artifactId] = completed;
@@ -10476,9 +10756,18 @@ async function attachRestoredStandaloneTask(task) {
     } else if (task.kind === "characterReferenceImages") {
       setCharacterImageStatus(error.message || "角色参考图任务中断", "error");
     } else if (task.kind === "shotVideo" && target.shotId) {
+      if (error.code === "TASK_ABANDONED") {
+        if (shotVideoStateItem(target.shotId, target.variantId)?.status === "running") {
+          setShotVideoStateItem(target.shotId, null, target.variantId);
+        }
+        updateShotVideoResult(target.shotId);
+        renderShotVideoModalResults();
+        return;
+      }
       setShotVideoStateItem(target.shotId, {
         status: "error",
         provider: task.modelSnapshot?.shotVideo?.provider, taskId: task.taskId,
+        remoteTaskId: (error.task || task).progress?.remoteTaskId || "",
         remoteProjectId: (error.task || task).progress?.lovartReceipt?.projectId,
         message: error.message || "镜头视频任务中断"
       }, target.variantId);
@@ -11365,6 +11654,7 @@ function setDirectorAgentOpen(open) {
   elements.directorAgentToggle.setAttribute("aria-expanded", open ? "true" : "false");
   if (open) {
     void planLibraryUi.refresh();
+    void planHistoryUi.onModalOpen();
     renderDirectorAgentTabUi();
     renderDirectorPlan();
   } else {
@@ -11383,6 +11673,7 @@ function renderDirectorAgentTabUi() {
   elements.directorEditPane?.classList.toggle("hidden", isPlan);
   elements.directorPlanReset?.classList.toggle("hidden", !isPlan);
   elements.directorPlanCopy?.classList.toggle("hidden", !isPlan);
+  $("#directorPlanHistoryToggle")?.classList.toggle("hidden", !isPlan);
   $("#directorPlanSeriesLabel")?.classList.toggle("hidden", !isPlan);
   $("#directorPlanLibraryBtn")?.classList.toggle("hidden", !isPlan);
   if (!isPlan) planLibraryUi.closeDrawer();
@@ -11393,6 +11684,19 @@ function renderDirectorAgentTabUi() {
   }
   if (isPlan) renderDirectorPlan();
   else renderDirectorAgent();
+}
+
+function directorPlanCurrentStoryContext() {
+  const storyText = String(state.output?.storySource?.storyText || elements.storySourceText?.value || "").trim();
+  const hasStoryboard = Boolean(
+    storyboardCanvas
+    || (state.selectedVariantId && state.animationPlans?.[state.selectedVariantId])
+  );
+  return {
+    runId: String(state.production?.runId || ""),
+    storyText,
+    inStoryboard: hasStoryboard
+  };
 }
 
 function directorPlanCreatorContext() {
@@ -11459,8 +11763,9 @@ function renderDirectorPlan({ forceDraftRender = false } = {}) {
   const creatorContext = directorPlanCreatorContext();
   renderDirectorPlanUniverseBar(elements.directorPlanUniverseBar, creatorContext);
 
-  const busy = Boolean(directorPlan.pendingKind) || directorPlanReadingFiles || planLibraryUi.busy;
-  planLibraryUi.draw(Boolean(directorPlan.pendingKind) || directorPlanReadingFiles);
+  const busy = Boolean(directorPlan.pendingKind) || directorPlanReadingFiles || planLibraryUi.busy || planHistoryUi.busy;
+  planLibraryUi.draw(Boolean(directorPlan.pendingKind) || directorPlanReadingFiles || planHistoryUi.busy);
+  planHistoryUi.draw(Boolean(directorPlan.pendingKind) || directorPlanReadingFiles || planLibraryUi.busy);
   if (elements.directorPlanReset) elements.directorPlanReset.disabled = busy;
   const inDraft = directorPlan.viewMode === "draft" && Boolean(directorPlan.draft);
   elements.directorPlanBody?.classList.toggle("hidden", inDraft);
@@ -11527,9 +11832,6 @@ function renderDirectorPlan({ forceDraftRender = false } = {}) {
     elements.directorPlanFinalReviewToggle.textContent = on ? "终审精修：开" : "终审精修：关";
   }
   if (elements.directorPlanBringLeft) elements.directorPlanBringLeft.disabled = busy || !String(elements.storySourceText?.value || "").trim();
-  if (elements.directorPlanDelegateAll) {
-    elements.directorPlanDelegateAll.disabled = busy || (!directorPlan.planState.premise && !directorPlan.planState.confirmed.length);
-  }
 }
 
 function updateDirectorPlanCustomChoiceInPlace(inputEl) {
@@ -11575,6 +11877,7 @@ function updateDirectorPlanDraftInPlace() {
     suggestedFixedCharacter: charInput ? charInput.value : undefined,
     suggestedVertical: verticalInput ? verticalInput.value : undefined
   });
+  planHistoryUi.scheduleSave(600);
   const normalized = normalizeStoryText(textArea.value);
   const count = storyTextLength(normalized);
   const overLimit = count > STORY_SOURCE_TEXT_MAX_CHARS;
@@ -11658,15 +11961,18 @@ function bindDirectorPlanMedia() {
     if (!button || directorPlanReadingFiles || directorPlan.pendingKind) return;
     const id = button.dataset.dpRemoveMedia;
     directorPlanVideoSession.remove(directorPlan.findMediaById(id));
-    if (!directorPlan.unstageMedia(id)) directorPlan.removeMediaAsset(id);
+    const removedSavedAsset = !directorPlan.unstageMedia(id) && directorPlan.removeMediaAsset(id);
     elements.directorPlanMediaStatus.textContent = "";
     renderDirectorPlan();
+    if (removedSavedAsset) planHistoryUi.scheduleSave(300);
   });
 }
 
 function canResetDirectorPlan(message) {
-  if (directorPlan.pendingKind || directorPlanReadingFiles || planLibraryUi.busy) return false;
-  return !(directorPlan.messages.length || directorPlan.draft || directorPlan.stagedMedia.length || elements.directorPlanInput?.value.trim()) || window.confirm(message);
+  if (directorPlan.pendingKind || directorPlanReadingFiles || planLibraryUi.busy || planHistoryUi.busy) return false;
+  const hasUnsentInput = Boolean(directorPlan.stagedMedia.length || elements.directorPlanInput?.value.trim());
+  if (!hasUnsentInput && planHistoryUi.isCurrentCleanlySaved()) return true;
+  return !(directorPlan.messages.length || directorPlan.draft || hasUnsentInput) || window.confirm(message);
 }
 
 function resetDirectorPlan() {
@@ -11682,6 +11988,7 @@ function resetDirectorPlan() {
 function bindDirectorAgentEvents() {
   bindDirectorPlanMedia();
   planLibraryUi.bind();
+  planHistoryUi.bind();
   // 页面恢复完之前不能发消息（startDirectorAgent 之后由 renderDirectorAgent 打开）。
   elements.directorAgentSend.disabled = true;
   if (elements.directorPlanSend) elements.directorPlanSend.disabled = true;
@@ -11703,7 +12010,7 @@ function bindDirectorAgentEvents() {
   });
 
   elements.directorPlanReset?.addEventListener("click", () => {
-    if (canResetDirectorPlan("确定清空当前故事规划对话与策划单，重新开始吗？")) resetDirectorPlan();
+    if (canResetDirectorPlan("确定离开当前未保存内容并新建一份故事规划吗？")) void planHistoryUi.startNewSession();
   });
 
   elements.directorPlanCopy?.addEventListener("click", async () => {
@@ -11725,13 +12032,6 @@ function bindDirectorAgentEvents() {
     const typed = String(elements.directorPlanInput?.value || "").trim();
     if (typed && elements.directorPlanInput) elements.directorPlanInput.value = "";
     void requestDirectorPlanTopics({ direction: typed });
-  });
-
-  elements.directorPlanDelegateAll?.addEventListener("click", () => {
-    void sendDirectorPlanTurn({
-      freeText: "剩下的未定细节交给你结合右侧设定自己拿主意，直接把完整故事写出来给我看。",
-      useActiveAnswers: true
-    }, { autoDraftAfter: true });
   });
 
   elements.directorPlanFinalReviewToggle?.addEventListener("click", () => {
@@ -11798,6 +12098,7 @@ function bindDirectorAgentEvents() {
     }
     if ("dpQskip" in target.dataset) {
       directorPlan.skipActiveQuestions();
+      planHistoryUi.scheduleSave(300);
       return renderDirectorPlan();
     }
     if ("dpQsubmit" in target.dataset) {
@@ -11815,18 +12116,22 @@ function bindDirectorAgentEvents() {
     }
     if (target.dataset.dpRemoveConfirmed) {
       directorPlan.removePlanItem("confirmed", target.dataset.dpRemoveConfirmed);
+      planHistoryUi.scheduleSave(300);
       return renderDirectorPlan();
     }
     if (target.dataset.dpRemoveDelegated) {
       directorPlan.removePlanItem("delegated", target.dataset.dpRemoveDelegated);
+      planHistoryUi.scheduleSave(300);
       return renderDirectorPlan();
     }
     if (target.dataset.dpRemoveOpening !== undefined) {
       directorPlan.removePlanItem("openingPremise", target.dataset.dpRemoveOpening);
+      planHistoryUi.scheduleSave(300);
       return renderDirectorPlan();
     }
     if (target.dataset.dpRemoveDialogue !== undefined) {
       directorPlan.removePlanItem("lockedDialogue", target.dataset.dpRemoveDialogue);
+      planHistoryUi.scheduleSave(300);
       return renderDirectorPlan();
     }
     if (target.dataset.dpDraft) {
@@ -11839,6 +12144,7 @@ function bindDirectorAgentEvents() {
     if (target.dataset.dpDraftVersion) {
       if (directorPlan.pendingKind) return;
       if (directorPlan.selectDraftVersion(target.dataset.dpDraftVersion)) {
+        planHistoryUi.scheduleSave(300);
         renderDirectorPlan({ forceDraftRender: true });
       }
       return;
@@ -11922,7 +12228,7 @@ async function requestDirectorPlanTopics({ direction = "", count = 4, more = fal
   if (!directorAgentStarted || directorPlanReadingFiles || planLibraryUi.busy || directorPlan.pendingKind) return null;
   const workspaceEpoch = browserWorkspace.epoch;
   const creatorContext = directorPlanCreatorContext();
-  const excludeTitles = more ? directorPlan.allProposedTopicTitles() : [];
+  const excludeTitles = directorPlan.allProposedTopicTitles();
   const payload = directorPlan.beginTopics({ direction, count, excludeTitles }, creatorContext);
   if (!payload) return null;
   renderDirectorPlan();
@@ -11936,6 +12242,7 @@ async function requestDirectorPlanTopics({ direction = "", count = 4, more = fal
       usage: response.usage
     });
     renderDirectorPlan();
+    void planHistoryUi.saveNow();
     return response.result.topics;
   } catch (error) {
     if (isAbortError(error)) directorPlan.cancelPending();
@@ -11952,6 +12259,7 @@ async function pickDirectorPlanTopic(messageId, topicId, { autoDraft = true } = 
   directorPlan.markTopicPicked(messageId, topicId);
   directorPlan.adoptTopicToPlan(topic, { lockConfirmed: autoDraft });
   renderDirectorPlan();
+  void planHistoryUi.saveNow();
   if (autoDraft) {
     return requestDirectorPlanDraftNow({ draftFormat: "sceneScript" });
   }
@@ -11974,6 +12282,7 @@ async function sendDirectorPlanTurn(input, { autoDraftAfter = false } = {}) {
     planLibraryUi.receive(response.result.planTurn.libraryOffers);
     directorPlan.finishTurn({ planTurn: response.result.planTurn, usage: response.usage });
     renderDirectorPlan();
+    void planHistoryUi.saveNow();
     if (autoDraftAfter) {
       return await requestDirectorPlanDraftNow({ draftFormat: "sceneScript" });
     }
@@ -11998,6 +12307,7 @@ async function requestDirectorPlanDraftNow({ draftFormat = "sceneScript", revisi
     if (!browserWorkspace.isCurrent(workspaceEpoch)) return null;
     directorPlan.finishDraft({ draft: response.result.draft, usage: response.usage });
     renderDirectorPlan({ forceDraftRender: true });
+    void planHistoryUi.saveNow();
     return response.result.draft;
   } catch (error) {
     if (isAbortError(error)) directorPlan.cancelPending();
@@ -12103,6 +12413,7 @@ async function adoptDirectorPlanDraft({ autoStart = false } = {}) {
     backToMainResults();
   }
   void planLibraryUi.recordMemeUsage(draft.title || "", draft.libraryRefs || []);
+  void planHistoryUi.markAdopted({ runId: state.production.runId || "", storyText: normalized });
   setDirectorAgentOpen(false);
   if (autoStart) {
     return runStoryEntryWorkflow();
