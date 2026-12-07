@@ -1,8 +1,10 @@
 // 故事规划助手（2026-11-29）的渲染函数：宇宙摘要条、对话与结构化询问卡、
 // 实时策划单、成稿审阅视图（含缺失角色/赛道自动补全框与按事件自然定长展示）。
 import { STORY_SOURCE_TEXT_MAX_CHARS, normalizeStoryText, storyTextLength } from "./story-entry.js";
+import { computeTopicTimelineRanges } from "./director-plan-state.js";
 import { storyDurationWindow } from "./story-duration.js";
 import { formatStageUsageSuffix } from "./token-usage-format.js";
+import { renderDraftDiffHtml, renderDraftScriptHtml } from "./director-plan-draft-canvas.js";
 
 export function renderDirectorPlanUniverseBar(el, creatorContext) {
   if (!el) return;
@@ -51,7 +53,7 @@ export function renderDirectorPlanMessages(el, controller, { scrollToEnd = false
       <div class="dp-starter-list">
         <button type="button" class="dp-starter-card is-accent" data-dp-suggest-topics>
           <span class="dp-starter-tag is-accent">推荐 · 一键出题</span>
-          <span class="dp-starter-text">AI 帮我想 4 个高反差选题（挑中可细聊或直接出完整分场剧本）</span>
+          <span class="dp-starter-text">AI 帮我想 6 个轻脑洞梗籽（5 秒扫完，挑中细聊或直接出剧本）</span>
           <span class="dp-starter-arrow" aria-hidden="true">→</span>
         </button>
         <button type="button" class="dp-starter-card" data-dp-starter="${escapeHtml(starterA)}">
@@ -99,7 +101,10 @@ export function renderDirectorPlanAttachments(el, controller, busy) {
     else if (item.originalFile) {
       preview = `<video data-dp-preview muted playsinline preload="metadata" aria-hidden="true" src="${escapeHtml(URL.createObjectURL(item.originalFile))}"></video>`;
     }
-    return `<div class="dp-attachment">${preview}<span title="${name}">${name}<small>${state}</small></span><button type="button" data-dp-remove-media="${escapeHtml(item.id)}" aria-label="移除 ${name}"${busy ? " disabled" : ""}>×</button></div>`;
+    const extractBtn = item.kind === "video"
+      ? `<button type="button" class="dp-extract-engine-btn" data-dp-extract-engine="${escapeHtml(item.id)}" title="深度脱皮提炼成可跨集复用的故事引擎卡（不翻拍原片）"${busy ? " disabled" : ""}>提炼引擎</button>`
+      : "";
+    return `<div class="dp-attachment">${preview}<span title="${name}">${name}<small>${state}</small></span>${extractBtn}<button type="button" data-dp-remove-media="${escapeHtml(item.id)}" aria-label="移除 ${name}"${busy ? " disabled" : ""}>×</button></div>`;
   }).join("");
 }
 
@@ -144,26 +149,40 @@ function messageHtml(msg, activeQuestions, busy = false) {
   return `<div class="dp-msg dp-msg-${escapeHtml(msg.role)}">${whoHtml}${body}${attachments}${topicsCard}${qCard}${libraryRefsHtml(msg.libraryRefs, msg.memeCandidateCount)}${bibleBadge}${meta}</div>`;
 }
 
+function stripTopicBeatPrefix(text) {
+  return String(text || "").trim().replace(/^(?:【)?(?:起手|升级一|升级二|中段升级|狠收尾|收尾)(?:[（(][^）)]*[）)])?(?:】)?\s*[:：]\s*/u, "");
+}
+
 function topicsCardHtml(msg, busy = false) {
   const cards = (msg.topics || []).map((topic) => {
     const picked = msg.pickedTopicId === topic.id;
     const modeLabel = topic.narrativeMode === "slice_of_life" ? "生活片段" : "剧情冲突";
+    const timeline = computeTopicTimelineRanges(topic.estimatedSeconds || 80);
+    const [r1, r2, r3, r4] = timeline.beats;
+    const hasSecond = Boolean(String(topic.escalationSecond || "").trim());
+    const beatsHtml = hasSecond
+      ? `<li><b>起手（${r1.range}）：</b>${escapeHtml(stripTopicBeatPrefix(topic.openingHook))}</li>
+        <li><b>升级一（${r2.range}）：</b>${escapeHtml(stripTopicBeatPrefix(topic.coreConflict))}</li>
+        <li><b>升级二（${r3.range}）：</b>${escapeHtml(stripTopicBeatPrefix(topic.escalationSecond))}</li>
+        <li><b>狠收尾（${r4.range}）：</b>${escapeHtml(stripTopicBeatPrefix(topic.endingTwist))}</li>`
+      : `<li><b>起手（${r1.range}）：</b>${escapeHtml(stripTopicBeatPrefix(topic.openingHook))}</li>
+        <li><b>中段升级（${r2.start}–${r3.end} 秒）：</b>${escapeHtml(stripTopicBeatPrefix(topic.coreConflict))}</li>
+        <li><b>狠收尾（${r4.range}）：</b>${escapeHtml(stripTopicBeatPrefix(topic.endingTwist))}</li>`;
     return `<article class="dp-topic-card${picked ? " is-picked" : ""}">
       <div class="dp-topic-head">
         <span class="dp-topic-num">${escapeHtml(topic.id)}</span>
         <strong>${escapeHtml(topic.title)}</strong>
         <div class="dp-topic-pills">
           <span class="dp-topic-pill">${modeLabel}</span>
-          <span class="dp-topic-pill">约 ${Number(topic.estimatedSeconds) || 75} 秒</span>
+          <span class="dp-topic-pill">约 ${timeline.total} 秒</span>
+          ${topic.engineName ? `<span class="dp-topic-pill is-engine" title="底层脱皮喜剧引擎：${escapeHtml(topic.engineName)}">引擎：${escapeHtml(topic.engineName)}</span>` : ""}
           ${picked ? `<span class="dp-topic-pill is-picked">已选中</span>` : ""}
         </div>
       </div>
       <p class="dp-topic-tagline">${escapeHtml(topic.tagline)}</p>
       <p class="dp-topic-cast"><b>出镜角色：</b>${escapeHtml((topic.cast || []).join("、"))}</p>
       <ul class="dp-topic-beats">
-        <li><b>前5秒钩子：</b>${escapeHtml(topic.openingHook)}</li>
-        <li><b>中段升级：</b>${escapeHtml(topic.coreConflict)}</li>
-        <li><b>结尾回旋镖：</b>${escapeHtml(topic.endingTwist)}</li>
+        ${beatsHtml}
       </ul>
       <div class="dp-topic-actions">
         <button type="button" class="outline-button" data-dp-pick-topic-plan="${escapeHtml(msg.id)}:${escapeHtml(topic.id)}"${busy ? " disabled" : ""}>选这个，接着细聊</button>
@@ -407,6 +426,21 @@ export function renderDirectorPlanSheet(el, controller, creatorContext) {
   </div>`;
 }
 
+export function renderDirectorPlanDraftQuotes(trayEl, controller, busy = false) {
+  if (!trayEl) return;
+  const quotes = Array.isArray(controller?.draftQuotes) ? controller.draftQuotes : [];
+  trayEl.classList.toggle("hidden", quotes.length === 0);
+  trayEl.innerHTML = quotes.map((q) => {
+    const isInitial = q.version === "initial";
+    const sourceLabel = `${isInitial ? "初稿备份" : "精修终稿"}${q.scene ? ` · ${q.scene}` : ""}`;
+    return `<span class="dp-quote-chip" title="${escapeHtml(q.text)}">
+      <span class="dp-quote-src${isInitial ? " is-initial" : ""}">${escapeHtml(sourceLabel)}</span>
+      <span class="dp-quote-text">「${escapeHtml(q.text)}」</span>
+      <button type="button" class="dp-quote-rm" data-dp-remove-quote="${escapeHtml(q.id)}" aria-label="移除引用"${busy ? " disabled" : ""}>×</button>
+    </span>`;
+  }).join("");
+}
+
 export function renderDirectorPlanDraftView(el, controller, creatorContext) {
   if (!el || !controller.draft) return;
   const draft = controller.draft;
@@ -421,6 +455,18 @@ export function renderDirectorPlanDraftView(el, controller, creatorContext) {
   const missingCharacter = !String(creatorContext.fixedCharacter || "").trim();
   const missingVertical = !String(creatorContext.vertical || "").trim();
   const canStartDirectly = Boolean(normalized && !overLimit && !busy && String(effectiveCharacter).trim() && String(effectiveVertical).trim());
+
+  const hasVersionSwitch = Boolean(draft.initialDraft && draft.polishedDraft);
+  const isDiffView = hasVersionSwitch && controller.draftViewMode === "diff";
+  const isEditMode = !isDiffView && controller.draftViewMode === "edit";
+  const isPolishedVersion = controller.draftVersion !== "initial";
+
+  const auditItems = Array.isArray(draft.finalReview?.auditItems) ? draft.finalReview.auditItems : [];
+  const revisedItems = auditItems.filter((item) => item.status === "revised");
+  const passedItems = auditItems.filter((item) => item.status !== "revised");
+  const revisedCount = Number(draft.finalReview?.revisedCount) || revisedItems.length;
+  const hasAudit = auditItems.length > 0;
+  const activeSideTab = controller.draftSideTab || (hasAudit ? "audit" : "details");
 
   const suggestedUniverseHtml = (missingCharacter || missingVertical)
     ? `<section class="dp-suggested-universe">
@@ -442,9 +488,16 @@ export function renderDirectorPlanDraftView(el, controller, creatorContext) {
   const filledHtml = draft.aiFilledDetails?.length
     ? draft.aiFilledDetails.map((item) => `<li>${escapeHtml(item)}</li>`).join("")
     : `<li>无额外自主补充</li>`;
-  const dialogueHtml = draft.dialogueLines?.length
-    ? draft.dialogueLines.map((item) => `<li><b>${escapeHtml(item.speaker)}：</b><span>「${escapeHtml(item.line)}」</span></li>`).join("")
-    : `<li>本稿无台词（纯画面动作表演）</li>`;
+  const dialogueCount = Array.isArray(draft.dialogueLines) ? draft.dialogueLines.length : 0;
+  const dialogueHtml = dialogueCount
+    ? draft.dialogueLines.map((item) => {
+      const fullLine = `${item.speaker}：${item.line}`;
+      return `<li class="dp-dlg-row">
+        <div class="dp-dlg-copy"><b>${escapeHtml(item.speaker)}：</b><span>「${escapeHtml(item.line)}」</span></div>
+        <button type="button" class="dp-dlg-quote-btn" data-dp-quote-dialogue="${escapeHtml(fullLine)}"${busy ? " disabled" : ""}>引用</button>
+      </li>`;
+    }).join("")
+    : `<li class="dp-dlg-empty">本稿无台词（纯画面动作表演）</li>`;
   const notesHtml = draft.notes?.length
     ? draft.notes.map((item) => `<li>${escapeHtml(item)}</li>`).join("")
     : "";
@@ -454,73 +507,154 @@ export function renderDirectorPlanDraftView(el, controller, creatorContext) {
     : `按事件估算约 ${draft.estimatedSeconds || 45} 秒`;
 
   const sidePill = fixedName && hasProtagonist
-    ? (draft.finalReview ? `<span class="dp-slate-pill is-ready">${controller.draftVersion === "initial" ? "初稿备份" : "已终审精修"}</span>` : `<span class="dp-slate-pill is-ready">台词可锁定</span>`)
+    ? (draft.finalReview
+      ? `<span class="dp-slate-pill is-ready">${!isPolishedVersion ? "初稿备份" : "已终审精修"}</span>`
+      : `<span class="dp-slate-pill is-ready">台词可锁定</span>`)
     : `<span class="dp-slate-pill is-warn">需核对主角</span>`;
 
-  const hasVersionSwitch = Boolean(draft.initialDraft && draft.polishedDraft);
-  const isPolishedVersion = controller.draftVersion !== "initial";
   const versionTabsHtml = hasVersionSwitch
     ? `<div class="dp-draft-version-tabs" role="tablist" aria-label="成稿版本切换">
-        <button type="button" class="dp-draft-vtab${isPolishedVersion ? " is-active" : ""}" data-dp-draft-version="polished" role="tab" aria-selected="${isPolishedVersion ? "true" : "false"}"${busy ? " disabled" : ""}>精修终稿</button>
-        <button type="button" class="dp-draft-vtab${!isPolishedVersion ? " is-active" : ""}" data-dp-draft-version="initial" role="tab" aria-selected="${!isPolishedVersion ? "true" : "false"}"${busy ? " disabled" : ""}>初稿备份</button>
+        <button type="button" class="dp-draft-vtab${!isDiffView && isPolishedVersion ? " is-active" : ""}" data-dp-draft-version="polished" role="tab" aria-selected="${!isDiffView && isPolishedVersion ? "true" : "false"}"${busy ? " disabled" : ""}>
+          <span>精修终稿</span>${revisedCount > 0 ? `<em class="dp-vtab-badge">精修 ${revisedCount} 项</em>` : ""}
+        </button>
+        <button type="button" class="dp-draft-vtab${!isDiffView && !isPolishedVersion ? " is-active" : ""}" data-dp-draft-version="initial" role="tab" aria-selected="${!isDiffView && !isPolishedVersion ? "true" : "false"}"${busy ? " disabled" : ""}>初稿备份</button>
+        <button type="button" class="dp-draft-vtab${isDiffView ? " is-active" : ""}" data-dp-draft-view-diff role="tab" aria-selected="${isDiffView ? "true" : "false"}"${busy ? " disabled" : ""}>改动对比</button>
       </div>`
     : "";
 
-  const auditItems = Array.isArray(draft.finalReview?.auditItems) ? draft.finalReview.auditItems : [];
-  const revisedCount = Number(draft.finalReview?.revisedCount) || auditItems.filter((item) => item.status === "revised").length;
-  const auditCardHtml = auditItems.length
+  const diffResult = isDiffView
+    ? renderDraftDiffHtml(draft.initialDraft?.storyText || "", draft.polishedDraft?.storyText || draft.storyText || "")
+    : null;
+  const canvasBodyHtml = isDiffView ? diffResult.html : renderDraftScriptHtml(draft.storyText || "");
+
+  const initialSec = Number(draft.initialDraft?.estimatedSeconds);
+  const polishedSec = Number(draft.polishedDraft?.estimatedSeconds);
+  const diffTimeLabel = Number.isFinite(initialSec) && Number.isFinite(polishedSec) && initialSec !== polishedSec
+    ? `${initialSec}s → ${polishedSec}s`
+    : (diffResult ? `${diffResult.charDelta >= 0 ? "+" : ""}${diffResult.charDelta} 字` : "");
+
+  const versionBannerHtml = isDiffView
+    ? `<div class="dp-paper-banner is-diff">
+        <span><strong>初稿 → 精修终稿 变动对比</strong> · 红删为排雷移除，绿底为精修升级（支持划词引用）</span>
+        <span class="dp-banner-metric">${escapeHtml(diffResult.changedCount ? `共 ${diffResult.changedCount} 处改动${diffTimeLabel ? ` · ${diffTimeLabel}` : ""}` : "初稿与精修终稿正文一致")}</span>
+      </div>`
+    : (hasVersionSwitch && !isPolishedVersion
+      ? `<div class="dp-paper-banner is-initial">
+          <span>当前正在查看 <strong>初稿备份</strong> · 划词可跨版本引用到改稿栏，也可直接采纳</span>
+          <button type="button" class="dp-banner-link" data-dp-draft-version="polished"${busy ? " disabled" : ""}>回到精修终稿</button>
+        </div>`
+      : "");
+
+  const auditCardHtml = hasAudit
     ? `<section class="dp-audit-card" aria-label="终审排雷清单">
         <div class="dp-audit-head">
           <strong>终审排雷清单</strong>
           <span class="dp-audit-count ${revisedCount > 0 ? "is-revised" : "is-passed"}">${revisedCount > 0 ? `已精修 ${revisedCount} 项` : "5 项全部通过"}</span>
         </div>
         ${draft.finalReview.summary ? `<p class="dp-audit-summary">${escapeHtml(draft.finalReview.summary)}</p>` : ""}
-        <ul class="dp-audit-list">${auditItems.map((item) => {
-          const revised = item.status === "revised";
-          return `<li class="dp-audit-item ${revised ? "is-revised" : "is-passed"}">
+        <ul class="dp-audit-list">
+          ${revisedItems.map((item) => `<li class="dp-audit-item is-revised">
             <div class="dp-audit-item-head">
               <b>${escapeHtml(item.dimension)}</b>
-              <span class="dp-audit-badge ${revised ? "is-revised" : "is-passed"}">${revised ? "已精修" : "通过"}</span>
+              ${hasVersionSwitch
+                ? `<button type="button" class="dp-audit-jump" data-dp-draft-view-diff${busy ? " disabled" : ""}>看改动 →</button>`
+                : `<span class="dp-audit-badge is-revised">已精修</span>`}
             </div>
-            ${revised
-              ? `<p class="dp-audit-detail"><span>排雷：</span>${escapeHtml(item.finding)}</p><p class="dp-audit-detail"><span>精修：</span>${escapeHtml(item.action)}</p>`
-              : ""}
-          </li>`;
-        }).join("")}</ul>
+            <p class="dp-audit-detail"><span>排雷：</span>${escapeHtml(item.finding)}</p>
+            <p class="dp-audit-detail"><span>精修：</span>${escapeHtml(item.action)}</p>
+          </li>`).join("")}
+          ${passedItems.map((item) => `<li class="dp-audit-item is-passed is-compact">
+            <div class="dp-audit-item-head">
+              <b>${escapeHtml(item.dimension)}</b>
+              <span class="dp-audit-badge is-passed">✓ 通过</span>
+            </div>
+          </li>`).join("")}
+        </ul>
       </section>`
     : "";
 
+  const sideTabsHtml = hasAudit
+    ? `<div class="dp-side-tabs" role="tablist" aria-label="成稿核对分栏">
+        <button type="button" class="dp-side-tab${activeSideTab === "audit" ? " is-active" : ""}" data-dp-side-tab="audit" role="tab" aria-selected="${activeSideTab === "audit" ? "true" : "false"}">终审排雷 (${revisedCount}/${auditItems.length})</button>
+        <button type="button" class="dp-side-tab${activeSideTab === "details" ? " is-active" : ""}" data-dp-side-tab="details" role="tab" aria-selected="${activeSideTab === "details" ? "true" : "false"}">台词与细节 (${dialogueCount})</button>
+      </div>`
+    : "";
+
   const finalReviewOn = Boolean(controller.finalReviewEnabled);
+  const existingQuotes = Array.isArray(controller.draftQuotes) ? controller.draftQuotes : [];
 
   el.innerHTML = `<div class="dp-draft-shell">
     <div class="dp-draft-main">
       <div class="dp-draft-topbar">
         <div class="dp-draft-topbar-left">
-          <button type="button" class="text-button" data-dp-view="plan">← 返回继续规划</button>
+          <button type="button" class="text-button dp-back-btn" data-dp-view="plan">← 返回继续规划</button>
           ${versionTabsHtml}
         </div>
-        <div class="dp-draft-stats">
-          <span class="${overLimit ? "is-warn" : ""}">${charCount} / ${STORY_SOURCE_TEXT_MAX_CHARS} 字</span>
-          <span>${escapeHtml(durationText)}</span>
-          <span class="${hasProtagonist ? "is-ok" : "is-warn"}" data-dp-protagonist-status>${fixedName ? (hasProtagonist ? `✓ 已含主角「${escapeHtml(fixedName)}」` : `⚠ 正文未出现主角「${escapeHtml(fixedName)}」`) : "⚠ 需填写主角设定"}</span>
+        <div class="dp-draft-topbar-right">
+          <div class="dp-mode-switch" role="tablist" aria-label="正文阅读与源码模式">
+            <button type="button" class="dp-mode-btn${!isEditMode ? " is-active" : ""}" data-dp-draft-mode="read" role="tab" aria-selected="${!isEditMode ? "true" : "false"}"${busy ? " disabled" : ""}>阅读划词</button>
+            <button type="button" class="dp-mode-btn${isEditMode ? " is-active" : ""}" data-dp-draft-mode="edit" role="tab" aria-selected="${isEditMode ? "true" : "false"}"${busy ? " disabled" : ""}>手改原文</button>
+          </div>
+          <button type="button" class="dp-copy-draft-btn" data-dp-copy-draft title="复制当前版本正文" aria-label="复制当前版本正文">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+          </button>
         </div>
       </div>
-      <label class="field">
-        <span>故事标题（可直接微调）</span>
-        <input type="text" id="directorPlanDraftTitle" value="${escapeHtml(draft.title || "")}" maxlength="80">
-      </label>
-      <label class="field dp-draft-text-field">
-        <span>故事正文（填入左侧「粘贴完整故事」后，下游将严格按此拆场并逐字保留台词）</span>
-        <textarea id="directorPlanDraftText" rows="14">${escapeHtml(draft.storyText || "")}</textarea>
-      </label>
-      <div class="dp-draft-revise">
-        <input type="text" id="directorPlanRevisionInput" placeholder="哪一段不满意？直接说一句让 AI 局部修改，如「第 3 场节奏收快点，结尾台词改短」" maxlength="600" ${busy ? "disabled" : ""}>
-        <button type="button" class="outline-button dp-review-toggle ${finalReviewOn ? "is-on" : "is-off"}" data-dp-toggle-final-review aria-pressed="${finalReviewOn ? "true" : "false"}" title="控制改稿后是否自动再跑一次五维终审精修" ${busy ? "disabled" : ""}>${finalReviewOn ? "终审：开" : "终审：关"}</button>
-        ${busy
-          ? `<button type="button" class="outline-button dp-stop-inline-btn" data-dp-stop-pending aria-label="停止改稿">■ 停止</button>`
-          : `<button type="button" class="outline-button" data-dp-revise-draft>按意见改稿</button>`}
+
+      <div class="dp-paper-wrap${busy ? " is-busy" : ""}">
+        <div class="dp-paper-bar">
+          <div class="dp-draft-stats">
+            <span class="${overLimit ? "is-warn" : ""}">${charCount} / ${STORY_SOURCE_TEXT_MAX_CHARS} 字</span>
+            <span class="dp-stats-dot" aria-hidden="true">·</span>
+            <span>${escapeHtml(durationText)}</span>
+            <span class="dp-stats-dot" aria-hidden="true">·</span>
+            <span class="${hasProtagonist ? "is-ok" : "is-warn"}" data-dp-protagonist-status>${fixedName ? (hasProtagonist ? `✓ 已含主角「${escapeHtml(fixedName)}」` : `⚠ 正文未出现主角「${escapeHtml(fixedName)}」`) : "⚠ 需填写主角设定"}</span>
+          </div>
+          <span class="dp-paper-hint">${isEditMode ? "源码编辑中 · 实时同步正文" : "拖选任意句子 → 添加到改稿 / 行内编辑"}</span>
+        </div>
+        ${versionBannerHtml}
+        <div class="dp-paper-scroll" data-dp-paper-scroll>
+          <div class="dp-doc-inner">
+            <input type="text" class="dp-doc-title" id="directorPlanDraftTitle" value="${escapeHtml(draft.title || "")}" maxlength="80" placeholder="输入故事标题…" aria-label="故事标题"${busy ? " disabled" : ""}>
+            <div class="dp-script-canvas${isEditMode ? " hidden" : ""}" data-dp-script-canvas>${canvasBodyHtml}</div>
+            <textarea id="directorPlanDraftText" class="dp-raw-textarea${isEditMode ? "" : " hidden"}" rows="14" aria-label="故事正文" placeholder="输入或微调故事正文…"${busy ? " disabled" : ""}>${escapeHtml(draft.storyText || "")}</textarea>
+          </div>
+
+          <div class="dp-sel-popover hidden" data-dp-sel-popover role="dialog" aria-label="划词引用与行内修改">
+            <div class="dp-sel-actions" data-dp-sel-actions>
+              <button type="button" class="dp-sel-btn" data-dp-sel-add-quote>
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 10 4 15 9 20"/><path d="M20 4v7a4 4 0 0 1-4 4H4"/></svg>
+                <span>添加到改稿</span>
+              </button>
+              <span class="dp-sel-sep" aria-hidden="true"></span>
+              <button type="button" class="dp-sel-btn" data-dp-sel-inline-edit>
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>
+                <span>编辑</span>
+              </button>
+            </div>
+            <form class="dp-sel-edit hidden" data-dp-sel-edit-form>
+              <input type="text" data-dp-sel-edit-input maxlength="600" placeholder="这段怎么改？（如：这个设定不喜欢 / 台词收短）" autocomplete="off">
+              <button type="button" class="dp-sel-cancel" data-dp-sel-cancel title="取消 (Esc)" aria-label="取消">×</button>
+              <button type="submit" class="dp-sel-submit" data-dp-sel-edit-submit title="提交此段局部修改" aria-label="提交局部修改" disabled>
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+              </button>
+            </form>
+          </div>
+        </div>
+      </div>
+
+      <div class="dp-revise-dock${busy ? " is-busy" : ""}">
+        <div class="dp-quote-tray${existingQuotes.length ? "" : " hidden"}" data-dp-quote-tray></div>
+        <div class="dp-revise-row">
+          <input type="text" id="directorPlanRevisionInput" class="dp-revise-input" placeholder="${busy ? "正在按你的意见局部精修成稿…" : "对全文或已引用片段提修改意见…（划选上方正文可精准引用）"}" maxlength="600" ${busy ? "disabled" : ""}>
+          <button type="button" class="dp-dock-toggle dp-review-toggle ${finalReviewOn ? "is-on" : "is-off"}" data-dp-toggle-final-review aria-pressed="${finalReviewOn ? "true" : "false"}" title="控制改稿后是否自动再跑一次五维终审精修" ${busy ? "disabled" : ""}>${finalReviewOn ? "终审：开" : "终审：关"}</button>
+          ${busy
+            ? `<button type="button" class="outline-button dp-stop-inline-btn" data-dp-stop-pending aria-label="停止改稿">■ 停止</button>`
+            : `<button type="button" class="dp-revise-send" data-dp-revise-draft title="按意见改稿" aria-label="按意见改稿"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg></button>`}
+        </div>
       </div>
     </div>
+
     <aside class="dp-draft-side">
       <div class="dp-sheet-head">
         <div>
@@ -529,20 +663,27 @@ export function renderDirectorPlanDraftView(el, controller, creatorContext) {
         </div>
         ${sidePill}
       </div>
+      ${sideTabsHtml}
       <div class="dp-sheet-scroll">
-        ${draft.styleBible?.title ? `<div class="dp-library-bible-badge is-draft">✓ 本稿已按圣经《${escapeHtml(draft.styleBible.title)}》生成</div>` : ""}
-        ${auditCardHtml}
-        ${libraryRefsHtml(draft.libraryRefs, draft.memeCandidateCount)}
         ${suggestedUniverseHtml}
-        <section class="dp-sheet-sec">
-          <h5>AI 自主补齐的关键细节</h5>
-          <ul class="dp-draft-bullets">${filledHtml}</ul>
-        </section>
-        <section class="dp-sheet-sec">
-          <h5>正文台词一览（采纳后逐字锁定）</h5>
-          <ul class="dp-draft-bullets">${dialogueHtml}</ul>
-        </section>
-        ${notesHtml ? `<section class="dp-sheet-sec"><h5>编剧说明</h5><ul class="dp-draft-bullets">${notesHtml}</ul></section>` : ""}
+        <div class="dp-side-panel${hasAudit && activeSideTab !== "audit" ? " hidden" : ""}" data-dp-side-panel="audit">
+          ${draft.styleBible?.title ? `<div class="dp-library-bible-badge is-draft">✓ 本稿已按圣经《${escapeHtml(draft.styleBible.title)}》生成</div>` : ""}
+          ${auditCardHtml}
+          ${libraryRefsHtml(draft.libraryRefs, draft.memeCandidateCount)}
+        </div>
+        <div class="dp-side-panel${hasAudit && activeSideTab !== "details" ? " hidden" : ""}" data-dp-side-panel="details">
+          ${!hasAudit && draft.styleBible?.title ? `<div class="dp-library-bible-badge is-draft">✓ 本稿已按圣经《${escapeHtml(draft.styleBible.title)}》生成</div>` : ""}
+          <section class="dp-sheet-sec">
+            <h5>正文台词一览（采纳后逐字锁定）</h5>
+            <ul class="dp-dlg-list">${dialogueHtml}</ul>
+          </section>
+          <section class="dp-sheet-sec">
+            <h5>AI 自主补齐的关键细节</h5>
+            <ul class="dp-draft-bullets">${filledHtml}</ul>
+          </section>
+          ${notesHtml ? `<section class="dp-sheet-sec"><h5>编剧说明</h5><ul class="dp-draft-bullets">${notesHtml}</ul></section>` : ""}
+          ${!hasAudit ? libraryRefsHtml(draft.libraryRefs, draft.memeCandidateCount) : ""}
+        </div>
       </div>
       <div class="dp-draft-adopt">
         <button type="button" class="outline-button dp-adopt-fill-btn" data-dp-adopt="fill" ${!normalized || overLimit || busy ? "disabled" : ""}>仅填入左侧故事正文</button>
@@ -556,6 +697,9 @@ export function renderDirectorPlanDraftView(el, controller, creatorContext) {
       </div>
     </aside>
   </div>`;
+
+  const trayEl = el.querySelector?.("[data-dp-quote-tray]");
+  if (trayEl) renderDirectorPlanDraftQuotes(trayEl, controller, busy);
 }
 
 function beatStatusText(status) {

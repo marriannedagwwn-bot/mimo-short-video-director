@@ -198,7 +198,7 @@ test("选题请求校验与选题转策划单：count 边界、未知字段拦�
 
   assert.throws(() => normalizeDirectorPlanTopicsInput({ extra: 1 }), DirectorPlanInputError);
   assert.throws(() => normalizeDirectorPlanTopicsInput({ count: 1 }), DirectorPlanInputError);
-  assert.throws(() => normalizeDirectorPlanTopicsInput({ count: 7 }), DirectorPlanInputError);
+  assert.throws(() => normalizeDirectorPlanTopicsInput({ count: DIRECTOR_PLAN_TOPICS_LIMITS.maxCount + 1 }), DirectorPlanInputError);
   assert.throws(() => normalizeDirectorPlanTopicsInput({ direction: "a".repeat(DIRECTOR_PLAN_TOPICS_LIMITS.directionChars + 1) }), DirectorPlanInputError);
 
   const planState = buildPlanStateFromTopic({
@@ -257,4 +257,29 @@ test("选题请求校验与选题转策划单：count 边界、未知字段拦�
   assert.deepEqual(checkedChat.confirmed.map((d) => d.topic), ["核心选题", "出镜角色"]);
   assert.ok(checkedChat.openTopics.length >= 2);
   assert.ok(checkedChat.beatPreview.every((b) => b.status === "proposed"));
+
+  // 新版四拍时间轴选题（含 escalationSecond）：精确映射 0–12 / 12–35 / 35–60 / 60–80 秒并全部落入 confirmed 与 beatPreview
+  const fourBeat = buildPlanStateFromTopic({
+    title: "电梯超重警报",
+    tagline: "全员下光剩一只肥猫电梯还狂闪红灯",
+    openingHook: "全家站进电梯刚好，最后抱猫迈入瞬间超载报警",
+    coreConflict: "嘴硬甩锅让最矮成员下去，结果红灯照样狂闪",
+    escalationSecond: "全员陆续下光连主人也退出来，只剩肥猫在电梯里照样响",
+    endingTwist: "屏幕跳出禁止运送大型水泥雕像，主人扛猫走十八楼楼梯",
+    cast: ["刃", "银狼", "卡芙卡"],
+    estimatedSeconds: 80,
+    narrativeMode: "dramatic"
+  });
+  const checkedFour = normalizeDirectorPlanState(fourBeat);
+  assert.equal(checkedFour.confirmed.length, 6);
+  assert.deepEqual(checkedFour.confirmed.slice(2).map((d) => d.topic), [
+    "起手（0–12 秒）",
+    "升级一（12–35 秒）",
+    "升级二（35–60 秒）",
+    "狠收尾（60–80 秒）"
+  ]);
+  assert.equal(checkedFour.beatPreview[1].summary, "嘴硬甩锅让最矮成员下去，结果红灯照样狂闪");
+  assert.equal(checkedFour.beatPreview[2].summary, "全员陆续下光连主人也退出来，只剩肥猫在电梯里照样响");
+  assert.equal(checkedFour.beatPreview[2].status, "confirmed");
+  assert.deepEqual(checkedFour.beatPreview.map((b) => b.approxSeconds), [12, 23, 25, 20]);
 });

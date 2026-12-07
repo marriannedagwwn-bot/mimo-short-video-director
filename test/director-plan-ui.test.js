@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import { loadAppUi } from "./helpers/app-ui-harness.js";
+import { computeDraftDiffModel, parseDraftScriptSections, renderDraftDiffHtml, renderDraftScriptHtml } from "../public/director-plan-draft-canvas.js";
+import { normalizeDirectorPlanDraftInput } from "../public/director-plan-state.js";
 
 // 故事规划助手（2026-11-29）UI 集成验证：
 // 1. 顶栏与分镜画布去掉重复的「导演助手」按钮，改由右下角悬浮气泡打开居中大弹窗；
@@ -71,6 +73,7 @@ test("UI 布局规范：顶栏与分镜画布去掉旧导演助手按钮，右�
   for (const file of [
     "director-plan-state.js",
     "director-plan-controller.js",
+    "director-plan-draft-canvas.js",
     "director-plan-ui.js",
     "director-plan-library-drawer.js",
     "director-plan-history-ui.js",
@@ -493,6 +496,7 @@ test("AI 批量出选题全流程：请求出题、换一批自动传 excludeTit
     tagline: "考前信誓旦旦押对全部语文题，结果拿错成数学卷子",
     openingHook: "小满自信合上笔记本说稳了，转身抽屉露出数学草稿本",
     coreConflict: "监考老师来回巡视时小满强装镇定口算",
+    escalationSecond: "越算越觉得公式不对劲，抬头看黑板才发现写着高等代数",
     endingTwist: "交卷铃响小满把准考证翻过来发现走错考场",
     cast: ["小满", "小姨"],
     estimatedSeconds: 60,
@@ -547,6 +551,10 @@ test("AI 批量出选题全流程：请求出题、换一批自动传 excludeTit
   assert.equal(topicReqs()[0].path, "/api/director-agent/plan/topics");
   assert.equal("libraryControl" in topicReqs()[0].body, false);
   assert.match(app.elements.directorPlanMessages.innerHTML, /小满：这次考试绝对不偏科/u);
+  assert.match(app.elements.directorPlanMessages.innerHTML, /起手（0–9 秒）：/u);
+  assert.match(app.elements.directorPlanMessages.innerHTML, /升级一（9–26 秒）：/u);
+  assert.match(app.elements.directorPlanMessages.innerHTML, /升级二（26–45 秒）：/u);
+  assert.match(app.elements.directorPlanMessages.innerHTML, /狠收尾（45–60 秒）：/u);
   assert.match(app.elements.directorPlanMessages.innerHTML, /已按《45 集高反差轻喜剧圣经/u);
 
   const moreTopics = await app.requestDirectorPlanTopics({ more: true, count: 2 });
@@ -785,4 +793,172 @@ test("流式请求中途停止：导演台、导演助手与分镜 4.0 均可在
   assert.equal(controlCalls[0].action, "terminate");
   assert.equal(app.state.taskSnapshots["task-anim-1"].status, "cancelled");
   assert.equal(app.elements.terminateAnimationPlan.classList.contains("hidden"), true);
+});
+
+test("成稿画布与划词引用：分场解析、初稿/精修对比 Diff、跨版本多段引用与行内编辑指令组装", async () => {
+  const initialStory = [
+    "**1　内　餐桌　晨　（0–16 秒）**",
+    "",
+    "今天天气真好。冬冬夹住最后一个锅贴。",
+    "",
+    "> 周宁：最后这个锅贴你还要不要？",
+    "",
+    "**2　内　餐桌　晨　（16–35 秒）**",
+    "",
+    "冬冬低头说其实我舍不得你。"
+  ].join("\n");
+  const polishedStory = [
+    "**1　内　餐桌　晨　（0–12 秒）**",
+    "",
+    "冬冬筷子稳稳夹住最后一个锅贴，眼皮都没抬。",
+    "",
+    "> 周宁：最后这个锅贴你还要不要？",
+    "",
+    "**2　内　餐桌　晨　（12–25 秒）**",
+    "",
+    "冬冬把进度条往回拖了一点，单听后半句。",
+    "",
+    "> 冬冬：前面那句我有时候听不见。"
+  ].join("\n");
+
+  // 1. 分场剧本解析与阅读画布渲染
+  const sections = parseDraftScriptSections(polishedStory);
+  assert.equal(sections.length, 2);
+  assert.equal(sections[0].num, "1");
+  assert.equal(sections[0].time, "0–12 秒");
+  assert.equal(sections[0].blocks[1].type, "dialogue");
+  assert.equal(sections[0].blocks[1].speaker, "周宁");
+  const canvasHtml = renderDraftScriptHtml(polishedStory);
+  assert.match(canvasHtml, /第 1 场/u);
+  assert.match(canvasHtml, /data-dp-quote-scene="第 1 场"/u);
+  assert.match(canvasHtml, /dp-canvas-dialogue/u);
+
+  // 2. 初稿 vs 精修终稿轻量 Diff：区分红删/绿增与来源版本标记
+  const diffModel = computeDraftDiffModel(initialStory, polishedStory);
+  assert.ok(diffModel.changedCount >= 3);
+  const diffRendered = renderDraftDiffHtml(initialStory, polishedStory);
+  assert.match(diffRendered.html, /class="dp-diff-del" data-diff-origin="initial"/u);
+  assert.match(diffRendered.html, /class="dp-diff-add" data-diff-origin="polished"/u);
+  assert.match(diffRendered.html, /今天天气真好/u);
+  assert.match(diffRendered.html, /前面那句我有时候听不见/u);
+
+  // 3. 控制器跨版本引用、行内编辑拼接、视图切换与服务端长指令契约
+  const network = stubFetch({
+    "/api/director-agent/plan/draft": (body) => ({
+      ok: true,
+      result: {
+        draft: {
+          title: "最后一个锅贴",
+          storyText: polishedStory,
+          estimatedSeconds: 25,
+          suggestedFixedCharacter: "",
+          suggestedVertical: "",
+          dialogueLines: [
+            { speaker: "周宁", line: "最后这个锅贴你还要不要？" },
+            { speaker: "冬冬", line: "前面那句我有时候听不见。" }
+          ],
+          aiFilledDetails: ["补了进度条往回拖细节"],
+          notes: [],
+          initialDraft: {
+            title: "最后一个锅贴（初稿）",
+            storyText: initialStory,
+            estimatedSeconds: 35,
+            suggestedFixedCharacter: "",
+            suggestedVertical: "",
+            dialogueLines: [{ speaker: "周宁", line: "最后这个锅贴你还要不要？" }],
+            aiFilledDetails: [],
+            notes: []
+          },
+          finalReview: {
+            summary: "砍掉开场闲聊与结尾嘴替",
+            revisedCount: 2,
+            auditItems: [
+              { dimension: "首尾闭环与连续性", status: "passed", finding: "通过", action: "无须修改" },
+              { dimension: "黄金开场与收尾节奏", status: "revised", finding: "开头说天气太慢", action: "直接从夹锅贴切入" },
+              { dimension: "精简台词与视听翻译", status: "revised", finding: "结尾直白嘴替", action: "改成拖进度条回听" }
+            ]
+          }
+        }
+      },
+      usage: { calls: 2, promptTokens: 60, completionTokens: 90, totalTokens: 150 }
+    })
+  });
+
+  const app = await loadAppUi({ fetch: network.fetch, confirm: () => true });
+  app.browserWorkspaceForTest.adopt({ id: "ws-canvas", generation: 1 });
+  app.setSourceLoadingForTest(false);
+  app.setDirectorAgentStartedForTest(true);
+  app.elements.fixedCharacter.value = "周宁，高三姐姐";
+  app.elements.vertical.value = "日常轻喜剧";
+  app.directorPlan.adoptTopicToPlan({
+    title: "最后一个锅贴",
+    tagline: "姐姐住校前用录音换最后一个锅贴",
+    openingHook: "抢锅贴",
+    coreConflict: "录语音",
+    endingTwist: "只听后半句",
+    cast: ["周宁", "冬冬"],
+    estimatedSeconds: 25,
+    narrativeMode: "dramatic"
+  });
+
+  await app.requestDirectorPlanDraftNow({ draftFormat: "sceneScript" });
+  assert.equal(app.directorPlan.draftViewMode, "read");
+  assert.match(app.elements.directorPlanDraftView.innerHTML, /data-dp-sel-add-quote/u);
+  assert.match(app.elements.directorPlanDraftView.innerHTML, /data-dp-sel-inline-edit/u);
+  assert.match(app.elements.directorPlanDraftView.innerHTML, /改动对比/u);
+  assert.match(app.elements.directorPlanDraftView.innerHTML, /看改动 →/u);
+
+  // 切到初稿备份引用一段，再切回精修终稿引用一段：两条跨版本引用都应保留
+  assert.equal(app.directorPlan.selectDraftVersion("initial"), true);
+  const q1 = app.directorPlan.addDraftQuote({ text: "今天天气真好。", scene: "第 1 场", version: "initial" });
+  assert.equal(q1.ok, true);
+  assert.equal(app.directorPlan.selectDraftVersion("polished"), true);
+  const q2 = app.directorPlan.addDraftQuote({ text: "冬冬把进度条往回拖了一点", scene: "第 2 场", version: "polished" });
+  assert.equal(q2.ok, true);
+  assert.equal(app.directorPlan.draftQuotes.length, 2);
+
+  // 重复引用自动去重，上限 4 条
+  assert.equal(app.directorPlan.addDraftQuote({ text: "今天天气真好。", scene: "第 1 场", version: "initial" }).duplicate, true);
+  assert.equal(app.directorPlan.addDraftQuote({ text: "第三段引用", scene: "第 2 场", version: "polished" }).ok, true);
+  assert.equal(app.directorPlan.addDraftQuote({ text: "第四段引用", scene: "第 2 场", version: "polished" }).ok, true);
+  assert.equal(app.directorPlan.addDraftQuote({ text: "第五段引用", scene: "第 2 场", version: "polished" }).ok, false);
+
+  // 行内快捷编辑指令格式化
+  const inlineInstruction = app.directorPlan.buildRevisionInstruction("这个设定不喜欢", {
+    inlineQuote: { text: "冬冬筷子稳稳夹住最后一个锅贴", scene: "第 1 场", version: "polished" }
+  });
+  assert.match(inlineInstruction, /针对以下选中片段修改（来自精修终稿·第 1 场）/u);
+  assert.match(inlineInstruction, /这个设定不喜欢/u);
+
+  // 多段跨版本引用指令格式化，且超过旧 600 字限制但仍在 1800 字内时可通过契约校验
+  const multiInstruction = app.directorPlan.buildRevisionInstruction("把初稿情绪补一点回来，节奏保持紧凑。" + "细化动作细节。".repeat(80));
+  assert.match(multiInstruction, /引用片段 1（来自初稿备份·第 1 场）/u);
+  assert.match(multiInstruction, /引用片段 2（来自精修终稿·第 2 场）/u);
+  assert.ok(multiInstruction.length > 600);
+  const validated = normalizeDirectorPlanDraftInput({
+    planState: app.directorPlan.planState,
+    existingDraft: { title: "最后一个锅贴", storyText: polishedStory },
+    revisionInstruction: multiInstruction
+  });
+  assert.equal(validated.revisionInstruction, multiInstruction);
+
+  // 切到改动对比视图并渲染
+  assert.equal(app.directorPlan.setDraftViewMode("diff"), true);
+  app.renderDirectorPlan({ forceDraftRender: true });
+  assert.match(app.elements.directorPlanDraftView.innerHTML, /dp-diff-del/u);
+  assert.match(app.elements.directorPlanDraftView.innerHTML, /dp-diff-add/u);
+
+  // 在 diff 状态下点「精修终稿」应自动退回 read 模式
+  assert.equal(app.directorPlan.selectDraftVersion("polished"), true);
+  assert.equal(app.directorPlan.draftViewMode, "read");
+
+  // 切到「手改原文」模式，原始 textarea 展示且无 hidden
+  assert.equal(app.directorPlan.setDraftViewMode("edit"), true);
+  app.renderDirectorPlan({ forceDraftRender: true });
+  assert.match(app.elements.directorPlanDraftView.innerHTML, /id="directorPlanDraftText" class="dp-raw-textarea"/u);
+
+  // 提交改稿成功后，自动清空旧引用并回到 read 视图
+  await app.requestDirectorPlanDraftNow({ draftFormat: "sceneScript", revisionInstruction: inlineInstruction });
+  assert.equal(app.directorPlan.draftQuotes.length, 0);
+  assert.equal(app.directorPlan.draftViewMode, "read");
 });

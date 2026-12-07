@@ -537,12 +537,13 @@ export function buildFfmpegTimelineArgs({
       "asetpts=PTS-STARTPTS",
       "aformat=sample_rates=44100:channel_layouts=stereo"
     ];
-    if (resolvedBgm.fadeIn > 0) {
-      bgmFilters.push(`afade=t=in:st=0:d=${Math.min(resolvedBgm.fadeIn, totalDuration / 2)}`);
+    if (resolvedBgm.fadeIn > 0 && totalDuration >= 0.2) {
+      bgmFilters.push(`afade=t=in:st=0:d=${Math.min(resolvedBgm.fadeIn, roundSec(totalDuration / 2))}`);
     }
-    if (resolvedBgm.fadeOut > 0 && totalDuration > resolvedBgm.fadeOut) {
-      const fadeStart = roundSec(Math.max(0, totalDuration - resolvedBgm.fadeOut));
-      bgmFilters.push(`afade=t=out:st=${fadeStart}:d=${resolvedBgm.fadeOut}`);
+    if (resolvedBgm.fadeOut > 0 && totalDuration >= 0.4) {
+      const fadeOutDur = Math.min(resolvedBgm.fadeOut, roundSec(totalDuration / 2));
+      const fadeStart = roundSec(Math.max(0, totalDuration - fadeOutDur));
+      bgmFilters.push(`afade=t=out:st=${fadeStart}:d=${fadeOutDur}`);
     }
 
     const ducks = Array.isArray(resolvedBgm.duckRanges) ? resolvedBgm.duckRanges : [];
@@ -790,16 +791,21 @@ export function createTimelineEditorService({
   async function uploadBgm(input) {
     const ctx = await resolveContext(input);
     const dataUrl = String(input.dataUrl || "").trim();
-    const match = dataUrl.match(/^data:(audio\/[\w.+-]+);base64,([a-zA-Z0-9+/=]+)$/);
+    const match = dataUrl.match(/^data:([^;,]*)?(?:;[^,]*)?;base64,([a-zA-Z0-9+/=\s]+)$/);
     if (!match) {
       fail("背景音乐格式无效，请上传 MP3、WAV、M4A 或 OGG 音频文件。", 400, "TIMELINE_BGM_INVALID");
     }
-    const mimeType = match[1].toLowerCase();
-    const ext = AUDIO_MIME_EXT[mimeType];
-    if (!ext) {
-      fail(`暂不支持的音频格式：${mimeType}`, 400, "TIMELINE_BGM_UNSUPPORTED");
+    const mimeType = String(match[1] || "").trim().toLowerCase();
+    const filenameExt = path.extname(String(input.filename || "")).toLowerCase();
+    const allowedAudioExts = Object.values(AUDIO_MIME_EXT);
+    let ext = AUDIO_MIME_EXT[mimeType];
+    if (!ext && (!mimeType || mimeType === "application/octet-stream") && allowedAudioExts.includes(filenameExt)) {
+      ext = filenameExt;
     }
-    const buffer = Buffer.from(match[2], "base64");
+    if (!ext) {
+      fail(`暂不支持的音频格式：${mimeType || filenameExt || "未知"}`, 400, "TIMELINE_BGM_UNSUPPORTED");
+    }
+    const buffer = Buffer.from(match[2].replace(/\s+/g, ""), "base64");
     if (buffer.length < 64 || buffer.length > MAX_BGM_BYTES) {
       fail("背景音乐文件大小超出限制（最大 25MB）。", 400, "TIMELINE_BGM_SIZE");
     }
@@ -842,16 +848,21 @@ export function createTimelineEditorService({
   async function uploadVideo(input) {
     const ctx = await resolveContext(input);
     const dataUrl = String(input.dataUrl || "").trim();
-    const match = dataUrl.match(/^data:(video\/[\w.+-]+);base64,([a-zA-Z0-9+/=]+)$/);
+    const match = dataUrl.match(/^data:([^;,]*)?(?:;[^,]*)?;base64,([a-zA-Z0-9+/=\s]+)$/);
     if (!match) {
       fail("本地视频格式无效，请上传 MP4、MOV 或 WEBM 视频文件。", 400, "TIMELINE_VIDEO_INVALID");
     }
-    const mimeType = match[1].toLowerCase();
-    const ext = VIDEO_MIME_EXT[mimeType];
-    if (!ext) {
-      fail(`暂不支持的视频格式：${mimeType}`, 400, "TIMELINE_VIDEO_UNSUPPORTED");
+    const mimeType = String(match[1] || "").trim().toLowerCase();
+    const filenameExt = path.extname(String(input.filename || "")).toLowerCase();
+    const allowedVideoExts = Object.values(VIDEO_MIME_EXT);
+    let ext = VIDEO_MIME_EXT[mimeType];
+    if (!ext && (!mimeType || mimeType === "application/octet-stream") && allowedVideoExts.includes(filenameExt)) {
+      ext = filenameExt;
     }
-    const buffer = Buffer.from(match[2], "base64");
+    if (!ext) {
+      fail(`暂不支持的视频格式：${mimeType || filenameExt || "未知"}`, 400, "TIMELINE_VIDEO_UNSUPPORTED");
+    }
+    const buffer = Buffer.from(match[2].replace(/\s+/g, ""), "base64");
     if (buffer.length < 128 || buffer.length > MAX_VIDEO_BYTES) {
       fail("本地视频文件大小超出限制（单段最大 50MB）。", 400, "TIMELINE_VIDEO_SIZE");
     }
@@ -996,6 +1007,13 @@ export function createTimelineEditorService({
       return {
         ok: true,
         review: reviewResult,
+        clips: resolvedClips.map((c) => ({
+          id: c.id,
+          url: c.url,
+          sourceDuration: c.sourceDuration,
+          trimStart: c.trimStart,
+          trimEnd: c.trimEnd
+        })),
         usage,
         elapsedSec,
         model: setting.model,
@@ -1046,18 +1064,29 @@ export function createTimelineEditorService({
 
     await store.withRunLock(ctx.projectId, ctx.runId, async () => {
       const existing = await readJsonFile(ctx.timelineFile);
-      if (existing?.timeline) {
-        const updated = { ...existing.timeline, lastExport: exportRecord };
-        await writeAtomicJson(ctx.timelineFile, {
-          ...existing,
-          version: (existing.version || 0) + 1,
-          updatedAt: new Date().toISOString(),
-          timeline: updated
-        });
-      }
+      const baseTimeline = existing?.timeline
+        ? validateTimelinePayload({ ...existing.timeline, clips: resolvedClips, bgm: resolvedBgm })
+        : validateTimelinePayload({ schema: TIMELINE_SCHEMA_VERSION, clips: resolvedClips, bgm: resolvedBgm, review: null, lastExport: null });
+      const updated = { ...baseTimeline, lastExport: exportRecord };
+      await writeAtomicJson(ctx.timelineFile, {
+        version: (existing?.version || 0) + 1,
+        revision: ctx.revision,
+        updatedAt: new Date().toISOString(),
+        timeline: updated
+      });
     });
 
-    return { ok: true, export: exportRecord };
+    return {
+      ok: true,
+      export: exportRecord,
+      clips: resolvedClips.map((c) => ({
+        id: c.id,
+        url: c.url,
+        sourceDuration: c.sourceDuration,
+        trimStart: c.trimStart,
+        trimEnd: c.trimEnd
+      }))
+    };
   }
 
   async function removeSubtitles(input) {

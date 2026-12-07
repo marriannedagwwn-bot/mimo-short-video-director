@@ -15,6 +15,10 @@ export function createDirectorPlanController({ maxMessages = 120, enableFinalRev
   let planState = createEmptyDirectorPlanState();
   let draft = null;
   let draftVersion = "polished";
+  let draftViewMode = "read";
+  let draftSideTab = "";
+  let draftQuotes = [];
+  let draftQuoteSeq = 0;
   let finalReviewEnabled = Boolean(enableFinalReview);
   let viewMode = "plan";
   let pendingKind = "";
@@ -60,6 +64,9 @@ export function createDirectorPlanController({ maxMessages = 120, enableFinalRev
     get planState() { return planState; },
     get draft() { return draft; },
     get draftVersion() { return draftVersion; },
+    get draftViewMode() { return draftViewMode; },
+    get draftSideTab() { return draftSideTab; },
+    get draftQuotes() { return draftQuotes; },
     get finalReviewEnabled() { return finalReviewEnabled; },
     get viewMode() { return viewMode; },
     get pendingKind() { return pendingKind; },
@@ -108,6 +115,10 @@ export function createDirectorPlanController({ maxMessages = 120, enableFinalRev
         : createEmptyDirectorPlanState();
       draft = src.draft && typeof src.draft === "object" ? structuredClone(src.draft) : null;
       draftVersion = src.draftVersion === "initial" && draft?.initialDraft ? "initial" : "polished";
+      draftViewMode = "read";
+      draftSideTab = "";
+      draftQuotes = [];
+      draftQuoteSeq = 0;
       if (typeof src.finalReviewEnabled === "boolean") {
         finalReviewEnabled = src.finalReviewEnabled;
       }
@@ -148,6 +159,10 @@ export function createDirectorPlanController({ maxMessages = 120, enableFinalRev
       planState = createEmptyDirectorPlanState();
       draft = null;
       draftVersion = "polished";
+      draftViewMode = "read";
+      draftSideTab = "";
+      draftQuotes = [];
+      draftQuoteSeq = 0;
       viewMode = "plan";
       pendingKind = "";
       activeQuestions = null;
@@ -394,10 +409,10 @@ export function createDirectorPlanController({ maxMessages = 120, enableFinalRev
         .filter(Boolean)
         .slice(0, DIRECTOR_PLAN_TOPICS_LIMITS.maxExcludeTitles);
       const userNote = cleanDirection
-        ? `AI 帮我想 ${normalizedCount} 个新选题（方向：${truncate(cleanDirection, 120)}）`
+        ? `AI 帮我想 ${normalizedCount} 个轻脑洞梗籽（方向：${truncate(cleanDirection, 120)}）`
         : cleanExcludes.length
-          ? `换一批不同风格的 ${normalizedCount} 个新选题`
-          : `AI 帮我想 ${normalizedCount} 个高反差选题`;
+          ? `换一批不同口味的 ${normalizedCount} 个新梗籽`
+          : `AI 帮我想 ${normalizedCount} 个轻脑洞梗籽`;
       push({ role: "user", text: userNote });
       pendingKind = "topics";
       viewMode = "plan";
@@ -454,6 +469,10 @@ export function createDirectorPlanController({ maxMessages = 120, enableFinalRev
       planState = buildPlanStateFromTopic(topic, options);
       draft = null;
       draftVersion = "polished";
+      draftViewMode = "read";
+      draftSideTab = "";
+      draftQuotes = [];
+      draftQuoteSeq = 0;
       viewMode = "plan";
       return planState;
     },
@@ -518,15 +537,91 @@ export function createDirectorPlanController({ maxMessages = 120, enableFinalRev
           editedLocally: false
         };
         draftVersion = "polished";
+        draftViewMode = "read";
+        draftSideTab = "";
+        draftQuotes = [];
         viewMode = "draft";
       }
       return draft;
     },
 
+    setDraftViewMode(mode) {
+      if (!["read", "diff", "edit"].includes(mode)) return false;
+      if (mode === "diff" && !(draft?.initialDraft && draft?.polishedDraft)) return false;
+      if (draftViewMode === mode) return false;
+      draftViewMode = mode;
+      return true;
+    },
+
+    setDraftSideTab(tab) {
+      if (!["audit", "details"].includes(tab)) return false;
+      if (draftSideTab === tab) return false;
+      draftSideTab = tab;
+      return true;
+    },
+
+    addDraftQuote({ text = "", version = "", scene = "" } = {}) {
+      const cleanText = String(text || "").replace(/\s+/gu, " ").trim();
+      if (cleanText.length < 2) return { ok: false, reason: "选中的片段太短" };
+      const normalizedVersion = version === "initial" ? "initial" : "polished";
+      const cleanScene = String(scene || "").trim().slice(0, 24);
+      const bounded = truncate(cleanText, 360);
+      const existing = draftQuotes.find((item) => item.version === normalizedVersion && item.text === bounded);
+      if (existing) return { ok: true, duplicate: true, quote: existing };
+      if (draftQuotes.length >= 4) return { ok: false, reason: "单次最多引用 4 段，请先移除一条" };
+      const quote = {
+        id: `dq-${++draftQuoteSeq}`,
+        text: bounded,
+        version: normalizedVersion,
+        scene: cleanScene
+      };
+      draftQuotes = [...draftQuotes, quote];
+      return { ok: true, duplicate: false, quote };
+    },
+
+    removeDraftQuote(id) {
+      const before = draftQuotes.length;
+      draftQuotes = draftQuotes.filter((item) => item.id !== id);
+      return draftQuotes.length !== before;
+    },
+
+    clearDraftQuotes() {
+      if (!draftQuotes.length) return false;
+      draftQuotes = [];
+      return true;
+    },
+
+    buildRevisionInstruction(instruction = "", { inlineQuote = null } = {}) {
+      const cleanInstruction = String(instruction || "").trim();
+      const formatSourceTag = (q) => {
+        const verLabel = q.version === "initial" ? "初稿备份" : "精修终稿";
+        return q.scene ? `${verLabel}·${q.scene}` : verLabel;
+      };
+      if (inlineQuote && String(inlineQuote.text || "").trim()) {
+        const snippet = truncate(String(inlineQuote.text).replace(/\s+/gu, " ").trim(), 360);
+        const combined = `【针对以下选中片段修改（来自${formatSourceTag(inlineQuote)}）】\n「${snippet}」\n修改意见：${cleanInstruction || "请优化这段表达与节奏"}`;
+        return truncate(combined, DIRECTOR_PLAN_LIMITS.revisionInstructionChars);
+      }
+      if (!draftQuotes.length) {
+        return truncate(cleanInstruction, DIRECTOR_PLAN_LIMITS.revisionInstructionChars);
+      }
+      const quoteLines = draftQuotes.map((q, idx) => (
+        `【引用片段 ${idx + 1}（来自${formatSourceTag(q)}）】\n「${q.text}」`
+      ));
+      const suffix = cleanInstruction ? `\n修改意见：${cleanInstruction}` : "\n修改意见：请围绕以上引用片段做局部优化";
+      return truncate(`${quoteLines.join("\n")}${suffix}`, DIRECTOR_PLAN_LIMITS.revisionInstructionChars);
+    },
+
     selectDraftVersion(version) {
       if (!draft?.initialDraft || !draft?.polishedDraft) return false;
       if (version !== "polished" && version !== "initial") return false;
-      if (version === draftVersion) return false;
+      if (version === draftVersion) {
+        if (draftViewMode === "diff") {
+          draftViewMode = "read";
+          return true;
+        }
+        return false;
+      }
       const currentKey = draftVersion === "initial" ? "initialDraft" : "polishedDraft";
       const targetKey = version === "initial" ? "initialDraft" : "polishedDraft";
       const savedCurrent = {
@@ -550,6 +645,7 @@ export function createDirectorPlanController({ maxMessages = 120, enableFinalRev
         notes: [...(target.notes || [])]
       };
       draftVersion = version;
+      if (draftViewMode === "diff") draftViewMode = "read";
       return true;
     },
 

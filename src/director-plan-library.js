@@ -15,6 +15,11 @@ import {
   buildStyleBiblePlanningGuide,
   buildStyleBibleTopicsGuide
 } from "./director-plan-style-bibles.js";
+import {
+  buildStoryEnginesTopicsSection,
+  loadBuiltinStoryEngineSeeds,
+  normalizeStoryEngineRecord
+} from "./director-plan-story-engines.js";
 import { InputError, OutputContractError, requireObject } from "./validation.js";
 import { ProductionStateError } from "./production-lineage.js";
 import {
@@ -309,11 +314,12 @@ function stringList(value, name, max, { limitAfterDedup = false } = {}) {
 }
 
 export function normalizeLibraryControl(value = {}) {
-  fields(value, "libraryControl", ["disableMemes", "pinnedMemeIds", "disableStyleBible"]);
+  fields(value, "libraryControl", ["disableMemes", "pinnedMemeIds", "disableStyleBible", "disableStoryEngines"]);
   return {
     disableMemes: booleanValue(value.disableMemes, "disableMemes") === true,
     pinnedMemeIds: stringList(value.pinnedMemeIds === undefined ? [] : value.pinnedMemeIds, "pinnedMemeIds", 3),
-    disableStyleBible: booleanValue(value.disableStyleBible, "disableStyleBible") === true
+    disableStyleBible: booleanValue(value.disableStyleBible, "disableStyleBible") === true,
+    disableStoryEngines: booleanValue(value.disableStoryEngines, "disableStoryEngines") === true
   };
 }
 
@@ -444,9 +450,34 @@ export class DirectorPlanLibrary {
           title_key TEXT NOT NULL, title TEXT NOT NULL, tagline TEXT NOT NULL DEFAULT '',
           cast_json TEXT NOT NULL DEFAULT '[]', source TEXT NOT NULL DEFAULT 'topic', created_at TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS topic_history_series ON topic_history(series, seq);
-        CREATE INDEX IF NOT EXISTS topic_history_key ON topic_history(series, title_key);`);
+        CREATE INDEX IF NOT EXISTS topic_history_key ON topic_history(series, title_key);
+        CREATE TABLE IF NOT EXISTS library_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS story_engines(id TEXT PRIMARY KEY, name TEXT NOT NULL,
+          category TEXT NOT NULL DEFAULT '关系博弈', data TEXT NOT NULL, source_title TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'active', is_seed INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS story_engine_usage(seq INTEGER PRIMARY KEY, series TEXT NOT NULL,
+          engine_id TEXT NOT NULL, episode_title TEXT NOT NULL DEFAULT '', used_at TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS story_engine_usage_series ON story_engine_usage(series, engine_id, seq);`);
+      this.#ensureSeedStoryEngines();
     }
     return this.database;
+  }
+  #ensureSeedStoryEngines() {
+    const seeded = this.database.prepare("SELECT value FROM library_meta WHERE key='story_engines_seeded'").get();
+    if (seeded) return;
+    const seeds = loadBuiltinStoryEngineSeeds();
+    if (!seeds.length) return;
+    const now = new Date().toISOString();
+    const insert = this.database.prepare(
+      `INSERT OR IGNORE INTO story_engines(id, name, category, data, source_title, status, is_seed, created_at, updated_at)
+       VALUES(?, ?, ?, ?, ?, 'active', 1, ?, ?)`
+    );
+    for (const seed of seeds) {
+      const id = seed.id || `seed-${randomUUID()}`;
+      insert.run(id, seed.engineName, seed.category, JSON.stringify(seed), seed.sourceTitle || "", now, now);
+    }
+    this.database.prepare("INSERT OR REPLACE INTO library_meta(key, value) VALUES('story_engines_seeded', ?)").run(now);
   }
   seriesNames() {
     return this.seriesInfo().series;
@@ -497,7 +528,183 @@ export class DirectorPlanLibrary {
         .filter((row) => Boolean(row.styleBible))
         .map((row) => [row.name, JSON.parse(row.styleBible)])
     );
-    return { series, meta, styleBibles, styleBiblePresets: BUILTIN_STYLE_BIBLE_PRESETS };
+    const engineRow = this.db.prepare("SELECT count(*) AS n FROM story_engines WHERE status='active'").get();
+    return {
+      series,
+      meta,
+      styleBibles,
+      styleBiblePresets: BUILTIN_STYLE_BIBLE_PRESETS,
+      storyEngineCount: Number(engineRow?.n) || 0
+    };
+  }
+  storyEngineUsageStats(series) {
+    const name = planSeries(series);
+    const rows = this.db.prepare(`WITH ranked AS (
+      SELECT engine_id, episode_title, used_at,
+        count(*) OVER (PARTITION BY engine_id) AS useCount,
+        row_number() OVER (PARTITION BY engine_id ORDER BY seq DESC) AS pos
+      FROM story_engine_usage WHERE series=?
+    ) SELECT engine_id AS engineId, useCount, used_at AS lastUsedAt, episode_title AS lastEpisodeTitle
+      FROM ranked WHERE pos=1`).all(name);
+    return new Map(rows.map(({ engineId, ...stats }) => [engineId, stats]));
+  }
+  storyEngines(series = DEFAULT_PLAN_SERIES, { includeArchived = false } = {}) {
+    const usage = this.storyEngineUsageStats(series);
+    const rows = this.db.prepare(
+      includeArchived
+        ? "SELECT id, name, category, data, source_title AS sourceTitle, status, is_seed AS isSeed, created_at AS createdAt, updated_at AS updatedAt FROM story_engines ORDER BY status='active' DESC, is_seed ASC, updated_at DESC, id ASC"
+        : "SELECT id, name, category, data, source_title AS sourceTitle, status, is_seed AS isSeed, created_at AS createdAt, updated_at AS updatedAt FROM story_engines WHERE status='active' ORDER BY is_seed ASC, updated_at DESC, id ASC"
+    ).all();
+    return rows.map((row) => {
+      const parsed = JSON.parse(row.data);
+      const stats = usage.get(row.id) || { useCount: 0, lastUsedAt: "", lastEpisodeTitle: "" };
+      return {
+        ...parsed,
+        id: row.id,
+        engineName: row.name,
+        category: row.category,
+        sourceTitle: row.sourceTitle || parsed.sourceTitle || "",
+        status: row.status === "archived" ? "archived" : "active",
+        isSeed: Boolean(row.isSeed),
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt,
+        ...stats
+      };
+    });
+  }
+  saveStoryEngine(body) {
+    requireObject(body, "故事引擎保存请求");
+    const allowed = [
+      "id", "engineName", "name", "category", "coreHumanMisalignment",
+      "roleSlotTraits", "infoGapPattern", "rhythmBudget", "antiCopyGuard",
+      "sourceTitle", "status"
+    ];
+    const unknown = Object.keys(body).find((key) => !allowed.includes(key));
+    if (unknown !== undefined) throw new InputError(`故事引擎包含未知字段 ${unknown}`);
+    const existingId = body.id !== undefined ? textValue(body.id, "id", 80, true) : "";
+    const normalized = normalizeStoryEngineRecord(body);
+    const now = new Date().toISOString();
+    return this.transaction(() => {
+      const existing = existingId
+        ? this.db.prepare("SELECT id, is_seed AS isSeed, created_at AS createdAt FROM story_engines WHERE id=?").get(existingId)
+        : null;
+      const id = existing ? existing.id : (existingId || `eng-${randomUUID()}`);
+      const createdAt = existing?.createdAt || now;
+      const isSeed = existing ? Number(existing.isSeed) : 0;
+      this.db.prepare(
+        `INSERT OR REPLACE INTO story_engines(id, name, category, data, source_title, status, is_seed, created_at, updated_at)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        id,
+        normalized.engineName,
+        normalized.category,
+        JSON.stringify({ ...normalized, id }),
+        normalized.sourceTitle || "",
+        normalized.status,
+        isSeed,
+        createdAt,
+        now
+      );
+      return {
+        engine: {
+          ...normalized,
+          id,
+          isSeed: Boolean(isSeed),
+          createdAt,
+          updatedAt: now
+        }
+      };
+    });
+  }
+  setStoryEngineStatus(body) {
+    fields(body, "故事引擎状态", ["id", "status"]);
+    const id = textValue(body.id, "id", 80);
+    if (!["active", "archived"].includes(body.status)) throw new InputError("status 须为 active 或 archived");
+    const now = new Date().toISOString();
+    return this.transaction(() => {
+      const row = this.db.prepare("SELECT id FROM story_engines WHERE id=?").get(id);
+      if (!row) throw new InputError("找不到该故事引擎");
+      this.db.prepare("UPDATE story_engines SET status=?, updated_at=? WHERE id=?").run(body.status, now, id);
+      return { id, status: body.status };
+    });
+  }
+  deleteStoryEngine(body) {
+    fields(body, "删除故事引擎", ["id"]);
+    const id = textValue(body.id, "id", 80);
+    return this.transaction(() => {
+      const row = this.db.prepare("SELECT id FROM story_engines WHERE id=?").get(id);
+      if (!row) throw new InputError("找不到该故事引擎");
+      this.db.prepare("DELETE FROM story_engines WHERE id=?").run(id);
+      this.db.prepare("DELETE FROM story_engine_usage WHERE engine_id=?").run(id);
+      return { id, deleted: true };
+    });
+  }
+  restoreSeedStoryEngines() {
+    const seeds = loadBuiltinStoryEngineSeeds();
+    const now = new Date().toISOString();
+    let restored = 0;
+    this.transaction(() => {
+      const select = this.db.prepare("SELECT id FROM story_engines WHERE id=?");
+      const insert = this.db.prepare(
+        `INSERT INTO story_engines(id, name, category, data, source_title, status, is_seed, created_at, updated_at)
+         VALUES(?, ?, ?, ?, ?, 'active', 1, ?, ?)`
+      );
+      for (const seed of seeds) {
+        const id = seed.id;
+        if (!id || select.get(id)) continue;
+        insert.run(id, seed.engineName, seed.category, JSON.stringify(seed), seed.sourceTitle || "", now, now);
+        restored += 1;
+      }
+      this.db.prepare("INSERT OR REPLACE INTO library_meta(key, value) VALUES('story_engines_seeded', ?)").run(now);
+    });
+    return { restored, totalSeeds: seeds.length };
+  }
+  recordStoryEngineUse(series, entries = []) {
+    const name = planSeries(series);
+    const list = Array.isArray(entries) ? entries : [];
+    if (!list.length) return 0;
+    const now = new Date().toISOString();
+    let recorded = 0;
+    this.transaction(() => {
+      const exists = this.db.prepare("SELECT id FROM story_engines WHERE id=?");
+      const insert = this.db.prepare(
+        "INSERT INTO story_engine_usage(series, engine_id, episode_title, used_at) VALUES(?, ?, ?, ?)"
+      );
+      const seen = new Set();
+      for (const entry of list) {
+        const engineId = String(entry?.engineId || "").trim();
+        if (!engineId || seen.has(engineId) || !exists.get(engineId)) continue;
+        seen.add(engineId);
+        const episodeTitle = String(entry?.episodeTitle || "").trim().slice(0, 120);
+        insert.run(name, engineId, episodeTitle, now);
+        recorded += 1;
+      }
+    });
+    return recorded;
+  }
+  selectStoryEnginesForTopics(series, { count = 6, random = Math.random } = {}) {
+    const active = this.storyEngines(series, { includeArchived: false });
+    if (!active.length) return [];
+    const targetPool = Math.min(active.length, Math.max(8, Math.min(12, Number(count) + 4)));
+    const buckets = new Map();
+    for (const engine of active) {
+      const useCount = Number(engine.useCount) || 0;
+      if (!buckets.has(useCount)) buckets.set(useCount, []);
+      buckets.get(useCount).push(engine);
+    }
+    const picked = [];
+    for (const useCount of [...buckets.keys()].sort((a, b) => a - b)) {
+      const group = buckets.get(useCount);
+      for (let i = group.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(random() * (i + 1));
+        [group[i], group[j]] = [group[j], group[i]];
+      }
+      for (const eng of group) {
+        picked.push(eng);
+        if (picked.length >= targetPool) return picked;
+      }
+    }
+    return picked;
   }
   getStyleBible(series) {
     const name = planSeries(series);
@@ -799,13 +1006,22 @@ export class DirectorPlanLibrary {
     const activeStyleBible = savedStyleBible?.enabled && savedStyleBible?.content
       ? { presetId: savedStyleBible.presetId || "", title: savedStyleBible.title, content: savedStyleBible.content }
       : null;
+    const seriesCharacterNames = [...new Set(
+      catalog
+        .filter(row => !row.deleted && row.kind === "character")
+        .flatMap(row => [row.subject, ...(row.aliases || []), ...(row.terms || [])])
+        .map(name => String(name || "").trim())
+        .filter(Boolean)
+    )];
     const styleGuide = activeStyleBible
-      ? (isTurnMode ? buildStyleBiblePlanningGuide(activeStyleBible) : buildStyleBibleDraftGuide(activeStyleBible))
+      ? (isTurnMode
+        ? buildStyleBiblePlanningGuide(activeStyleBible, { characterNames: seriesCharacterNames })
+        : buildStyleBibleDraftGuide(activeStyleBible, { characterNames: seriesCharacterNames }))
       : "";
     const styleBiblePrompt = styleGuide
       ? (isTurnMode
-        ? `\n\n## 本系列《${activeStyleBible.title}》风格参考（辅助参考；作者本轮输入、右侧创作宇宙与已确认策划单始终优先；若本集走生活片段型 slice_of_life，不要强套冲突翻转结构或重复贴标签道具）：\n${styleGuide}\n`
-        : `\n\n## 本系列《${activeStyleBible.title}》风格参考（辅助校准语感、角色气质与红线；右侧创作宇宙、已确认策划单与作者本轮指定细节始终优先，切勿用圣经里的常驻桥段、外貌或道具覆盖本集设定，也不要给生活片段型硬加套路反转）：\n${styleGuide}\n`)
+        ? `\n\n## 本系列《${activeStyleBible.title}》风格参考（重点吸收人物独特脑回路、冷热温差与多层反转节奏；作者本轮输入与已确认策划单优先）：\n${styleGuide}\n`
+        : `\n\n## 本系列《${activeStyleBible.title}》风格参考（重点落实其中的角色反差气质、默剧气口、多层升级与干脆收尾；右侧创作宇宙与已确认策划单优先）：\n${styleGuide}\n`)
       : "";
     return {
       catalog,
@@ -816,7 +1032,7 @@ export class DirectorPlanLibrary {
       prompt: prompt + styleBiblePrompt + memePrompt(memeCandidates, indexIds)
     };
   }
-  topicsContext(series, { disableMemes = false, pinnedMemeIds = [], disableStyleBible = false, random = Math.random } = {}) {
+  topicsContext(series, { disableMemes = false, pinnedMemeIds = [], disableStyleBible = false, disableStoryEngines = false, onlyPinnedMemes = false, count = 6, random = Math.random } = {}) {
     const catalog = this.current(series);
     const activeRows = catalog.filter(row => !row.deleted);
     const characters = activeRows.filter(row => row.kind === "character");
@@ -832,9 +1048,10 @@ export class DirectorPlanLibrary {
       .map(([name, rows]) => {
         const textRows = rows.filter(r => !isVoiceOnlyCharacterRow(r));
         if (!textRows.length) return null;
-        const sorted = [...textRows].sort((a, b) => (b.alwaysInclude ? 1 : 0) - (a.alwaysInclude ? 1 : 0) || b.seq - a.seq);
+        const facetRank = (r) => (/OOC|红线|人设|性格/u.test(r.facet) ? 0 : (r.alwaysInclude ? 1 : 2));
+        const sorted = [...textRows].sort((a, b) => facetRank(a) - facetRank(b) || b.seq - a.seq);
         const aliases = [...new Set(sorted.flatMap(r => r.aliases || []))];
-        const facets = sorted.slice(0, 2).map(r => `${r.facet}：${r.detail.slice(0, 180)}`);
+        const facets = sorted.slice(0, 3).map(r => `${r.facet}：${r.detail.slice(0, 320)}`);
         return { name, ...(aliases.length ? { aliases } : {}), notes: facets };
       })
       .filter(Boolean)
@@ -865,8 +1082,8 @@ export class DirectorPlanLibrary {
       }
       shuffledUnpinned.push(...group);
     }
-    const memeSummaries = [...pinnedMemes, ...shuffledUnpinned]
-      .slice(0, 18)
+    const selectedMemes = onlyPinnedMemes ? pinnedMemes : [...pinnedMemes, ...shuffledUnpinned].slice(0, 18);
+    const memeSummaries = selectedMemes
       .map(r => ({
         name: r.subject,
         pinned: pinnedSet.has(r.id),
@@ -883,17 +1100,25 @@ export class DirectorPlanLibrary {
     const activeStyleBible = savedStyleBible?.enabled && savedStyleBible?.content
       ? { presetId: savedStyleBible.presetId || "", title: savedStyleBible.title, content: savedStyleBible.content }
       : null;
-    const topicsStyleGuide = activeStyleBible ? buildStyleBibleTopicsGuide(activeStyleBible) : "";
+    const seriesCharacterNames = [...new Set(
+      characters
+        .flatMap(row => [row.subject, ...(row.aliases || []), ...(row.terms || [])])
+        .map(name => String(name || "").trim())
+        .filter(Boolean)
+    )];
+    const topicsStyleGuide = activeStyleBible
+      ? buildStyleBibleTopicsGuide(activeStyleBible, { characterNames: seriesCharacterNames })
+      : "";
 
     const sections = [];
     if (characterSummaries.length) {
-      sections.push(`## 本系列人物资料摘要（仅作角色气质与关系依据，勿机械复读）：\n${JSON.stringify(characterSummaries)}`);
+      sections.push(`## 本系列人物资料摘要（构思时请放大角色特有的反差脑回路与人际张力）：\n${JSON.stringify(characterSummaries)}`);
     }
     if (settingSummaries.length) {
       sections.push(`## 本系列世界/地点设定：\n${JSON.stringify(settingSummaries)}`);
     }
     if (topicsStyleGuide) {
-      sections.push(`## 本系列《${activeStyleBible.title}》选题风格参考（只学习其中的人物性格底线、冷热温差与喜剧节奏；圣经里列举的旧桥段、旧道具与旧台词例子一律视为「已拍过的历史样本」，禁止照搬或换名翻拍！标题也不必拘泥于「角色名：……」冒号格式）：\n${topicsStyleGuide}`);
+      sections.push(`## 本系列《${activeStyleBible.title}》选题风格参考（请严格对标其中的脑洞新意、冷热温差、多层推进与收尾狠劲；圣经里举过的旧案例视为已拍标杆，发明全新桥段与原生道具，不要换名复刻旧桥段）：\n${topicsStyleGuide}`);
     }
     if (memeSummaries.length) {
       const hasPinned = memeSummaries.some(m => m.pinned);
@@ -903,13 +1128,28 @@ export class DirectorPlanLibrary {
       sections.push(`${memeHeading}\n${JSON.stringify(memeSummaries)}`);
     }
 
+    const selectedEngines = disableStoryEngines ? [] : this.selectStoryEnginesForTopics(series, { count, random });
+    if (selectedEngines.length) {
+      sections.push(buildStoryEnginesTopicsSection(selectedEngines, count));
+    }
+
     const recentTopics = this.recentTopicHistory(series, { limit: 20 });
 
     return {
       styleBible: activeStyleBible ? { presetId: activeStyleBible.presetId, title: activeStyleBible.title } : null,
       characterNames: characterSummaries.map((c) => c.name),
+      storyEngines: selectedEngines.map((eng) => ({
+        id: eng.id,
+        engineName: eng.engineName,
+        category: eng.category
+      })),
       recentTopics,
-      counts: { character: bySubject.size, setting: settings.length, meme: activeMemes.length },
+      counts: {
+        character: bySubject.size,
+        setting: settings.length,
+        meme: activeMemes.length,
+        storyEngine: selectedEngines.length
+      },
       prompt: sections.length ? `\n${sections.join("\n\n")}\n` : ""
     };
   }

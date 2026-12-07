@@ -162,7 +162,9 @@ function buildCommandStageDefaults(config, provider) {
     variants: commandStage(provider, pickModel("variants", source.variantsModel || source.model), source.variantsMaxCompletionTokens || source.maxCompletionTokens, pickThinking("variants")),
     fullStory: commandStage(provider, pickModel("fullStory", source.storyModel || source.model), source.storyMaxCompletionTokens || source.maxCompletionTokens, pickThinking("fullStory")),
     animationPlan: commandStage(provider, pickModel("animationPlan", source.animationModel || source.storyModel || source.model), source.animationMaxCompletionTokens || source.maxCompletionTokens, pickThinking("animationPlan")),
+    storyboardEditorial: commandStage(provider, pickModel("storyboardEditorial", source.animationModel || source.storyModel || source.model), source.animationMaxCompletionTokens || source.maxCompletionTokens, pickThinking("storyboardEditorial")),
     shotVideoPrompt: commandStage(provider, pickModel("shotVideoPrompt", source.animationModel || source.storyModel || source.model), source.animationMaxCompletionTokens || source.maxCompletionTokens, pickThinking("shotVideoPrompt")),
+    shotVideoPromptReview: commandStage(provider, pickModel("shotVideoPromptReview", source.animationModel || source.storyModel || source.model), source.animationMaxCompletionTokens || source.maxCompletionTokens, pickThinking("shotVideoPromptReview")),
     characterReference: commandStage(provider, pickModel("characterReference", source.characterReferenceModel || source.videoModel || source.model), source.characterReferenceMaxCompletionTokens || source.maxCompletionTokens, pickThinking("characterReference"))
   };
 }

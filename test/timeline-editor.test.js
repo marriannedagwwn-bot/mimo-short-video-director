@@ -12,6 +12,7 @@ import {
   applyCanvasShotSync,
   bgmGainAtTime,
   buildInitialTimeline,
+  computeBgmPlaybackTime,
   computeSafeSpeedForSegment,
   computeTimelineLayout,
   deleteClip,
@@ -70,12 +71,12 @@ test("timeline model: auto-collect, trim, split, reorder, speed, and delete guar
   const reordered = moveClip(sped, 2, 0);
   assert.equal(reordered.clips[0].id, splitRes.newClipId);
 
-  // Cannot delete the final remaining clip
+  // Deleting clips works all the way down to an empty timeline (0 clips)
   let oneLeft = deleteClip(reordered, reordered.clips[0].id);
   oneLeft = deleteClip(oneLeft, oneLeft.clips[0].id);
   assert.equal(oneLeft.clips.length, 1);
-  const stillOne = deleteClip(oneLeft, oneLeft.clips[0].id);
-  assert.equal(stillOne.clips.length, 1);
+  const empty = deleteClip(oneLeft, oneLeft.clips[0].id);
+  assert.equal(empty.clips.length, 0);
 });
 
 test("timeline model: one-click adopt for trim, hook, speed, audio, and replace", () => {
@@ -657,4 +658,132 @@ test("timeline model: isLastExportFresh and invalidateStaleLastExport clear last
     lastExport: { url: "/generated-videos/p/r/v/legacy.mp4", filename: "legacy.mp4" }
   });
   assert.equal(legacyCleared.lastExport, null);
+});
+
+test("regression: computeBgmPlaybackTime and timelineSignature handle loop=false, trimStart, and fade edits", () => {
+  const bgm = {
+    id: "bgm-1",
+    name: "loop.mp3",
+    url: "/v/bgm.mp3",
+    duration: 12,
+    trimStart: 2,
+    trimEnd: 7,
+    volume: 0.4,
+    fadeIn: 0.5,
+    fadeOut: 1.0,
+    loop: true,
+    duckRanges: []
+  };
+  assert.deepEqual(computeBgmPlaybackTime(bgm, 0), { ended: false, time: 2 });
+  assert.deepEqual(computeBgmPlaybackTime(bgm, 3.5), { ended: false, time: 5.5 });
+  assert.deepEqual(computeBgmPlaybackTime(bgm, 6), { ended: false, time: 3 });
+
+  const oneShot = { ...bgm, loop: false };
+  assert.deepEqual(computeBgmPlaybackTime(oneShot, 4), { ended: false, time: 6 });
+  assert.deepEqual(computeBgmPlaybackTime(oneShot, 5), { ended: true, time: 7 });
+  assert.equal(bgmGainAtTime(oneShot, 5.5, 10), 0);
+
+  const base = buildInitialTimeline([{ shotId: "A01", url: "/v/a01.mp4", durationSeconds: 8 }]);
+  const sigBase = timelineSignature(base.clips, bgm);
+  assert.notEqual(timelineSignature(base.clips, { ...bgm, fadeIn: 2.0 }), sigBase);
+  assert.notEqual(timelineSignature(base.clips, { ...bgm, fadeOut: 3.0 }), sigBase);
+  assert.notEqual(timelineSignature(base.clips, { ...bgm, loop: false }), sigBase);
+});
+
+test("regression: export on unsaved timeline persists lastExport and returns probed clips; octet-stream uploads work with allowlisted extension", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "te-reg-"));
+  const publicDir = path.join(root, "public");
+  const runDir = path.join(root, "runs", "p1", "r1");
+  const ns = ["p1", "r1", "V1"];
+  const videoRoot = path.join(publicDir, "generated-videos", ...ns);
+  await fs.mkdir(videoRoot, { recursive: true });
+  await fs.mkdir(runDir, { recursive: true });
+
+  try {
+    const srcVid = path.join(root, "clip.mp4");
+    const srcWav = path.join(root, "bgm.wav");
+    const codec = process.platform === "darwin" ? "h264_videotoolbox" : "libx264";
+    await execFileAsync("ffmpeg", [
+      "-y", "-f", "lavfi", "-i", "color=c=teal:s=320x180:d=1.5:r=25",
+      "-f", "lavfi", "-i", "sine=frequency=440:duration=1.5",
+      "-c:v", codec, "-b:v", "500k", "-pix_fmt", "yuv420p", "-c:a", "aac", srcVid
+    ]);
+    await execFileAsync("ffmpeg", [
+      "-y", "-f", "lavfi", "-i", "sine=frequency=220:duration=1.5", "-c:a", "pcm_s16le", srcWav
+    ]);
+
+    const manifest = {
+      latest: { "animationPlan:V1": "r1" },
+      artifacts: [{ artifactId: "animationPlan:V1", revision: "r1", status: "current", mediaNamespace: ns.join("/") }],
+      metadata: {}
+    };
+    const service = createTimelineEditorService({
+      store: {
+        readManifest: async () => manifest,
+        readArtifactContent: async () => ({ title: "未保存直接导出", productionStrategy: { targetAspectRatio: "16:9" } }),
+        runDirectory: () => runDir,
+        withRunLock: async (_p, _r, fn) => fn()
+      },
+      workspaces: null,
+      publicDir,
+      getConfig: () => ({ gemini: { enabled: false } }),
+      resolveTimelineReviewSetting: () => ({ provider: "Gemini", model: "gemini-4-hydrogen", thinkingLevel: "high" })
+    });
+
+    const ids = { projectId: "p1", runId: "r1", variantId: "V1", revision: "r1" };
+    // Simulate macOS/browser generic MIME type with valid extension
+    const vidB64 = (await fs.readFile(srcVid)).toString("base64");
+    const upVid = await service.request("upload-video", {
+      ...ids,
+      filename: "sample.mp4",
+      dataUrl: `data:application/octet-stream;base64,${vidB64}`
+    });
+    assert.equal(upVid.ok, true);
+
+    const wavB64 = (await fs.readFile(srcWav)).toString("base64");
+    const upBgm = await service.request("upload-bgm", {
+      ...ids,
+      filename: "music.wav",
+      dataUrl: `data:application/octet-stream;base64,${wavB64}`
+    });
+    assert.equal(upBgm.ok, true);
+
+    // Export directly without a prior save, with a deliberately overestimated duration (5s vs real 1.5s)
+    const exp = await service.request("export", {
+      ...ids,
+      clips: [{ id: "c1", shotId: upVid.clip.shotId, url: upVid.clip.url, sourceDuration: 5, trimStart: 0, trimEnd: 5, speed: 1, volume: 1 }],
+      bgm: { ...upBgm.bgm, fadeOut: 3.0 }
+    });
+    assert.equal(exp.ok, true);
+    assert.ok(Array.isArray(exp.clips) && exp.clips.length === 1);
+    assert.ok(exp.clips[0].sourceDuration < 2.0, "returned clip should carry real probed duration");
+
+    // Verify lastExport was persisted even though save was never called beforehand
+    const loaded = await service.request("load", ids);
+    assert.equal(loaded.timeline?.lastExport?.url, exp.export.url);
+    assert.equal(isLastExportFresh(loaded.timeline), true);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("regression: timeline CSS full-bleed overlay, hidden rules, and frontend interaction invariants", async () => {
+  const [teCss, scCss, teJs] = await Promise.all([
+    fs.readFile(new URL("../public/timeline-editor.css", import.meta.url), "utf8"),
+    fs.readFile(new URL("../public/storyboard-canvas.css", import.meta.url), "utf8"),
+    fs.readFile(new URL("../public/timeline-editor.js", import.meta.url), "utf8")
+  ]);
+
+  // Layout & overlay fixes
+  assert.match(teCss, /\.te-workspace\s*\{[\s\S]*?position:\s*absolute;[\s\S]*?inset:\s*0;/);
+  assert.doesNotMatch(teCss, /\.te-workspace\s*\{[\s\S]*?grid-column:\s*2;/);
+  assert.match(teCss, /\.te-workspace \[hidden\]\s*\{[\s\S]*?display:\s*none\s*!important;/);
+  assert.match(scCss, /\.sc-board:has\(>\s*\.te-workspace:not\(\[hidden\]\)\)\s*>\s*:is\(\.sc-head,\s*\.sc-rail,/);
+  assert.match(scCss, /body:has\(\.te-workspace:not\(\[hidden\]\)\)\s+\.director-agent-fab\s*\{\s*display:\s*none;\s*\}/);
+
+  // Playback precision, trim handle drag isolation, and inspector live-vs-commit separation
+  assert.doesNotMatch(teJs, /playhead\s*=\s*roundSec\(playhead\s*\+\s*dt\)/);
+  assert.match(teJs, /data-te-trim-drag="left"[\s\S]*?draggable="false"|draggable="false"[\s\S]*?data-te-trim-drag="left"/);
+  assert.match(teJs, /tracksCanvas\.addEventListener\("dragend"/);
+  assert.match(teJs, /container\.addEventListener\("change"/);
 });

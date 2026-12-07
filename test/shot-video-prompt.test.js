@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { WorkflowService } from "../src/workflow.js";
 import { NO_BACKGROUND_MUSIC_SENTENCE } from "../src/validation.js";
-import { isGoogleVideoPromptTarget, shotPrompt, shotPromptRetryPrompt, storyboardPrompt, storyboardPromptWithLockedDialogue, storyboardRetryPrompt } from "../src/storyboard-prompts.js";
+import { isGoogleVideoPromptTarget, shotPrompt, shotPromptFinalReviewPrompt, shotPromptRetryPrompt, storyboardPrompt, storyboardPromptWithLockedDialogue, storyboardRetryPrompt } from "../src/storyboard-prompts.js";
 import { storyboardReviewPrompt } from "../src/storyboard-review.js";
 import { shotVideoPromptViolations, singleShotPromptInput } from "../src/storyboard-workflow.js";
 import { storyboardShotCharacterNames } from "../public/storyboard-plan.js";
@@ -486,7 +486,7 @@ test("看图起草将画布连线对应的参考图发给写稿模型，带图�
     assert.match(request.frames[3].label,/参考图片.*两人站位参考/);
     assert.match(request.prompt,/站位参考.*相对位置和朝向.*反打时按新视线换算/);
     assert.match(request.prompt,/正常透视/);
-    assert.match(request.prompt,/首次出镜就写出图上可见的头相对于身体的大小/);
+    assert.match(request.prompt,/首次出镜及近景\/特写写出图上可见的头身比（头相对于身体的大小）/);
     assert.match(request.prompt,/视角决定摄影机高度、朝向/);
     assert.match(request.prompt,/窗台和下方墙面/);
     assert.ok(request.prompt.lastIndexOf("用户选定的视角决定") > request.prompt.indexOf("冻结输入："));
@@ -521,6 +521,12 @@ test("分镜与三类单镜写稿：闪回强视觉区分、正向舒展表情�
 
     const withCharImg = shotPrompt(singleShotPromptInput(plan, plan.shotPlan[0].shotId, { provider }), { referenceRoles: ["character"] });
     assert.match(withCharImg, /明确覆盖并舍弃 characterReferences 或 visibleAction/u);
+    assert.match(withCharImg, /架在头顶\/推于额前、露出双眼.*严禁笼统写成「戴墨镜」「戴护目镜」/u);
+
+    const withLocImg = shotPrompt(singleShotPromptInput(plan, plan.shotPlan[0].shotId, { provider }), { referenceRoles: ["location"] });
+    assert.match(withLocImg, /「场景参考」.*严禁把后墙窗\/门改写成侧墙.*旋转 90°/u);
+    assert.match(withLocImg, /最后一拍.*画框内.*可见.*(严禁把 continuityOut 里此刻位于画外的其他角色|不把画外角色或全屋总览硬塞进特写\/近景收尾)/u);
+    assert.match(prompt, /全三维运动轨迹（起点→3D路径→接触→终态）.*横向左↔右、纵深前↔后\/由远及近、垂直上↔下/u);
   }
 });
 
@@ -574,12 +580,39 @@ test("单镜提示词终审：自动/手动两步排雷、角色图与尾帧告�
   });
   assert.equal(requests.length, 3);
   assert.match(requests[1].prompt, /终稿审稿导演/u);
-  assert.match(requests[1].prompt, /原位光洁无该物.*场景地标/u);
-  assert.match(requests[1].prompt, /头像、照片、抱枕或幻想形象.*缺少该角色的角色参考图/u);
-  assert.match(requests[1].prompt, /性别与年龄感声线.*成年男声.*少女声/u);
-  assert.match(requests[1].prompt, /距离下一次切镜至少留 0\.3–0\.4 秒缓冲/u);
-  assert.match(requests[1].prompt, /≤1\.5 秒的超短拍.*匀出约 0\.5–0\.8 秒/u);
-  assert.match(requests[1].prompt, /绝不只往后挪 0\.2 秒/u);
+  assert.match(requests[1].prompt, /6 条视频模型通用物理与视觉法则/u);
+  assert.match(requests[1].prompt, /原位光洁无该物.*具体场景地标锚定/u);
+  assert.match(requests[1].prompt, /头像、照片、抱枕或幻想形象却缺少其角色参考图/u);
+  assert.match(requests[1].prompt, /性别与年龄感声线.*成年男声\/少女声\/幼童女声/u);
+  assert.match(requests[1].prompt, /中间拍距下次切镜留 ≥0\.3–0\.4 秒缓冲/u);
+  assert.match(requests[1].prompt, /≤1\.5 秒超短拍.*3–4 秒短拍.*匀出 0\.5–0\.8 秒/u);
+  assert.match(requests[1].prompt, /绝不只挪后 0\.2 秒/u);
+  assert.match(requests[1].prompt, /不同时叠戴两副眼部装备/u);
+  assert.match(requests[1].prompt, /眼镜\/护目镜佩戴位置（原本架在额前露出双眼就明确写清/u);
+  assert.match(requests[1].prompt, /正面朝向镜头清晰正显/u);
+  assert.match(requests[1].prompt, /清除 dialogue 之外用中文双引号“”编造的任何叹词或反应叫声/u);
+  assert.match(requests[1].prompt, /画外声源严禁出现画框角落坐标或画外物体\/家电外形词.*纯声学方向与质感描写/u);
+  assert.match(requests[1].prompt, /全三维轨迹体检.*横向（左↔右）、纵深（前↔后\/由远及近）、垂直（上↔下）还是斜向.*起拍初态（含门灯闭合\/熄灭态）→ 明确三维运动路径与经过参照物 → 接触受力 → 落点终态与附着物延续/u);
+  assert.match(requests[1].prompt, /场景图与防串景.*防房间旋转 90°/u);
+  assert.match(requests[1].prompt, /收尾只能概括最后一拍画框内实际可见的定格状态.*立刻删去画外内容/u);
+  assert.match(requests[1].prompt, /用大白话点名实际画面差异并建议先断开/u);
+  const noContinuityReviewPrompt = shotPromptFinalReviewPrompt(projected, validDraft, {
+    referenceRoles: ["character", "location", "image"],
+    referenceLabels: ["角色参考 · 流萤", "场景参考 · 星宝卧室", "参考图片 · A09-5.93s.png"]
+  });
+  assert.match(noContinuityReviewPrompt, /已拍到则不误报/u);
+  assert.match(noContinuityReviewPrompt, /点名所连场景参考图是空景图.*逐项点名本镜画内新增的具体物件或变化.*严禁照抄泛词示例/u);
+  assert.match(noContinuityReviewPrompt, /每个近景、特写或俯拍切镜拍是否显式锚定了本场景的地面\/墙面材质与主光来向/u);
+  assert.match(noContinuityReviewPrompt, /异地实景图并建议断开/u);
+  assert.match(noContinuityReviewPrompt, /严禁建议从不同地点的上一镜直接截带异地背景的整帧画面连进来/u);
+  assert.match(noContinuityReviewPrompt, /3\+ 跨空间连续搬运\/走位步骤/u);
+  assert.match(noContinuityReviewPrompt, /纯正向视觉词法则.*不外翻、不掀开.*未拆封闭合容器受压.*深V形塌坑.*仍散落前序碎屑或内容物/u);
+  const crossSceneShotPrompt = shotPrompt(projected, { referenceRoles: ["location", "image"] });
+  assert.match(crossSceneShotPrompt, /近景、特写或俯拍切镜拍也显式锚定本场景的地面\/墙面材质与主光来向.*禁止只写泛泛的「地板上」「地上」/u);
+  assert.match(crossSceneShotPrompt, /普通参考图片若来自其他场景.*严禁照抄原图背景/u);
+  assert.doesNotMatch(noContinuityReviewPrompt, /丢失毯子/u);
+  assert.match(requests[0].prompt, /画外声源只写声学方向与质感.*严禁写入画框角落坐标或画外家电\/物体外形词/u);
+  assert.match(requests[0].prompt, /严禁在 dialogue 与 soundDesign 之外用中文双引号“”编造原分镜没有的人声台词或叹词/u);
   assert.equal(requests[1].frames.length, 2);
   assert.match(requests[2].prompt, /确定性校验拦下了/u);
   assert.equal(autoResult.initialVideoPrompt, validDraft);
@@ -587,4 +620,48 @@ test("单镜提示词终审：自动/手动两步排雷、角色图与尾帧告�
   assert.equal(autoResult.finalReview.applied, true);
   assert.equal(autoResult.finalReview.fixedCount, 1);
   assert.deepEqual(autoResult.finalReview.connectionWarnings, ["建议先断开上一镜尾帧再生成视频"]);
+
+  // 3) 独立终审阶段 shotVideoPromptReview：起草用 hydrogen medium，终审自动降档为 hydrogen low，且支持单独覆盖
+  const splitRequests = [];
+  const splitAnswers = [
+    { videoPrompt: validDraft },
+    { auditChecklist: [{ dimension: "参考图视觉对齐", status: "pass", detail: "通过" }], connectionWarnings: [], videoPrompt: validPolished },
+    { auditChecklist: [{ dimension: "参考图视觉对齐", status: "pass", detail: "通过" }], connectionWarnings: [], videoPrompt: validPolished }
+  ];
+  const splitWorkflow = new WorkflowService({
+    clients: {
+      Gemini: {
+        async requestCompletion(request) {
+          splitRequests.push(request);
+          return { content: JSON.stringify(splitAnswers.shift()), finishReason: "stop" };
+        }
+      }
+    },
+    stageDefaults: {
+      animationPlan: { provider: "Gemini", model: "gemini-4-neon", thinkingLevel: "high", maxCompletionTokens: 32768 },
+      shotVideoPrompt: { provider: "Gemini", model: "gemini-4-hydrogen", thinkingLevel: "medium", maxCompletionTokens: 32768 },
+      shotVideoPromptReview: { provider: "Gemini", model: "gemini-4-hydrogen", thinkingLevel: "low", maxCompletionTokens: 32768 }
+    }
+  });
+  const splitAuto = await splitWorkflow.createShotVideoPrompt({
+    plan, shotId, planDigest: "digest", target: TARGET, enableFinalReview: true
+  });
+  assert.equal(splitRequests.length, 2);
+  assert.equal(splitRequests[0].model, "gemini-4-hydrogen");
+  assert.equal(splitRequests[0].thinkingLevel, "medium");
+  assert.equal(splitRequests[1].model, "gemini-4-hydrogen");
+  assert.equal(splitRequests[1].thinkingLevel, "low");
+  assert.equal(splitAuto.writer.thinkingLevel, "medium");
+  assert.equal(splitAuto.finalReview.reviewer.thinkingLevel, "low");
+
+  const splitManual = await splitWorkflow.reviewShotVideoPrompt({
+    plan, shotId, planDigest: "digest", target: TARGET, draftPrompt: validDraft,
+    modelOverrides: {
+      shotVideoPromptReview: { provider: "Gemini", model: "gemini-4-carbon", thinkingLevel: "medium" }
+    }
+  });
+  assert.match(storyboardPrompt({ durationWindow: { min: 30, max: 45 }, targetDurationSeconds: 36, targetAspectRatio: "16:9", fullStory: {} }), /交代事项或日常嘱托拍中.*不改动上游逐字台词.*手部生活小动作与自然眼神过渡/u);
+  assert.equal(splitRequests[2].model, "gemini-4-carbon");
+  assert.equal(splitRequests[2].thinkingLevel, "medium");
+  assert.equal(splitManual.reviewer.model, "gemini-4-carbon");
 });

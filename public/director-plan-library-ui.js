@@ -17,6 +17,7 @@ export function createPlanLibraryUi({
   prompt = (msg) => (typeof window !== "undefined" && typeof window.prompt === "function" ? window.prompt(msg) : ""),
   prepareImageFile = null,
   prepareAudioFile = null,
+  extractEngineFromFile = null,
   withModelOverrides = (body) => body,
   fetcher = (...args) => fetch(...args)
 }) {
@@ -32,6 +33,7 @@ export function createPlanLibraryUi({
   let disableMemes = false;
   let disableStyleBible = false;
   let styleBiblePresets = [];
+  let storyEngineCount = 0;
   let saving = false;
   try {
     series = localStorage.getItem("directorPlanSeries") || series;
@@ -111,6 +113,7 @@ export function createPlanLibraryUi({
         },
         prepareImageFile,
         prepareAudioFile,
+        extractEngineFromFile,
         withModelOverrides,
         confirm
       })
@@ -137,9 +140,13 @@ export function createPlanLibraryUi({
       seriesMeta = result.meta && typeof result.meta === "object" ? result.meta : {};
       seriesStyleBibles = result.styleBibles && typeof result.styleBibles === "object" ? result.styleBibles : {};
       styleBiblePresets = Array.isArray(result.styleBiblePresets) ? result.styleBiblePresets : [];
+      if (Number.isFinite(Number(result.storyEngineCount))) {
+        storyEngineCount = Math.max(0, Number(result.storyEngineCount));
+      }
       const currentMeta = seriesMeta[series] || {};
       drawer?.setSeriesProfile(currentMeta.profile || null);
       drawer?.setStyleBibleInfo(seriesStyleBibles[series] || null, styleBiblePresets);
+      drawer?.setStoryEngineCount?.(storyEngineCount);
       options();
       drawHeaderButton();
       drawer?.refreshIfOpen();
@@ -497,6 +504,9 @@ export function createPlanLibraryUi({
         return false;
       await accept();
       return true;
+    },
+    openEngineDraft(engineData) {
+      drawer?.openEngineDraft?.(engineData);
     },
     clear() {
       offers = [];

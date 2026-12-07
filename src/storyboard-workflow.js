@@ -223,15 +223,17 @@ export async function createStoryboardPlan(workflow, input, { storyEntry = null 
   // 参考视频的 Run 选中剧本格式的主题变体时（2026-10-24）同理：台词逐字来自那篇剧本。
   const dialogueLocked = storyEntry?.storySource?.storyMode === STORY_MODE_FULL_TEXT || isScriptVariant(input.variant);
   const settings = workflow.resolveStage("animationPlan", input);
+  const reviewSettings = resolveStoryboardEditorialStageSettings(workflow, input);
   let design, initialReview = null, finalReview = null, repairs = [], guidance = [];
   if (!workflow.hasLiveClient) {
     design = mockStoryboardDesign(projected);
     guidance = ["演示模式：未进行真实 AI 分镜审查或修订。"];
   } else {
     workflow.assertStageClient(settings, "自主分镜");
+    workflow.assertStageClient(reviewSettings, "分镜审阅与修订");
     const boundaryErrors = (value) => fixedCharacterBoundaryErrors(value, projected, visualGuardrails);
     design = await call(workflow, settings, "storyboardDesign", (dialogueLocked ? storyboardPromptWithLockedDialogue : storyboardPrompt)(projected), value => ensureStoryboardDesign(value, projected, { extraErrors: boundaryErrors }), { telemetry: calls, responseSchema: STORYBOARD_DESIGN_RESPONSE_SCHEMA, onStep });
-    initialReview = await call(workflow, settings, "storyboardReview", storyboardReviewPrompt({ input: projected, plan: design }), value => validateStoryboardReview(value, { input: projected, plan: design }), { telemetry: calls, onStep, ...STORYBOARD_REVIEW_CALL_OPTIONS });
+    initialReview = await call(workflow, reviewSettings, "storyboardReview", storyboardReviewPrompt({ input: projected, plan: design }), value => validateStoryboardReview(value, { input: projected, plan: design }), { telemetry: calls, onStep, ...STORYBOARD_REVIEW_CALL_OPTIONS });
     guidance.push(...initialReview.guidance);
     if (initialReview.items.length) {
       const context = { input: projected, plan: design, items: initialReview.items, keptContent: [
@@ -239,7 +241,7 @@ export async function createStoryboardPlan(workflow, input, { storyEntry = null 
         "保留片段时长、beat 结构、全片角色名单、说话人与来源；逐拍可补登同场已在构图中可见的角色，合理简写只给引导。",
         ...(dialogueLocked ? [STORYBOARD_LOCKED_DIALOGUE_KEPT_CONTENT] : []), ...initialReview.strengths
       ] };
-      const merged = await call(workflow, settings, "storyboardRevision", storyboardRevisionPrompt(context), value => {
+      const merged = await call(workflow, reviewSettings, "storyboardRevision", storyboardRevisionPrompt(context), value => {
         const result = applyEditorial(value, context);
         // 诊断带 code + 指针，否则这一档的重试只能原样重发。判据逐字未改。
         if (result.errors.length) throw new OutputContractError(result.errors.join("；"), result.errors.map(reason => ({ code: "STORYBOARD_REVISION_INVALID", path: "/repairs", reason })));
@@ -252,7 +254,7 @@ export async function createStoryboardPlan(workflow, input, { storyEntry = null 
       repairs = merged.rows;
       guidance.push(...repairs.map(row => row.note));
       if (repairs.some(row => row.status === "applied")) {
-        finalReview = await call(workflow, settings, "storyboardReviewFinal", storyboardReviewPrompt({ input: projected, plan: design }), value => validateStoryboardReview(value, { input: projected, plan: design }), { telemetry: calls, onStep, ...STORYBOARD_REVIEW_CALL_OPTIONS });
+        finalReview = await call(workflow, reviewSettings, "storyboardReviewFinal", storyboardReviewPrompt({ input: projected, plan: design }), value => validateStoryboardReview(value, { input: projected, plan: design }), { telemetry: calls, onStep, ...STORYBOARD_REVIEW_CALL_OPTIONS });
         guidance.push(...finalReview.guidance);
       }
     }
@@ -271,8 +273,16 @@ export async function createStoryboardPlan(workflow, input, { storyEntry = null 
   };
   ensureStoryboardPlan(plan, projected);
   for (const reference of characterReferencePrompts) ensureCharacterReferenceMatchesBoundary(reference, visualGuardrails);
+  const reviewDiffers = reviewSettings.provider !== settings.provider
+    || reviewSettings.model !== settings.model
+    || (reviewSettings.thinkingLevel || "") !== (settings.thinkingLevel || "");
   return { animationPlan: plan, metadata: { storyboard: {
     version: STORYBOARD_PLAN_VERSION, provider: settings.provider, model: settings.model,
+    ...(reviewDiffers ? {
+      reviewProvider: reviewSettings.provider,
+      reviewModel: reviewSettings.model,
+      ...(reviewSettings.thinkingLevel ? { reviewThinkingLevel: reviewSettings.thinkingLevel } : {})
+    } : {}),
     // 服务端拦过一次就必须说出来，不能让用户以为模型一次就写对了。
     providerCalls: calls.reduce((total, row) => total + row.providerCalls, 0),
     calls,
@@ -442,10 +452,24 @@ function demoShotVideoPrompt(projected) {
     + (projected.backgroundMusicMode === "none" ? `\n${NO_BACKGROUND_MUSIC_SENTENCE}` : "");
 }
 
+function resolveStoryboardEditorialStageSettings(workflow, input) {
+  const hasReviewOverride = Boolean(input?.modelOverrides?.storyboardEditorial || input?.modelSelection?.storyboardEditorial);
+  const useReviewStage = workflow.hasExplicitStoryboardEditorialDefault !== false || hasReviewOverride;
+  return workflow.resolveStage(useReviewStage ? "storyboardEditorial" : "animationPlan", input);
+}
+
 function resolveShotVideoPromptStageSettings(workflow, input) {
   const hasShotPromptOverride = Boolean(input?.modelOverrides?.shotVideoPrompt || input?.modelSelection?.shotVideoPrompt);
   const useShotPromptStage = workflow.hasExplicitShotVideoPromptDefault !== false || hasShotPromptOverride;
   return workflow.resolveStage(useShotPromptStage ? "shotVideoPrompt" : "animationPlan", input);
+}
+
+function resolveShotVideoPromptReviewStageSettings(workflow, input) {
+  const hasReviewOverride = Boolean(input?.modelOverrides?.shotVideoPromptReview || input?.modelSelection?.shotVideoPromptReview);
+  if (workflow.hasExplicitShotVideoPromptReviewDefault !== false || hasReviewOverride) {
+    return workflow.resolveStage("shotVideoPromptReview", input);
+  }
+  return resolveShotVideoPromptStageSettings(workflow, input);
 }
 
 function shotPromptReferenceFrames(images = []) {
@@ -540,10 +564,10 @@ export async function reviewSingleShotPrompt(workflow, input) {
   const draftPrompt = String(input?.draftPrompt || "").trim();
   if (!draftPrompt) throw new InputError("请先填写或生成本镜提示词后再进行终审。");
   const projected = singleShotPromptInput(plan, shotId, target, input.styleBible);
-  const settings = resolveShotVideoPromptStageSettings(workflow, input);
+  const settings = resolveShotVideoPromptReviewStageSettings(workflow, input);
   const images = input.referenceImages || [];
   if (images.length && workflow.hasLiveClient && settings.provider === "DeepSeek") {
-    throw new InputError("本镜连接了参考图。请在模型设置中为「单镜视频提示词」选择支持图片输入的写稿模型。");
+    throw new InputError("本镜连接了参考图。请在模型设置中为「单镜提示词终审」选择支持图片输入的模型。");
   }
   const frames = shotPromptReferenceFrames(images);
   const referenceRoles = images.map(image => image.role);

@@ -838,6 +838,16 @@ test("topicsContext 精简超长圣经、过滤参考音色、轮换梗库并把
   assert.equal(listB[0].name, "系列梗-00");
   assert.notDeepEqual(listA.map(m => m.name), listB.map(m => m.name), "未使用梗应在轮换中切换");
   const unionNames = new Set([...listA, ...listB].map(m => m.name));
+
+  // onlyPinnedMemes=true（选题降噪默认模式）：未置顶时不灌入外部梗，置顶时仅注入置顶梗
+  const ctxCleanNoPin = lib.topicsContext(series, { onlyPinnedMemes: true });
+  assert.equal(ctxCleanNoPin.counts.meme, 25);
+  assert.equal(ctxCleanNoPin.prompt.includes("## 本系列可用梗素材"), false);
+  const ctxCleanWithPin = lib.topicsContext(series, { pinnedMemeIds: [pinnedId], onlyPinnedMemes: true });
+  const pinnedOnlyList = extractMemes(ctxCleanWithPin.prompt);
+  assert.equal(pinnedOnlyList.length, 1);
+  assert.equal(pinnedOnlyList[0].name, "系列梗-00");
+  assert.equal(pinnedOnlyList[0].pinned, true);
   assert.ok(unionNames.size > 18, "跨批次应能覆盖原本被截断的旧梗");
 
   // context() 用于 draft：剥离末尾长范例剧本以防锚死不同题材的新故事，保留定位/红线/分场规范与 SQLite 原文；梗按需点名注入并放在圣经之后
@@ -861,6 +871,35 @@ test("topicsContext 精简超长圣经、过滤参考音色、轮换梗库并把
   assert.ok(draftBibleIdx > 0 && draftMemeIdx > draftBibleIdx, "draft 中点名梗素材应放在风格参考之后");
   assert.ok(lib.getStyleBible(series).content.includes("示范剧本甲长段落"), "SQLite 原始圣经保持完整未修改");
   assert.equal(buildStyleBibleDraftGuide(BUILTIN_STYLE_BIBLE_PRESETS[0]), BUILTIN_STYLE_BIBLE_PRESETS[0].content);
+
+  // 风格圣经按当前系列角色名单自动提纯：过滤无关剧组角色小传，释放预算给喜剧语法与本班底化学反应
+  const multiCastBible = [
+    "1. 系列定位\n高反差轻喜剧。",
+    "2. 常驻角色小传与人设边界",
+    "刃（星核猎手班底）（冷面猫奴）\n反差魅力：表面酷哥实则双标护猫。\nOOC 红线：绝不写成话痨。",
+    "星宝 / 小星（星核猎手班底）（直球幼崽）\n反差魅力：奶音直球拿捏长辈。\nOOC 红线：绝不写成恶意熊孩子。",
+    "哥伦比娅 / 小鸽子 / 月神（愚人众班底）（天然黑吃货）\n反差魅力：高冷月神实则吃货。\nOOC 红线：绝不大喊大叫。",
+    "桑多涅（愚人众班底）（易燃傲娇）\n反差魅力：嘴硬心软一秒炸毛。\nOOC 红线：保留傲娇底色。",
+    "3. 叙事与喜剧推进机制\n四拍微喜剧弧光与回旋镖闭环。"
+  ].join("\n");
+  const filteredForHsr = buildStyleBibleTopicsGuide(
+    { title: "跨班底圣经", content: multiCastBible, enabled: true },
+    { characterNames: ["星", "刃"] }
+  );
+  assert.ok(filteredForHsr.includes("刃（星核猎手班底）"));
+  assert.ok(filteredForHsr.includes("星宝 / 小星"));
+  assert.ok(!filteredForHsr.includes("哥伦比娅"), "应过滤掉无关剧组的角色小传");
+  assert.ok(!filteredForHsr.includes("桑多涅"), "应过滤掉无关剧组的角色小传");
+  assert.ok(filteredForHsr.includes("叙事与喜剧推进机制"));
+
+  const filteredForOriginal = buildStyleBibleDraftGuide(
+    { title: "跨班底圣经", content: multiCastBible, enabled: true },
+    { characterNames: ["阿岚", "小满"] }
+  );
+  assert.ok(!filteredForOriginal.includes("哥伦比娅"));
+  assert.ok(!filteredForOriginal.includes("刃（星核猎手班底）"));
+  assert.ok(filteredForOriginal.includes("独立角色班底"));
+  assert.ok(filteredForOriginal.includes("叙事与喜剧推进机制"));
 
   // context() 用于 turn：保留角色小传、对白与禁区红线（只剥离末尾示范剧本）且纯剧情对话不自动附人物资料图
   const turnCtx = lib.context(series, { creatorContext, media: [], userInput: { freeText: "流萤出场", answers: [] } }, true, { mode: "turn" });
@@ -992,5 +1031,21 @@ test("topic_history 跨会话持久去重、草稿保护、滚动上限与 topic
   const ctx = reopened.topicsContext(series);
   assert.deepEqual([...ctx.characterNames].sort(), ["刃", "流萤", "银狼"]);
   assert.equal(ctx.recentTopics.length, 5);
-  assert.match(ctx.prompt, /已拍过的历史样本.*禁止照搬或换名翻拍/u);
+  assert.match(ctx.prompt, /已拍标杆.*不要换名复刻旧桥段/u);
+
+  // 角色 terms 里点名提到的宠物/同伴（如「芝麻酥」）在过滤风格圣经角色小传时必须保留，不被误删
+  await reopened.save({ series, kind: "character", subject: "刃", facet: "性格", detail: "极度护短肥猫芝麻酥", terms: ["芝麻酥", "刀哥"] });
+  reopened.setStyleBible({
+    series,
+    styleBible: {
+      title: "45集圣经",
+      content: "1. 系列定位\n轻喜剧反差。\n2. 常驻角色小传与人设边界\n刃（冷面猫奴）\n反差魅力：嘴硬护猫。\n芝麻酥（物理法则破坏者）\n反差魅力：体重堪比铅块，唯独在刃面前轻盈。\n陌生客串（无关角色）\n反差魅力：不应保留。",
+      enabled: true
+    }
+  });
+  const petTopicsCtx = reopened.topicsContext(series, { onlyPinnedMemes: true });
+  assert.match(petTopicsCtx.prompt, /芝麻酥（物理法则破坏者）.*体重堪比铅块/su, "挂在角色 terms 中的宠物小传必须完整保留进选题圣经");
+  assert.doesNotMatch(petTopicsCtx.prompt, /陌生客串（无关角色）/u);
+  const petTurnCtx = reopened.context(series, { creatorContext: { fixedCharacter: "" }, media: [], userInput: { freeText: "刃抱猫", answers: [] } }, false, { mode: "turn" });
+  assert.match(petTurnCtx.prompt, /芝麻酥（物理法则破坏者）.*体重堪比铅块/su, "挂在角色 terms 中的宠物小传必须保留进规划/成稿圣经");
 });

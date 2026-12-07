@@ -204,7 +204,7 @@ export function timelineSignature(clips = [], bgm = null) {
   const layout = computeTimelineLayout(clips);
   const clipPart = layout.clips.map((c) => `${c.shotId}:${c.url}:${c.trimStart}-${c.trimEnd}@${c.speed}x:${c.volume}`).join("|");
   const bgmPart = bgm?.url
-    ? `${bgm.url}:${bgm.trimStart}-${bgm.trimEnd}:${bgm.volume}:${(bgm.duckRanges || []).map((d) => `${d.start}-${d.end}@${d.gain}`).join(",")}`
+    ? `${bgm.url}:${bgm.trimStart}-${bgm.trimEnd}:${bgm.volume}:${roundSec(bgm.fadeIn ?? 0.4)}:${roundSec(bgm.fadeOut ?? 1.2)}:${bgm.loop !== false ? 1 : 0}:${(bgm.duckRanges || []).map((d) => `${d.start}-${d.end}@${d.gain}`).join(",")}`
     : "no-bgm";
   return `${clipPart}#${bgmPart}`;
 }
@@ -246,8 +246,22 @@ export function findClipAtTimelineTime(clips = [], timeSec = 0) {
   return { clip: last, index: layoutClips.length - 1, timelineTime: totalDuration, sourceTime: last.trimEnd };
 }
 
+export function computeBgmPlaybackTime(bgm, timelineTime = 0) {
+  if (!bgm) return { ended: true, time: 0 };
+  const t = Math.max(0, Number(timelineTime) || 0);
+  const start = Math.max(0, Number(bgm.trimStart) || 0);
+  const end = Math.max(start + 0.5, Number(bgm.trimEnd) || Number(bgm.duration) || 60);
+  const span = Math.max(0.5, end - start);
+  if (bgm.loop === false && t >= span) {
+    return { ended: true, time: roundSec(end) };
+  }
+  const local = bgm.loop !== false ? (t % span) : t;
+  return { ended: false, time: roundSec(start + local) };
+}
+
 export function bgmGainAtTime(bgm, timelineTime = 0, totalDuration = 0) {
   if (!bgm) return 0;
+  if (computeBgmPlaybackTime(bgm, timelineTime).ended) return 0;
   let gain = clamp(bgm.volume ?? 0.28, 0, 1.5);
   const t = Math.max(0, Number(timelineTime) || 0);
   if (bgm.fadeIn > 0 && t < bgm.fadeIn) {
@@ -403,7 +417,6 @@ export function moveClip(timeline, fromIndex, toIndex) {
 
 export function deleteClip(timeline, clipId) {
   const next = cloneTimeline(timeline);
-  if (next.clips.length <= 1) return next; // Never leave timeline completely empty via single delete
   next.clips = next.clips.filter((c) => c.id !== clipId);
   return next;
 }

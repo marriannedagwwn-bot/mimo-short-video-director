@@ -508,6 +508,7 @@ const routes = {
   // 故事规划助手（2026-11-29）：渐进剧作共创与成稿，同步运行并统计用量，不签发 Artifact。
   "/api/director-agent/plan/topics": (body) => workflow.createDirectorPlanTopics(body),
   "/api/director-agent/plan/library/meme-research": (body) => workflow.researchDirectorPlanMeme(body),
+  "/api/director-agent/plan/engines/extract": (body, { originalVideos, planSession } = {}) => workflow.extractDirectorPlanStoryEngine(body, originalVideos, planSession),
   "/api/director-agent/plan/turn": (body, { originalVideos, planSession } = {}) => workflow.createDirectorPlanTurn(body, originalVideos, planSession),
   "/api/director-agent/plan/draft": (body, { originalVideos, planSession } = {}) => workflow.createDirectorPlanDraft(body, originalVideos, planSession),
   // 一句话修改（2026-10-11）：按用户在导演助手里说的原话写修改稿。**只出修改稿，不签发任何东西**；
@@ -1405,7 +1406,7 @@ function animationPlanTaskDefinition({ projectId, runId, input }) {
     artifactId,
     artifactType: "animationPlan",
     dependencyIds,
-    modelStages: ["animationPlan"],
+    modelStages: ["animationPlan", "storyboardEditorial"],
     rawInput: input,
     createMediaNamespace: true,
     contentForArtifact: (value) => normalizeAnimationPlanTaskResponse(value).animationPlan,
@@ -2038,7 +2039,9 @@ function shotVideoPromptTaskDefinition({ projectId, runId, input }) {
   return artifactRouteTaskDefinition({
     projectId, runId, kind: "shotVideoPrompt", pool: "workflow",
     artifactId: storyboardPromptArtifactId(variantId, shotId), artifactType: "shotVideoPrompt",
-    dependencyIds: [planArtifactId], modelStages: ["shotVideoPrompt"], rawInput: input,
+    dependencyIds: [planArtifactId],
+    modelStages: input.enableFinalReview === true ? ["shotVideoPrompt", "shotVideoPromptReview"] : ["shotVideoPrompt"],
+    rawInput: input,
     prepareInput: async (run) => {
       const entry = requireCurrentArtifact(run, planArtifactId);
       assertCompatibleProductionContext(input.productionContext, { projectId, runId, entry });
@@ -3097,6 +3100,24 @@ const server = http.createServer(async (request, response) => {
     if (url.pathname === "/api/director-agent/plan/series/style-bible" && request.method === "POST") {
       return json(response, 200, { ok: true, ...directorPlanLibrary.setStyleBible(await readJson(request)) });
     }
+    if (url.pathname === "/api/director-agent/plan/engines" && request.method === "GET") {
+      const series = planSeries(url.searchParams.get("series") || "默认系列");
+      const includeArchived = url.searchParams.get("includeArchived") === "1";
+      const engines = directorPlanLibrary.storyEngines(series, { includeArchived });
+      return json(response, 200, { ok: true, series, engines });
+    }
+    if (url.pathname === "/api/director-agent/plan/engines/save" && request.method === "POST") {
+      return json(response, 200, { ok: true, ...directorPlanLibrary.saveStoryEngine(await readJson(request)) });
+    }
+    if (url.pathname === "/api/director-agent/plan/engines/status" && request.method === "POST") {
+      return json(response, 200, { ok: true, ...directorPlanLibrary.setStoryEngineStatus(await readJson(request)) });
+    }
+    if (url.pathname === "/api/director-agent/plan/engines/delete" && request.method === "POST") {
+      return json(response, 200, { ok: true, ...directorPlanLibrary.deleteStoryEngine(await readJson(request)) });
+    }
+    if (url.pathname === "/api/director-agent/plan/engines/restore-seeds" && request.method === "POST") {
+      return json(response, 200, { ok: true, ...directorPlanLibrary.restoreSeedStoryEngines() });
+    }
     if (url.pathname === "/api/director-agent/plan/library/items" && request.method === "GET") {
       const series = planSeries(url.searchParams.get("series"));
       const items = directorPlanLibrary.items(series, url.searchParams.get("includeArchived") === "1", {
@@ -3206,7 +3227,7 @@ const server = http.createServer(async (request, response) => {
       });
       return json(response, 200, { ok: true });
     }
-    if (request.method === "POST" && ["/api/director-agent/plan/turn", "/api/director-agent/plan/draft"].includes(url.pathname)
+    if (request.method === "POST" && ["/api/director-agent/plan/turn", "/api/director-agent/plan/draft", "/api/director-agent/plan/engines/extract"].includes(url.pathname)
         && request.headers["x-director-plan-session"]) {
       const input = await readJson(request);
       if (!Array.isArray(input?.media)) throw new InputError("缺少故事规划附件清单");
@@ -3219,7 +3240,7 @@ const server = http.createServer(async (request, response) => {
       );
       return json(response, 200, { ok: true, mode: workflow.mode, result, usage });
     }
-    if (request.method === "POST" && ["/api/director-agent/plan/turn", "/api/director-agent/plan/draft"].includes(url.pathname)
+    if (request.method === "POST" && ["/api/director-agent/plan/turn", "/api/director-agent/plan/draft", "/api/director-agent/plan/engines/extract"].includes(url.pathname)
         && /^multipart\/form-data(?:;|$)/i.test(request.headers["content-type"] || "")) {
       const { result, usage } = await withDirectorPlanUpload(request, (body, originalVideos) =>
         runWithRequestAbort(request, response, () =>
@@ -3381,7 +3402,9 @@ function stageDefaultsFor(provider, config) {
     storyCandidateRevision: stageSetting(provider, pickModel("storyCandidateRevision", source.variantsModel || source.model), source.variantsMaxCompletionTokens || source.maxCompletionTokens, pickExtra("storyCandidateRevision")),
     fullStory: stageSetting(provider, pickModel("fullStory", source.storyModel || source.model), source.storyMaxCompletionTokens || source.maxCompletionTokens, pickExtra("fullStory")),
     animationPlan: stageSetting(provider, pickModel("animationPlan", source.animationModel || source.storyModel || source.model), source.animationMaxCompletionTokens || source.maxCompletionTokens, pickExtra("animationPlan")),
+    storyboardEditorial: stageSetting(provider, pickModel("storyboardEditorial", source.animationModel || source.storyModel || source.model), source.animationMaxCompletionTokens || source.maxCompletionTokens, pickExtra("storyboardEditorial")),
     shotVideoPrompt: stageSetting(provider, pickModel("shotVideoPrompt", source.animationModel || source.storyModel || source.model), source.animationMaxCompletionTokens || source.maxCompletionTokens, pickExtra("shotVideoPrompt")),
+    shotVideoPromptReview: stageSetting(provider, pickModel("shotVideoPromptReview", source.animationModel || source.storyModel || source.model), source.animationMaxCompletionTokens || source.maxCompletionTokens, pickExtra("shotVideoPromptReview")),
     characterReference: stageSetting(provider, pickModel("characterReference", source.characterReferenceModel || source.videoModel || source.model), source.characterReferenceMaxCompletionTokens || source.maxCompletionTokens, pickExtra("characterReference")),
     // 剧情体检沿用剧情阶段的 provider。它是纯文本阶段（不在 requiresMediaModel 里），
     // 用户随时可以按阶段 override 换成别家。
@@ -3429,6 +3452,13 @@ function stageDefaultsFor(provider, config) {
       pickModel("storyPlanner", source.model),
       Math.max(Number(source.maxCompletionTokens) || 0, 32768),
       pickExtra("storyPlanner")
+    ),
+    // 剧情终审精修（2026-12-07）：与故事规划初稿解耦，独立使用轻量模型按清单做防穿帮终审。
+    storyPlannerReview: stageSetting(
+      provider,
+      pickModel("storyPlannerReview", source.model),
+      Math.max(Number(source.maxCompletionTokens) || 0, 32768),
+      pickExtra("storyPlannerReview")
     ),
     // 剪辑 AI 审片（2026-11-29）：画布剪辑器内对完整粗剪成片做时间轴优化诊断，默认 Gemini 4 Hydrogen High。
     timelineReview: stageSetting(
@@ -4023,20 +4053,25 @@ function shotVideoHistoryVideos(content) {
   return Array.isArray(result.videos) && result.videos.length ? result.videos : result.outputUrl ? [result] : [];
 }
 
-async function shotVideoFileAvailable(outputUrl, planLineage) {
-  if (!outputUrl || !planLineage?.mediaNamespace || !planLineage.contentDigest) return false;
+async function shotVideoFileInfo(outputUrl, planLineage) {
+  if (!outputUrl || !planLineage?.mediaNamespace || !planLineage.contentDigest) return { available: false, sizeBytes: 0 };
   try {
     const segments = planLineage.mediaNamespace.split("/").map((segment) => safeIdentifier(segment, "mediaNamespace"));
-    await resolveTrustedGeneratedVideoPath({
+    const resolvedPath = await resolveTrustedGeneratedVideoPath({
       outputUrl,
       videoOutputRoot: path.join(publicDir, "generated-videos", ...segments),
       videoPublicBasePath: `/generated-videos/${segments.join("/")}`,
       expectedFilenamePrefix: `${safeIdentifier(planLineage.revision, "planRevision")}-${planLineage.contentDigest.slice(0, 12)}`
     });
-    return true;
+    const stat = await fs.stat(resolvedPath);
+    return { available: true, sizeBytes: Number(stat.size) || 0 };
   } catch {
-    return false;
+    return { available: false, sizeBytes: 0 };
   }
+}
+
+async function shotVideoFileAvailable(outputUrl, planLineage) {
+  return (await shotVideoFileInfo(outputUrl, planLineage)).available;
 }
 
 function shotVideoRestoreReason(blocker, variantId) {
@@ -4073,6 +4108,39 @@ async function shotVideoHistory(body = {}) {
     if (entry.latest) {
       shot.currentRevision = entry.lineage.revision;
       shot.dependents = entry.dependents.filter((id) => id.startsWith(prefix)).map((id) => id.slice(prefix.length));
+      if (entry.content?.status === "ready") {
+        const selectedIndex = Number.isInteger(Number(entry.content.selectedIndex)) ? Number(entry.content.selectedIndex) : 0;
+        const latestVideos = [];
+        for (const [index, video] of shotVideoHistoryVideos(entry.content).entries()) {
+          const outputUrl = String(video?.outputUrl || video?.url || "");
+          if (!outputUrl) continue;
+          const fileInfo = await shotVideoFileInfo(outputUrl, planLineage);
+          if (!fileInfo.available) continue;
+          latestVideos.push({
+            index,
+            outputUrl,
+            provider: video.provider || entry.content.result?.provider || "",
+            model: video.model || entry.content.result?.model || "",
+            resolution: typeof video.resolution === "string" ? video.resolution : (typeof entry.content.result?.resolution === "string" ? entry.content.result.resolution : ""),
+            ...(video.aspectRatio ? { aspectRatio: video.aspectRatio } : {}),
+            measuredWidth: Number(video.measuredWidth) || 0,
+            measuredHeight: Number(video.measuredHeight) || 0,
+            measuredDurationSeconds: Number(video.measuredDurationSeconds) || 0,
+            sizeBytes: Number(video.sizeBytes) || fileInfo.sizeBytes,
+            generatedAt: video.generatedAt || entry.content.result?.generatedAt || "",
+            ...(video.upscale ? { upscale: video.upscale } : {}),
+            available: true
+          });
+        }
+        if (latestVideos.length) {
+          shot.latest = {
+            revision: entry.lineage.revision,
+            createdAt: entry.lineage.createdAt,
+            selectedIndex,
+            videos: latestVideos
+          };
+        }
+      }
       continue;
     }
     if (!entry.lineage.dependencies.some((dependency) => dependency.artifactId === planId && dependency.revision === planLineage.revision)) continue;
@@ -4082,18 +4150,21 @@ async function shotVideoHistory(body = {}) {
     for (const [index, video] of shotVideoHistoryVideos(entry.content).entries()) {
       const outputUrl = String(video?.outputUrl || video?.url || "");
       if (!outputUrl) continue;
+      const fileInfo = await shotVideoFileInfo(outputUrl, planLineage);
       videos.push({
         index,
         outputUrl,
         provider: video.provider || entry.content.result?.provider || "",
         model: video.model || entry.content.result?.model || "",
-        resolution: typeof video.resolution === "string" ? video.resolution : "",
+        resolution: typeof video.resolution === "string" ? video.resolution : (typeof entry.content.result?.resolution === "string" ? entry.content.result.resolution : ""),
         ...(video.aspectRatio ? {aspectRatio:video.aspectRatio} : {}),
         measuredWidth: Number(video.measuredWidth) || 0,
         measuredHeight: Number(video.measuredHeight) || 0,
         measuredDurationSeconds: Number(video.measuredDurationSeconds) || 0,
+        sizeBytes: Number(video.sizeBytes) || fileInfo.sizeBytes,
         generatedAt: video.generatedAt || entry.content.result?.generatedAt || "",
-        available: await shotVideoFileAvailable(outputUrl, planLineage)
+        ...(video.upscale ? { upscale: video.upscale } : {}),
+        available: fileInfo.available
       });
     }
     if (!videos.some((video) => video.available)) continue;
@@ -4177,7 +4248,7 @@ async function adoptUpscaledShotVideo(body = {}) {
     videoPublicBasePath: productionMedia.videoPublicBasePath,
     expectedFilenamePrefix: productionMedia.filenamePrefix
   });
-  const info = await probeMediaFile(resolvedPath);
+  const [stat, info] = await Promise.all([fs.stat(resolvedPath), probeMediaFile(resolvedPath)]);
   if (!info.hasVideo || !(info.duration > 0)) {
     throw new ProductionStateError("超清视频文件不可播放。", {
       code: "SHOT_VIDEO_UPSCALE_UNPLAYABLE",
@@ -4201,6 +4272,7 @@ async function adoptUpscaledShotVideo(body = {}) {
     aspectRatio: sourceCandidate.aspectRatio || productionMedia.planAspectRatio || "16:9",
     measuredWidth: info.width,
     measuredHeight: info.height,
+    sizeBytes: Number(stat.size) || 0,
     provider: "LocalUpscale",
     model: options.engine === "local-realesrgan"
       ? `${UPSCALE_ENGINE_LABELS["local-realesrgan"]}（${REAL_ESRGAN_PRESETS[options.preset].label}）`
@@ -4312,7 +4384,7 @@ async function recoverProviderShotVideoRoute(body, provider) {
     for (const item of recovered.videos) {
       const filename = candidateNames.get(item.candidateIndex);
       const outputUrl = `${productionMedia.videoPublicBasePath}/${encodeURIComponent(filename)}`;
-      const info = await probeMediaFile(item.outputPath);
+      const [stat, info] = await Promise.all([fs.stat(item.outputPath), probeMediaFile(item.outputPath)]);
       if (!info.hasVideo || !(info.duration > 0)) throw new ProductionStateError("取回的文件不含可播放的视频。", {httpStatus:422});
       videos.push({
         candidateIndex: item.candidateIndex,
@@ -4322,6 +4394,7 @@ async function recoverProviderShotVideoRoute(body, provider) {
         aspectRatio,
         measuredWidth: info.width,
         measuredHeight: info.height,
+        sizeBytes: Number(stat.size) || 0,
         provider,
         model: modelName,
         taskId: `${shotId}-VIDEO-PREVIEW`,

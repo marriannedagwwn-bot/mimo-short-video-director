@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { canvasDefaultNodes, comparisonSamples, parseShotPromptBlocks, runningBadgeText, storyboardCanvasHtml } from "../public/storyboard-canvas.js";
+import { canvasDefaultNodes, comparisonSamples, formatVideoBytes, parseShotPromptBlocks, previousShotVideos, runningBadgeText, storyboardCanvasHtml, videoAttributeItems } from "../public/storyboard-canvas.js";
 import { mountMaterialNodes } from "../public/storyboard-material-nodes.js";
 import { loadAppUi, uiFixture, uiTask } from "./helpers/app-ui-harness.js";
 
@@ -31,16 +31,18 @@ test("视频节点按签发顺序上画布，未生成镜显示分镜空卡并�
   assert.match(html, /src="\/sample\.mp4#t=0\.1"/);
 });
 
-test("选中视频带声音播放已采用的样片，播放控件仅出现在该节点", () => {
+test("选中视频带声音播放已采用的样片，未采用样片静音排在下方，播放控件仅出现在选中节点", () => {
   const { animationPlan: plan } = uiFixture();
   const [first,second]=plan.shotPlan;
   const item = {status:"ready",selectedIndex:1,result:{videos:[{outputUrl:"/old.mp4"},{outputUrl:"/adopted.mp4"}]}};
   const html = storyboardCanvasHtml(plan,first.shotId,id=>[first.shotId,second.shotId].includes(id)?item:null,escape);
   const covers = [...html.matchAll(/<video ([^>]+)>/g)].map(match=>match[1]);
-  assert.equal(covers.length,2);
+  assert.equal(covers.length,4);
   assert.match(covers[0],/playsinline .*src="\/adopted\.mp4"/);
   assert.doesNotMatch(covers[0],/\bmuted\b/);
-  assert.match(covers[1],/muted .*src="\/adopted\.mp4#t=0\.1"/);
+  assert.match(covers[1],/muted .*src="\/old\.mp4#t=0\.1"/);
+  assert.match(covers[2],/muted .*src="\/adopted\.mp4#t=0\.1"/);
+  assert.match(covers[3],/muted .*src="\/old\.mp4#t=0\.1"/);
   assert.equal((html.match(/class="sc-player"/g) || []).length,1);
   assert.match(html,/<\/button><div class="sc-player"/);
   assert.match(html,/type="range" data-player-seek/);
@@ -885,4 +887,98 @@ test("画布连线使用统一收敛总线与圆角绕行，流光按真实路�
   } finally {
     globalThis.document = prevDoc;
   }
+});
+
+test("视频节点顶部展示模型、分辨率与文件大小，删除样片弹窗入口，历史视频以节点纵向排在下方", () => {
+  assert.equal(formatVideoBytes(0), "");
+  assert.equal(formatVideoBytes(512), "512 B");
+  assert.equal(formatVideoBytes(840 * 1024), "840 KB");
+  assert.equal(formatVideoBytes(4.8 * 1024 * 1024), "4.8 MB");
+
+  const attrs = videoAttributeItems(
+    { provider: "Seedance", model: "doubao-seedance-2-0", resolution: "1080p", measuredWidth: 1920, measuredHeight: 1080, sizeBytes: 5 * 1024 * 1024, measuredDurationSeconds: 10.6 },
+    null,
+    { formatVideoModel: () => "Seedance 2.0", includeDuration: true }
+  );
+  assert.deepEqual(attrs, [
+    { kind: "model", text: "Seedance 2.0" },
+    { kind: "res", text: "1080p · 1920×1080" },
+    { kind: "size", text: "5.0 MB" },
+    { kind: "dur", text: "10.6s" }
+  ]);
+
+  const { animationPlan: plan } = uiFixture();
+  const [first, second] = plan.shotPlan;
+  const states = {
+    [first.shotId]: {
+      status: "ready",
+      selectedIndex: 1,
+      result: {
+        provider: "Seedance",
+        model: "seedance-2-0",
+        videos: [
+          { outputUrl: "/v0.mp4", provider: "Seedance", model: "seedance-2-0", resolution: "720p", measuredWidth: 1280, measuredHeight: 720, sizeBytes: 2.5 * 1024 * 1024, measuredDurationSeconds: 5 },
+          { outputUrl: "/v1.mp4", provider: "LocalUpscale", model: "本地 AI 超清（动漫）", resolution: "2K", measuredWidth: 2560, measuredHeight: 1440, sizeBytes: 12.4 * 1024 * 1024, measuredDurationSeconds: 5 }
+        ]
+      }
+    },
+    [second.shotId]: {
+      status: "running",
+      provider: "LibTV",
+      model: "Seedance 2.0",
+      resolution: "1080p",
+      progressPercent: 80,
+      progressSource: "provider"
+    }
+  };
+  const histories = {
+    [first.shotId]: {
+      versions: [
+        {
+          revision: "shot-r2",
+          createdAt: "2026-12-07T08:30:00.000Z",
+          selectedIndex: 0,
+          restorable: true,
+          videos: [{ index: 0, outputUrl: "/old-r2.mp4", provider: "Veo", model: "veo-3.1", resolution: "1080p", measuredWidth: 1920, measuredHeight: 1080, sizeBytes: 6.2 * 1024 * 1024, measuredDurationSeconds: 5 }]
+        },
+        {
+          revision: "shot-r1",
+          createdAt: "2026-12-07T08:00:00.000Z",
+          selectedIndex: 0,
+          restorable: false,
+          reason: "上一镜已变化",
+          videos: [{ index: 0, outputUrl: "/old-r1.mp4", provider: "MiniMax", model: "MiniMax-H3", resolution: "720p", measuredWidth: 1280, measuredHeight: 720, sizeBytes: 3.1 * 1024 * 1024 }]
+        }
+      ]
+    },
+    [second.shotId]: {
+      latest: {
+        revision: "shot2-r1",
+        createdAt: "2026-12-07T09:00:00.000Z",
+        selectedIndex: 0,
+        videos: [{ index: 0, outputUrl: "/s2-prev.mp4", provider: "LibTV", model: "Seedance 2.0", resolution: "720p", measuredWidth: 1280, measuredHeight: 720, sizeBytes: 4.1 * 1024 * 1024 }]
+      },
+      versions: []
+    }
+  };
+
+  assert.deepEqual(previousShotVideos(states[first.shotId], histories[first.shotId]).map(v => v.key), ["0", "shot-r2", "shot-r1"]);
+  assert.deepEqual(previousShotVideos(states[second.shotId], histories[second.shotId]).map(v => v.url), ["/s2-prev.mp4"]);
+
+  const html = storyboardCanvasHtml(plan, first.shotId, id => states[id], escape, {
+    getHistory: id => histories[id]
+  });
+  // 不再有旧的「样片 N 条」胶囊按钮
+  assert.doesNotMatch(html, /data-sc-takes(?:\s|>)|class="sc-takes"/);
+  // 主视频节点顶部展示属性信息
+  assert.match(html, /class="sc-video-attrs"[^>]*data-sc-video-url="\/v1\.mp4"[^>]*>.*本地 AI 超清（动漫）.*2K · 2560×1440.*12\.4 MB/);
+  // 生成中的节点顶部也展示目标模型与分辨率
+  assert.match(html, /LibTV · Seedance 2\.0.*1080p/);
+  // 第一镜下方依次排开未采纳样片和历史版本节点，含采用/换回/不可换回状态及属性信息
+  assert.match(html, /data-sc-history-stack="A01"/);
+  assert.match(html, /data-sc-history-node="0"[\s\S]*data-sc-adopt-node="0"[^>]*>采用此版<\/button>[\s\S]*720p · 1280×720[\s\S]*2\.5 MB/);
+  assert.match(html, /data-sc-history-node="shot-r2"[\s\S]*data-sc-adopt-node="shot-r2"[^>]*>换回此版<\/button>[\s\S]*1080p · 1920×1080[\s\S]*6\.2 MB/);
+  assert.match(html, /data-sc-history-node="shot-r1"[\s\S]*disabled title="上一镜已变化">不可换回<\/button>/);
+  // 第二镜生成中时，下方保留已保存的上一版视频节点
+  assert.match(html, /data-sc-history-stack="A02"[\s\S]*上一版 · 已保存[\s\S]*当前已保存[\s\S]*4\.1 MB/);
 });

@@ -21,6 +21,7 @@ import {
 import { InputError, OutputContractError, extractFixedCharacterName, normalizeDialogueChars } from "./validation.js";
 
 export const STORY_PLANNER_STAGE = "storyPlanner";
+export const STORY_PLANNER_REVIEW_STAGE = "storyPlannerReview";
 export const DIRECTOR_PLAN_DRAFT_AUDIT_DIMENSIONS = Object.freeze([
   "首尾闭环与连续性",
   "外貌、物理设定与 OOC 红线",
@@ -245,7 +246,7 @@ export function ensureDirectorPlanDraftPolishContract(candidate, { creatorContex
   };
 }
 
-export function ensureDirectorPlanTopicsContract(candidate, { excludeTitles = [], expectedCount = null } = {}) {
+export function ensureDirectorPlanTopicsContract(candidate, { excludeTitles = [], expectedCount = null, validEngines = [] } = {}) {
   const checked = validateDirectorPlanTopicsStrict(candidate);
   if (!checked.ok) {
     throw new OutputContractError("故事规划选题列表不符合格式", checked.diagnostics);
@@ -256,6 +257,11 @@ export function ensureDirectorPlanTopicsContract(candidate, { excludeTitles = []
   if (Number.isInteger(expectedCount) && expectedCount > 0 && list.length !== expectedCount) {
     push("DIRECTOR_PLAN_TOPICS_COUNT_MISMATCH", "/topics", `需要恰好 ${expectedCount} 条选题，当前返回了 ${list.length} 条`);
   }
+  const engineById = new Map(
+    (Array.isArray(validEngines) ? validEngines : [])
+      .filter((e) => e && e.id)
+      .map((e) => [String(e.id).trim(), String(e.engineName || "").trim()])
+  );
   const excludedSet = new Set(excludeTitles.map((t) => normalizeTitleKey(t)).filter(Boolean));
   const seenTitles = new Set();
   const normalized = list.map((topic, index) => {
@@ -274,16 +280,23 @@ export function ensureDirectorPlanTopicsContract(candidate, { excludeTitles = []
     if (!cast.length) {
       push("DIRECTOR_PLAN_TOPIC_CAST_EMPTY", `/topics/${index}/cast`, "出镜角色不能为空");
     }
+    const rawEngineId = String(topic.engineId || "").trim();
+    const matchedEngineName = rawEngineId && engineById.has(rawEngineId) ? engineById.get(rawEngineId) : "";
+    const engineId = matchedEngineName ? rawEngineId : (engineById.size === 0 ? rawEngineId : "");
+    const engineName = matchedEngineName || (engineId ? String(topic.engineName || "").trim() : "");
     return {
       id: `T${index + 1}`,
       title,
       tagline: topic.tagline.trim(),
       openingHook: topic.openingHook.trim(),
       coreConflict: topic.coreConflict.trim(),
+      escalationSecond: topic.escalationSecond.trim(),
       endingTwist: topic.endingTwist.trim(),
       cast,
       estimatedSeconds: Math.round(topic.estimatedSeconds),
-      narrativeMode: topic.narrativeMode
+      narrativeMode: topic.narrativeMode,
+      ...(engineId ? { engineId } : {}),
+      ...(engineName ? { engineName } : {})
     };
   });
 
@@ -529,7 +542,7 @@ function truncate(text, max) {
   return value.length > max ? `${value.slice(0, Math.max(0, max - 1))}…` : value;
 }
 
-export function mockDirectorPlanTopics({ creatorContext = {}, direction = "", count = 4, excludeTitles = [] } = {}) {
+export function mockDirectorPlanTopics({ creatorContext = {}, direction = "", count = 6, excludeTitles = [] } = {}) {
   const fixedName = extractFixedCharacterName(creatorContext.fixedCharacter) || "小满";
   const partner = "搭档";
   const target = Number(creatorContext.targetDurationSeconds);
@@ -540,7 +553,8 @@ export function mockDirectorPlanTopics({ creatorContext = {}, direction = "", co
       title: `${fixedName}：我只是严格按规矩办事！`,
       tagline: `严禁出门后${fixedName}一本正经翻窗溜出去，靠字面漏洞让看守方当场cpu过载`,
       openingHook: `前 4 秒特写${fixedName}正襟危坐点头答应绝不出门，门一锁立刻搬起椅子朝后窗翻出去`,
-      coreConflict: `每次被抓住都用字面话术反将一军，第三回合自信立 Flag 以为神不知鬼不觉`,
+      coreConflict: `刚翻到半空被抓包，${fixedName}面不改色坚持说自己脚没沾大门门槛，不算违背「不许出门」`,
+      escalationSecond: `看守方顺手把窗户也锁死，${fixedName}干脆套着睡袋往阳台花架挪，嘴里还在认真论证「这算室内通风」`,
       endingTwist: `刚得意拍拍手，门后温和声音轻咳一声，前场贴的便利贴精准飞回脸上定格`,
       cast: [fixedName, partner],
       estimatedSeconds: baseSec,
@@ -550,8 +564,9 @@ export function mockDirectorPlanTopics({ creatorContext = {}, direction = "", co
       title: `${fixedName}的秘密体检报告绝对不能看！`,
       tagline: `嘴硬坚称毫无压力却被客观仪器数字逐层打脸的反差闹剧`,
       openingHook: `静音 1 秒后电子屏幕刺眼亮出爆表红字，${fixedName}面无表情按住屏幕说「只是光线问题」`,
-      coreConflict: `一边强装镇定转移注意力，一边靠小动作疯狂遮掩，被旁观者一句轻飘飘的反问连环拆穿`,
-      endingTwist: `以为总算糊弄过去，随身小物件突然掉出真实票据，全员石化变成空白圆圈眼`,
+      coreConflict: `${fixedName}一边强装镇定把屏幕往身后挡，一边硬说机器年久失修，催着${partner}先站上去对比测试`,
+      escalationSecond: `${partner}上秤读数完全正常，${fixedName}再把所有人都请出去独自复测，红字反而闪得更刺眼`,
+      endingTwist: `以为总算糊弄过去，随身小物件突然掉出真实票据，全员石化定格`,
       cast: [fixedName, partner],
       estimatedSeconds: Math.min(300, baseSec + 10),
       narrativeMode: "dramatic"
@@ -560,7 +575,8 @@ export function mockDirectorPlanTopics({ creatorContext = {}, direction = "", co
       title: `当${fixedName}试图悄悄抄一次温馨作业`,
       tagline: `偷学隔壁组正常又温情的日常相处方式，落地后全面画风跑偏`,
       openingHook: `先拍 5 秒隔壁组如沐春风的暖心示范，画面一黑切回${fixedName}眼神清澈地准备照做`,
-      coreConflict: `每抄一个暖心步骤就因为理解太直球或动作太夸张把好意变成误会`,
+      coreConflict: `照着第一步端来点心和毛毯，却因为动作太严肃、步子太重，把原本柔和的氛围走成查岗现场`,
+      escalationSecond: `越想弥补越认真加码，连专业工具都搬了出来，把对面的${partner}吓得缩到沙发最角落`,
       endingTwist: `当事人在误会峰顶反倒意外被某个小细节戳中笑点，留下一个哑口无言的冷笑彩蛋`,
       cast: [fixedName, partner],
       estimatedSeconds: baseSec,
@@ -570,8 +586,9 @@ export function mockDirectorPlanTopics({ creatorContext = {}, direction = "", co
       title: `谁往${fixedName}的桌角塞了一颗怪糖果？`,
       tagline: `一颗兜兜转转进了垃圾桶的倒霉物品触发全屋互相甩锅密室排查`,
       openingHook: `高冷长辈咬下一口食物瞬间表情皱成一团，缓缓放下杯子冷声问「谁做的」`,
-      coreConflict: `嫌疑人依次互相指证，每个人越解释越把更大的违纪秘密当场说漏嘴`,
-      endingTwist: `黑屏两秒切回十分钟前监控倒放，真正始作俑者正蹲在角落无辜舔嘴`,
+      coreConflict: `${fixedName}和${partner}立刻开始互相眼神指证，第一轮解释反而把自己藏零食的暗格供了出来`,
+      escalationSecond: `为了自证清白，两人越描越黑把上周藏起来的道具全翻了出来，桌上堆成一座铁证小山`,
+      endingTwist: `黑屏两秒切回十分钟前实况，真正始作俑者正蹲在角落无辜舔嘴`,
       cast: [fixedName, partner],
       estimatedSeconds: Math.max(30, baseSec - 5),
       narrativeMode: "dramatic"
@@ -580,7 +597,8 @@ export function mockDirectorPlanTopics({ creatorContext = {}, direction = "", co
       title: `${fixedName}：其实我早就料到会这样`,
       tagline: `装成一切尽在掌握的高手却接连撞上小型生活意外的冷幽默片段`,
       openingHook: `帅气推门摆出稳重姿势，脚下恰好踩中滚过来的小道具却硬撑没倒`,
-      coreConflict: `嘴上用低沉短句强行解释为「计划内测试」，动作却被越滚越大的连锁反应逼进墙角`,
+      coreConflict: `嘴上用低沉短句强行解释为「计划内平衡测试」，顺手扶住桌沿却把茶杯震得直打转`,
+      escalationSecond: `为了稳住茶杯一路横跨客厅接力托举，姿势越来越离谱，嘴里却始终维持淡定从容`,
       endingTwist: `折腾一圈回到原点，面不改色复读开场同一句台词收尾`,
       cast: [fixedName, partner],
       estimatedSeconds: baseSec,
@@ -590,10 +608,33 @@ export function mockDirectorPlanTopics({ creatorContext = {}, direction = "", co
       title: `半夜三点的紧急代号到底是什么？`,
       tagline: `一个离谱谐音口令引发的跨房间传话冤案，把小事脑补成惊天危机`,
       openingHook: `深夜手电筒从下往上照脸，主角眼神严肃压低嗓音问「你带够东西了吗」`,
-      coreConflict: `中间传话人诚实转述却漏掉主语，接棒的人越想越恐怖纷纷拿出奇怪装备严阵以待`,
+      coreConflict: `路过的${partner}只听清半句，立刻脑补出惊天阴谋，慌忙把客厅当作战备现场布置起来`,
+      escalationSecond: `两人一前一后举着日常物件严阵以待，气氛紧绷到极点时一把拍开客厅大灯`,
       endingTwist: `灯一开原来只是帮着拿一块忘记放进冰箱的点心，众人抱着奇怪装备集体沉默`,
       cast: [fixedName, partner],
       estimatedSeconds: baseSec,
+      narrativeMode: "dramatic"
+    },
+    {
+      title: `谁教宠物拿照片刷门禁的？`,
+      tagline: `刚装好的高科技人脸门禁，不到十分钟就被家里小家伙靠一张旧照片轻松卡出 Bug`,
+      openingHook: `${fixedName}得意站在新门禁前宣布「从此严格按饭点开门」`,
+      coreConflict: `小家伙并不硬撞门，而是淡定叼来一张印着${fixedName}正脸的旧摆件怼在摄像头前，门禁欢快播报「识别成功」`,
+      escalationSecond: `${fixedName}不信邪把门禁调成高灵敏度，小家伙转头把摆件微微歪斜四十五度再刷一次，门又秒开了`,
+      endingTwist: `${fixedName}看着一屋子被刷出来的零食呆立原地，憋出一句「说明它很聪明」`,
+      cast: [fixedName, partner],
+      estimatedSeconds: Math.max(40, baseSec - 10),
+      narrativeMode: "dramatic"
+    },
+    {
+      title: `${partner}：她让我说不是她干的`,
+      tagline: `想借单纯搭档去打圆场，结果对方一字不差把串供原话当场抖个干净`,
+      openingHook: `${fixedName}塞给${partner}一块小点心，压低声音再三叮嘱「千万别说是我让你来的」`,
+      coreConflict: `面对质询，${partner}眨着清澈大眼脱口而出「${fixedName}让我说不是她干的」，说完才后知后觉捂嘴`,
+      escalationSecond: `${partner}为了补救又补充一句「而且点心藏在沙发缝的事我也绝对不会提」，顺手指向沙发缝`,
+      endingTwist: `门后偷听的${fixedName}慢慢把头缩回墙角，假装无事发生`,
+      cast: [fixedName, partner],
+      estimatedSeconds: Math.max(40, baseSec - 10),
       narrativeMode: "dramatic"
     }
   ];

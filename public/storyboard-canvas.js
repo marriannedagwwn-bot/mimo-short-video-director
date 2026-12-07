@@ -17,6 +17,72 @@ import { mountCanvasNodeDrop } from "./storyboard-node-drop.js";
 import { beatRow } from "./storyboard-render.js";
 import { mountTimelineEditor } from "./timeline-editor.js";
 
+function cleanVideoUrl(url) {
+  return String(url || "").split("#")[0].trim();
+}
+
+export function formatVideoBytes(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  if (n < 1024) return `${Math.round(n)} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10 * 1024 ? 1 : 0)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(n < 100 * 1024 * 1024 ? 1 : 0)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function defaultVideoModelLabel(video, result) {
+  const provider = String(video?.provider || result?.provider || "").trim();
+  const model = String(video?.model || result?.model || "").trim();
+  if (!provider && !model) return "";
+  if (provider === "LocalUpscale") return model || "本地超清";
+  if (model && provider && !model.toLowerCase().includes(provider.toLowerCase())) {
+    return `${provider} · ${model}`;
+  }
+  return model || provider;
+}
+
+export function videoAttributeItems(video, result = null, { formatVideoModel, measured = null, includeDuration = false } = {}) {
+  const items = [];
+  const modelText = typeof formatVideoModel === "function"
+    ? String(formatVideoModel(video, result) || "").trim()
+    : defaultVideoModelLabel(video, result);
+  if (modelText) items.push({ kind: "model", text: modelText });
+
+  const w = Math.round(Number(measured?.width || video?.measuredWidth) || 0);
+  const h = Math.round(Number(measured?.height || video?.measuredHeight) || 0);
+  const rawRes = String(video?.resolution || result?.resolution || "").trim();
+  const normRes = rawRes.replace(/^([24])k$/i, "$1K");
+  let resText = "";
+  if (w > 0 && h > 0) {
+    const dim = `${w}×${h}`;
+    const isSameDim = normRes.replace(/\s+/g, "").toLowerCase() === `${w}x${h}` || normRes.replace(/\s+/g, "") === dim;
+    resText = normRes && !isSameDim ? `${normRes} · ${dim}` : dim;
+  } else if (normRes) {
+    resText = normRes;
+  }
+  if (resText) items.push({ kind: "res", text: resText });
+
+  const bytes = Number(video?.sizeBytes) || Number(measured?.sizeBytes) || 0;
+  const sizeText = formatVideoBytes(bytes);
+  if (sizeText) items.push({ kind: "size", text: sizeText });
+
+  if (includeDuration) {
+    const dur = Number(measured?.duration || video?.measuredDurationSeconds) || 0;
+    if (dur > 0) {
+      const rounded = Math.round(dur * 10) / 10;
+      items.push({ kind: "dur", text: `${rounded}s` });
+    }
+  }
+  return items;
+}
+
+function videoAttributesHtml(items, e, url = "") {
+  const clean = cleanVideoUrl(url);
+  const urlAttr = clean ? ` data-sc-video-url="${e(clean)}"` : "";
+  const body = items.map(it => `<span class="sc-video-attr is-${it.kind}">${e(it.text)}</span>`).join("");
+  return `<span class="sc-video-attrs" data-sc-video-attrs${urlAttr}${items.length ? "" : " hidden"}>${body}</span>`;
+}
+
 // The history restore endpoint adopts a revision's previously selected candidate.
 export function comparisonSamples(item, history) {
   const current = selectedShotVideoCandidate(item);
@@ -26,17 +92,77 @@ export function comparisonSamples(item, history) {
     const video = version.videos.find(v => v.index === version.selectedIndex);
     if (!video?.outputUrl || urls.has(video.outputUrl)) continue;
     urls.add(video.outputUrl);
-    samples.push({ key: version.revision, url: video.outputUrl, label: "历史版本 " + (version.revision.match(/r(\d+)$/)?.[1] || version.revision),
-      revision: version.revision, blocked: version.restorable ? "" : version.reason || "当前无法换回" });
+    samples.push({
+      key: version.revision,
+      url: video.outputUrl,
+      label: "历史版本 " + (version.revision.match(/r(\d+)$/)?.[1] || version.revision),
+      revision: version.revision,
+      blocked: version.restorable ? "" : version.reason || "当前无法换回",
+      provider: video.provider || "",
+      model: video.model || "",
+      resolution: typeof video.resolution === "string" ? video.resolution : "",
+      aspectRatio: video.aspectRatio || "",
+      measuredWidth: Number(video.measuredWidth) || 0,
+      measuredHeight: Number(video.measuredHeight) || 0,
+      measuredDurationSeconds: Number(video.measuredDurationSeconds) || 0,
+      sizeBytes: Number(video.sizeBytes) || 0,
+      generatedAt: video.generatedAt || version.createdAt || "",
+      createdAt: version.createdAt || "",
+      upscale: video.upscale || null
+    });
   }
   return samples;
+}
+
+export function previousShotVideos(item, history) {
+  const samples = comparisonSamples(item, history);
+  const previous = samples.filter(v => !v.adopted);
+  if (item?.status !== "ready" && history?.latest) {
+    const latest = history.latest;
+    const latestVideo = latest.videos?.find(v => v.index === latest.selectedIndex) || latest.videos?.[0];
+    if (latestVideo?.outputUrl && !samples.some(v => v.url === latestVideo.outputUrl)) {
+      previous.unshift({
+        key: `latest:${latest.revision || "current"}`,
+        url: latestVideo.outputUrl,
+        label: "上一版 · 已保存",
+        revision: latest.revision || "",
+        isSavedCurrent: true,
+        blocked: "",
+        provider: latestVideo.provider || "",
+        model: latestVideo.model || "",
+        resolution: typeof latestVideo.resolution === "string" ? latestVideo.resolution : "",
+        aspectRatio: latestVideo.aspectRatio || "",
+        measuredWidth: Number(latestVideo.measuredWidth) || 0,
+        measuredHeight: Number(latestVideo.measuredHeight) || 0,
+        measuredDurationSeconds: Number(latestVideo.measuredDurationSeconds) || 0,
+        sizeBytes: Number(latestVideo.sizeBytes) || 0,
+        generatedAt: latestVideo.generatedAt || latest.createdAt || "",
+        createdAt: latest.createdAt || "",
+        upscale: latestVideo.upscale || null
+      });
+    }
+  }
+  return previous;
 }
 
 function candidates(item) {
   if (item?.status !== "ready") return [];
   const result = item.result || {};
   const videos = result.videos?.length ? result.videos : [result];
-  return videos.map((v, index) => ({ index, url: v.outputUrl || v.url })).filter(v => v.url);
+  return videos.map((v, index) => ({
+    index,
+    url: v.outputUrl || v.url,
+    provider: v.provider || result.provider || "",
+    model: v.model || result.model || "",
+    resolution: typeof v.resolution === "string" ? v.resolution : (typeof result.resolution === "string" ? result.resolution : ""),
+    aspectRatio: v.aspectRatio || result.aspectRatio || "",
+    measuredWidth: Number(v.measuredWidth) || 0,
+    measuredHeight: Number(v.measuredHeight) || 0,
+    measuredDurationSeconds: Number(v.measuredDurationSeconds) || 0,
+    sizeBytes: Number(v.sizeBytes) || 0,
+    generatedAt: v.generatedAt || result.generatedAt || "",
+    upscale: v.upscale || null
+  })).filter(v => v.url);
 }
 
 function shotTitle(shot) {
@@ -203,7 +329,7 @@ function shotErrorCardHtml(item, e) {
   </span>`;
 }
 
-function card(shot, active, item, e, readiness = null) {
+function card(shot, active, item, e, readiness = null, { formatVideoModel, getMeasured } = {}) {
   const current = selectedShotVideoCandidate(item);
   const label = shotTitle(shot);
   const shortCaption = shortShotCaption(shot);
@@ -231,8 +357,21 @@ function card(shot, active, item, e, readiness = null) {
   const errorFootHtml = errored && (displayTaskId || recoverHtml)
     ? `<div class="sc-error-foot">${displayTaskId ? `<button type="button" class="sc-error-taskid" data-sc-copy-task-id="${e(displayTaskId)}" title="点击复制 TaskID"><span>TaskID: ${e(displayTaskId)}</span>${copyMiniIcon}</button>` : ""}${recoverHtml ? `<div class="sc-error-actions">${recoverHtml}</div>` : ""}</div>`
     : "";
+  const attrsSource = current || (loading ? item : null);
+  const attrsItems = attrsSource
+    ? videoAttributeItems(attrsSource, item?.result || null, {
+        formatVideoModel,
+        measured: current?.outputUrl && typeof getMeasured === "function" ? getMeasured(cleanVideoUrl(current.outputUrl)) : null
+      })
+    : [];
+  const attrsHtml = current
+    ? videoAttributesHtml(attrsItems, e, current.outputUrl)
+    : (attrsItems.length ? videoAttributesHtml(attrsItems, e) : "");
   return `<div class="sc-node-preview"><button class="sc-shot" type="button" data-sc-shot="${e(shot.shotId)}" aria-pressed="${active}" aria-busy="${loading}"${loading ? ' aria-description="正在生成视频"' : ""} title="${e(title)}">
-      <span class="sc-video-label"><i class="sc-shot-dot is-${kind}" aria-hidden="true"></i><strong>${e(shot.shotId)}</strong>${shortCaption ? `<span class="sc-video-title">${e(shortCaption)}</span>` : ""}${durationBadge}${stateLabel && !loading ? " · " + stateLabel : ""}</span>
+      <span class="sc-video-head">
+        <span class="sc-video-label"><i class="sc-shot-dot is-${kind}" aria-hidden="true"></i><strong>${e(shot.shotId)}</strong>${shortCaption ? `<span class="sc-video-title">${e(shortCaption)}</span>` : ""}${durationBadge}${stateLabel && !loading ? " · " + stateLabel : ""}</span>
+        ${attrsHtml}
+      </span>
       <span class="sc-cover">${cover}</span>
     </button>${loading ? `<button type="button" class="sc-cancel-task" data-sc-cancel-shot="${e(shot.shotId)}">取消任务</button>` : ""}${errorFootHtml}${active && current ? shotPlayerControls() : ""}</div>`;
 }
@@ -378,25 +517,65 @@ function recoverButtonHtml(shotId, item, e) {
   return `<button type="button" class="sc-recover-btn" data-sc-recover="${e(shotId)}" data-task-id="${e(item.taskId)}" data-provider="${e(item.provider)}" title="从 ${e(item.provider)} 查询本次任务的结果">↻ 重新获取结果</button>${projectLink}`;
 }
 
-function errorCardDetails(shotId, item, e) {
-  if (item?.status !== "error" || !selectedShotVideoCandidate(item)) return "";
-  return `<small class="sc-task">${e(item.message || videoStatusLabels.error)}${recoverButtonHtml(shotId, item, e)}</small>`;
+function formatShortTimestamp(value) {
+  const date = new Date(value || "");
+  if (!value || Number.isNaN(date.getTime())) return "";
+  const pad = n => String(n).padStart(2, "0");
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-function cardDetails(shotId, item, history, e) {
-  const versions = comparisonSamples(item, history);
+function historyNodesHtml(shotId, item, history, e, { formatVideoModel, getMeasured } = {}) {
+  const previous = previousShotVideos(item, history);
+  if (!previous.length) return "";
+  const loading = item?.status === "running";
+  return `<div class="sc-history-stack" data-sc-history-stack="${e(shotId)}">${previous.map(v => {
+    const clean = cleanVideoUrl(v.url);
+    const attrs = videoAttributeItems(v, null, {
+      formatVideoModel,
+      measured: typeof getMeasured === "function" ? getMeasured(clean) : null,
+      includeDuration: true
+    });
+    const timeText = formatShortTimestamp(v.generatedAt || v.createdAt);
+    const actionHtml = v.isSavedCurrent
+      ? `<span class="sc-history-saved-tag">当前已保存</span>`
+      : loading
+        ? `<button type="button" class="sc-history-adopt" disabled title="当前镜头正在生成中">${v.revision ? "换回此版" : "采用此版"}</button>`
+        : v.blocked
+          ? `<button type="button" class="sc-history-adopt" disabled title="${e(v.blocked)}">不可换回</button>`
+          : `<button type="button" class="sc-history-adopt" data-sc-adopt-node="${e(v.key)}" data-sc-adopt-shot="${e(shotId)}">${v.revision ? "换回此版" : "采用此版"}</button>`;
+    return `<div class="sc-history-node" data-sc-history-node="${e(v.key)}" data-sc-history-shot="${e(shotId)}" data-sc-history-url="${e(clean)}">
+      <div class="sc-history-head">
+        <div class="sc-history-head-top">
+          <span class="sc-history-label"><strong>${e(v.label)}</strong>${timeText ? `<span class="sc-history-time">${e(timeText)}</span>` : ""}</span>
+          ${actionHtml}
+        </div>
+        ${videoAttributesHtml(attrs, e, v.url)}
+      </div>
+      <div class="sc-history-card" data-sc-history-play="${e(v.key)}" data-sc-history-shot="${e(shotId)}" role="button" tabindex="0" aria-label="播放 ${e(shotId)} ${e(v.label)}">
+        <span class="sc-cover">${clip(e(v.url) + "#t=0.1", 'muted tabindex="-1" aria-hidden="true"')}</span>
+        <span class="sc-history-play-hint" aria-hidden="true"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="m7 4 12 8-12 8z"/></svg></span>
+      </div>
+    </div>`;
+  }).join("")}</div>`;
+}
+
+function cardDetails(shotId, item, history, e, active = false, options = {}) {
   const current = selectedShotVideoCandidate(item);
   const status = current && item?.status !== "running" && videoStatusLabels[item?.status];
-  return `${versions.length ? `<div class="sc-takes"><button type="button" data-sc-takes>样片 ${versions.length} 条${current ? ` · 已采用 ${current.selectedIndex + 1}` : ""} ›</button></div>` : ""}
-    ${status ? `<small class="sc-task">${e(item.message || status)}${recoverButtonHtml(shotId, item, e)}</small>` : ""}`;
+  const taskHtml = (active ? status : item?.status === "error" && current)
+    ? `<small class="sc-task">${e(item.message || status || videoStatusLabels.error)}${recoverButtonHtml(shotId, item, e)}</small>`
+    : "";
+  return `${taskHtml}${historyNodesHtml(shotId, item, history, e, options)}`;
 }
 
-export function storyboardCanvasHtml(plan, selected, getItem, e, { getReadiness } = {}) {
+export function storyboardCanvasHtml(plan, selected, getItem, e, { getReadiness, getHistory, formatVideoModel } = {}) {
   const shots = plan.shotPlan;
   const activeShot = shots.find(s => s.shotId === selected) || shots[0];
   const readyCount = shots.filter(s => Boolean(selectedShotVideoCandidate(getItem(s.shotId)))).length;
   const totalSeconds = shots.reduce((n, s) => n + (Number(s.durationSeconds) || 0), 0);
   const readinessFor = id => (typeof getReadiness === "function" ? getReadiness(id) : null);
+  const historyFor = id => (typeof getHistory === "function" ? getHistory(id) : null);
+  const metaOpts = { formatVideoModel };
   return `<section class="sc-board" aria-label="分镜画布">
     <header class="sc-head">
       <div class="sc-heading"><button class="sc-back" type="button" data-sc-back aria-label="返回分场" title="返回分场">←</button>
@@ -410,9 +589,9 @@ export function storyboardCanvasHtml(plan, selected, getItem, e, { getReadiness 
     </header>
     ${canvasNavigationHtml()}
     <div class="sc-viewport" tabindex="0" aria-label="镜头画布，空白处左键拖动框选，中键拖动平移，右键单击整理，方向键切镜">
-      <div class="sc-world"><svg class="sc-lines" aria-hidden="true"></svg><svg class="sc-input-lines sc-lines" aria-hidden="true"></svg><div class="sc-materials"></div>${shots.map((s,i) => `<div class="sc-column" data-sc-column="${e(s.shotId)}">${card(s,s.shotId === selected,getItem(s.shotId),e,readinessFor(s.shotId))}
+      <div class="sc-world"><svg class="sc-lines" aria-hidden="true"></svg><svg class="sc-input-lines sc-lines" aria-hidden="true"></svg><div class="sc-materials"></div>${shots.map((s,i) => `<div class="sc-column" data-sc-column="${e(s.shotId)}">${card(s,s.shotId === selected,getItem(s.shotId),e,readinessFor(s.shotId),metaOpts)}
         <button type="button" class="sc-port sc-in" aria-label="给 ${e(s.shotId)} 添加输入" data-input="${e(s.shotId)}"></button>
-        <div data-sc-card-details>${s.shotId === selected ? "" : errorCardDetails(s.shotId, getItem(s.shotId), e)}</div></div>${i < shots.length - 1 ? `<div class="sc-link"><button type="button" data-sc-cut="${i}">看衔接</button></div>` : ""}`).join("")}</div>
+        <div data-sc-card-details>${cardDetails(s.shotId, getItem(s.shotId), historyFor(s.shotId), e, s.shotId === selected, metaOpts)}</div></div>${i < shots.length - 1 ? `<div class="sc-link"><button type="button" data-sc-cut="${i}">看衔接</button></div>` : ""}`).join("")}</div>
       ${mediaToolbarHtml()}
       <svg class="sc-cut-trail" aria-hidden="true"><polyline></polyline></svg>
       <div class="sc-add-menu" hidden><button type="button" data-new-material="text">≡　文字节点</button><button type="button" data-new-material="image">▧　图片节点</button></div>
@@ -454,7 +633,7 @@ export function storyboardCanvasHtml(plan, selected, getItem, e, { getReadiness 
     </section>`;
 }
 
-export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness, getPromptActivity, cancelShotVideo, escape: e, select, renderResult, use, restore, getHistory, reference, getOverrides, requestPreview, materialTools, dropVideoFiles, reportVideoDropError, recoverShotVideo, timelineEditor, changed = () => {} }) {
+export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness, getPromptActivity, cancelShotVideo, escape: e, select, renderResult, use, restore, getHistory, formatVideoModel, reference, getOverrides, requestPreview, materialTools, dropVideoFiles, reportVideoDropError, recoverShotVideo, timelineEditor, changed = () => {} }) {
   const find = s => root.querySelector(s);
   const viewport = find(".sc-viewport"), world = find(".sc-world"), dialog = find("dialog"), timelineHost = find(".te-workspace");
   const layoutBar = find(".sc-layout-preview");
@@ -464,7 +643,64 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
   let material, navigation, groups, nodeDrop, mediaToolbar, timelineInstance = null;
   let previewVideo = null;
   let previewMuted = false, resumeAfterDialog = false;
+  let activeHistoryNode = null;
   let modalShot = "", lastFocus, drag, dialogKind = "";
+  const videoMetaCache = new Map();
+  const videoMetaEntries = new Map();
+  function getMeasuredVideoMeta(url) {
+    return videoMetaCache.get(cleanVideoUrl(url)) || null;
+  }
+  function refreshVideoAttrsForUrl(cleanUrl) {
+    if (!cleanUrl) return;
+    const measured = videoMetaCache.get(cleanUrl) || null;
+    for (const el of world.querySelectorAll("[data-sc-video-attrs]")) {
+      if (el.dataset.scVideoUrl !== cleanUrl) continue;
+      const isHistory = Boolean(el.closest(".sc-history-node"));
+      const entry = videoMetaEntries.get(`${isHistory ? "h" : "m"}:${cleanUrl}`) || videoMetaEntries.get(`m:${cleanUrl}`) || videoMetaEntries.get(`h:${cleanUrl}`);
+      const items = videoAttributeItems(entry?.video || {}, entry?.result || null, {
+        formatVideoModel,
+        measured,
+        includeDuration: isHistory
+      });
+      const body = items.map(it => `<span class="sc-video-attr is-${it.kind}">${e(it.text)}</span>`).join("");
+      if (el.innerHTML !== body) el.innerHTML = body;
+      el.hidden = !items.length;
+    }
+    mediaToolbar?.dock();
+  }
+  function registerVideoMeta(url, video, result, isHistory = false) {
+    const clean = cleanVideoUrl(url);
+    if (!clean) return;
+    videoMetaEntries.set(`${isHistory ? "h" : "m"}:${clean}`, { video, result });
+    let entry = videoMetaCache.get(clean);
+    if (!entry) {
+      entry = { width: 0, height: 0, duration: 0, sizeBytes: 0, sizeRequested: false };
+      videoMetaCache.set(clean, entry);
+    }
+    if (Number(video?.sizeBytes) > 0 && !entry.sizeBytes) {
+      entry.sizeBytes = Number(video.sizeBytes);
+      entry.sizeRequested = true;
+    }
+    if (!entry.sizeBytes && !entry.sizeRequested && typeof fetch === "function") {
+      entry.sizeRequested = true;
+      fetch(clean, { method: "HEAD" }).then(res => {
+        if (!res?.ok || !root.isConnected) return;
+        const len = Number(res.headers?.get?.("content-length"));
+        if (Number.isFinite(len) && len > 0) {
+          entry.sizeBytes = len;
+          refreshVideoAttrsForUrl(clean);
+        }
+      }).catch(() => {});
+    }
+  }
+  function registerColumnVideos(id, item, history) {
+    const current = selectedShotVideoCandidate(item);
+    if (current?.outputUrl) registerVideoMeta(current.outputUrl, current, item?.result || null, false);
+    for (const prev of previousShotVideos(item, history)) {
+      if (prev?.url) registerVideoMeta(prev.url, prev, null, true);
+    }
+  }
+  const metaOpts = { formatVideoModel, getMeasured: getMeasuredVideoMeta };
   function transform() {
     const portDiameter = Math.min(24, Math.max(16, 16 + 8 * (view.scale - .25) / .75));
     world.style.setProperty("--sc-port-scale", portDiameter / (24 * view.scale));
@@ -552,15 +788,35 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
   world.addEventListener("loadedmetadata", event => {
     const column = event.target.closest(".sc-column");
     if (!column || event.target.tagName !== "VIDEO") return;
-    sizeVideo(column, selectedShotVideoCandidate(getItem(column.dataset.scColumn)));
-    mediaResized();
+    const video = event.target;
+    const cleanUrl = cleanVideoUrl(video.getAttribute("src"));
+    if (cleanUrl && video.videoWidth) {
+      let entry = videoMetaCache.get(cleanUrl);
+      if (!entry) {
+        entry = { width: 0, height: 0, duration: 0, sizeBytes: 0, sizeRequested: false };
+        videoMetaCache.set(cleanUrl, entry);
+      }
+      entry.width = video.videoWidth;
+      entry.height = video.videoHeight;
+      if (Number.isFinite(video.duration) && video.duration > 0) entry.duration = video.duration;
+      refreshVideoAttrsForUrl(cleanUrl);
+    }
+    if (!video.closest(".sc-history-node")) {
+      sizeVideo(column, selectedShotVideoCandidate(getItem(column.dataset.scColumn)));
+      mediaResized();
+    }
   }, true);
   world.addEventListener("loadeddata", event => {
     const column = event.target.closest(".sc-column");
-    if (!column || event.target.tagName !== "VIDEO") return;
+    if (!column || event.target.tagName !== "VIDEO" || event.target.closest(".sc-history-node")) return;
     const candidate = selectedShotVideoCandidate(getItem(column.dataset.scColumn));
     if (candidate?.outputUrl) captureVideoThumb(candidate.outputUrl, event.target);
   }, true);
+  function columnBottom(id) {
+    const b = position(id);
+    const details = columns.get(id)?.querySelector("[data-sc-card-details]");
+    return b.y + b.height + (details?.offsetHeight || 0);
+  }
   function arrange() {
     for (const [id, col] of columns) {
       const offset = shotOffset(id);
@@ -573,7 +829,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
       const x1 = a.x + a.width, y1 = a.y + a.height/2, x2 = b.x, y2 = b.y + b.height/2;
       if (shots[i+1].shotId === view.shotId) {
         const materialFloor = Math.max(0,...material.boxes(view.shotId).map(p=>p.y+p.height));
-        const lane = Math.max(a.y+a.height,b.y+b.height,materialFloor)+74;
+        const lane = Math.max(columnBottom(shots[i].shotId), columnBottom(shots[i+1].shotId), materialFloor)+74;
         const from = a.x+a.width*.75, to = b.x+b.width*.75;
         link.style.transform = `translate(${(from+to)/2-link.offsetLeft-link.offsetWidth/2}px,${lane-link.offsetTop-link.offsetHeight/2}px)`;
         return {key:i, flowing:false, className:"sc-sequence-wire" + (isActive ? " is-active" : ""), d:sequenceWirePath(a, b, {from, to, lane})};
@@ -777,6 +1033,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
   function syncSelection() {
     nodeDrop?.clear();
     const videoSelected = !view.materialId && !view.deselected;
+    if (!videoSelected) clearActiveHistoryNode();
     editor.hidden = !videoSelected;
     root.classList.toggle("sc-has-inspector", videoSelected);
     drawColumn(view.shotId);
@@ -868,12 +1125,17 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
   function center(fit = false) {
     if (!columns.has(view.shotId) || !viewport.clientWidth) return;
     const box = position(view.shotId);
-    const bottomSpace = columns.get(view.shotId).querySelector(".sc-takes,.sc-task")?.offsetHeight || 0;
-    const boxes = fit ? [...[...columns.keys()].map(position), ...material.boxes(null)] : [box];
+    const taskSpace = columns.get(view.shotId).querySelector(".sc-task")?.offsetHeight || 0;
+    const boxes = fit
+      ? [...[...columns.keys()].map(id => {
+          const p = position(id);
+          return { ...p, height: Math.max(p.height, columnBottom(id) - p.y) };
+        }), ...material.boxes(null)]
+      : [box];
     const left = Math.min(...boxes.map(p => p.x));
     const right = Math.max(...boxes.map(p => p.x + p.width));
     const top = Math.min(...boxes.map(p => p.y));
-    const bottom = Math.max(box.y + box.height + (bottomSpace ? bottomSpace + 17 : 0), ...boxes.map(p => p.y + p.height));
+    const bottom = Math.max(box.y + box.height + (taskSpace ? taskSpace + 17 : 0), ...boxes.map(p => p.y + p.height));
     const open = fit
       ? { left: 64, top: 66, width: Math.max(160, viewport.clientWidth - 88), height: Math.max(120, viewport.clientHeight - 136) }
       : openCanvasMetrics();
@@ -896,6 +1158,43 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
     previewVideo = video;
     if (video && autoplay) playShotPreview(video);
   }
+  function clearActiveHistoryNode() {
+    if (!activeHistoryNode) return;
+    const prevNode = activeHistoryNode;
+    activeHistoryNode = null;
+    if (!prevNode.isConnected) return;
+    prevNode.classList.remove("is-playing-node");
+    const prevVideo = prevNode.querySelector("video");
+    if (prevVideo) {
+      prevVideo.pause();
+      if (previewVideo === prevVideo) previewVideo = null;
+    }
+    prevNode.querySelector(".sc-player")?.remove();
+  }
+  function activateHistoryNode(nodeEl) {
+    if (!nodeEl || !nodeEl.isConnected) return;
+    const video = nodeEl.querySelector("video");
+    const cardEl = nodeEl.querySelector(".sc-history-card");
+    if (!video || !cardEl) return;
+    if (activeHistoryNode === nodeEl) {
+      if (video.paused || video.ended) setPreview(video, true, true);
+      else video.pause();
+      return;
+    }
+    clearActiveHistoryNode();
+    activeHistoryNode = nodeEl;
+    nodeEl.classList.add("is-playing-node");
+    const clean = nodeEl.dataset.scHistoryUrl || cleanVideoUrl(video.getAttribute("src"));
+    if (clean && video.getAttribute("src") !== clean) {
+      video.setAttribute("src", clean);
+    }
+    video.muted = previewMuted;
+    if (!cardEl.querySelector(".sc-player")) {
+      cardEl.insertAdjacentHTML("beforeend", shotPlayerControls());
+      bindShotPlayer(cardEl, previewMuted, muted => { previewMuted = muted; });
+    }
+    setPreview(video, true, true);
+  }
   function selectedPreview() {
     if (view.deselected || view.materialId || dialog.open) return null;
     return columns.get(view.shotId)?.querySelector(".sc-cover video") || null;
@@ -906,6 +1205,8 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
     const shot = shots.find(s => s.shotId === id);
     const active = id === view.shotId && !view.deselected && !view.materialId;
     const item = getItem(id);
+    const history = getHistory(id);
+    registerColumnVideos(id, item, history);
     const loading = item?.status === "running" && !selectedShotVideoCandidate(item);
     const existingWave = column.querySelector("[data-sc-wave-canvas]");
     if (loading && existingWave) {
@@ -919,9 +1220,9 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
       if (pill) pill.textContent = runningBadgeText(item);
       const hasPct = item?.progressSource === "provider" && item?.progressPercent !== null && item?.progressPercent !== undefined && Number.isFinite(Number(item.progressPercent));
       existingWave.dataset.waveProgress = hasPct ? String(Math.max(0, Math.min(99, Math.round(Number(item.progressPercent))))) : "";
-      column._markup = card(shot, active, item, e, readinessFor(id));
+      column._markup = card(shot, active, item, e, readinessFor(id), metaOpts);
     } else {
-      const markup = card(shot, active, item, e, readinessFor(id));
+      const markup = card(shot, active, item, e, readinessFor(id), metaOpts);
       if (column._markup !== markup) {
         column.querySelector(".sc-node-preview").outerHTML = markup;
         sizeVideo(column, selectedShotVideoCandidate(item));
@@ -931,14 +1232,19 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
         particleWaves.sync();
       }
     }
-    // History and task updates must not replace a playing media element.
-    const details = active ? cardDetails(id, item, getHistory(id), e) : errorCardDetails(id, item, e);
+    // History and task updates must not replace a playing media element unless the list changed.
+    const details = cardDetails(id, item, history, e, active, metaOpts);
     if (column._details !== details) {
+      if (activeHistoryNode && column.contains(activeHistoryNode)) clearActiveHistoryNode();
       column.querySelector("[data-sc-card-details]").innerHTML = details;
       column._details = details;
+      arrange();
     }
     updateFilmstrip();
-    if (id === view.shotId) { setPreview(selectedPreview()); mediaToolbar?.dock(); }
+    if (id === view.shotId) {
+      if (!activeHistoryNode || !activeHistoryNode.isConnected) setPreview(selectedPreview());
+      mediaToolbar?.dock();
+    }
   }
   function updateReferences() {
     const extras = materialTools.nodeInputs(view.shotId).images.filter(i=>i.slotType);
@@ -987,6 +1293,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
   }
   function showShot(id, focus = false) {
     groups?.clear();
+    clearActiveHistoryNode();
     const old = view.shotId;
     view.shotId = id;
     material.close(true);
@@ -1001,6 +1308,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
     if (old !== id || focus) changed();
   }
   function popup(title, html, kind) {
+    clearActiveHistoryNode();
     if (!dialog.open) {
       lastFocus = document.activeElement;
       resumeAfterDialog = Boolean(previewVideo && !previewVideo.paused);
@@ -1051,18 +1359,6 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
     setPreview(selectedPreview(), false, resumeAfterDialog);
     if (lastFocus?.isConnected) lastFocus.focus({ preventScroll: true });
   });
-  function takes(pair) {
-    const id = modalShot || view.shotId;
-    const versions = comparisonSamples(getItem(id), getHistory(id));
-    if (!versions.length) { if (dialog.open) dialog.close(); return; }
-    const keys = pair?.every(k => versions.some(v => v.key === k)) ? pair : versions.slice(0,2).map(v => v.key);
-    popup(id + (versions.length > 1 ? " · 并排比较" : " · 样片"), `<div class="sc-pair">${keys.map((key, side) => {
-      const v = versions.find(v => v.key === key);
-      const title = versions.length > 2 ? `<select aria-label="第 ${side+1} 栏样片" data-sc-side="${side}">${versions.map(o => `<option value="${e(o.key)}" ${o.key === key ? "selected" : ""} ${o.key !== key && keys.includes(o.key) ? "disabled" : ""}>${e(o.label)}</option>`).join("")}</select>` : e(v.label);
-      return `<section><div class="sc-pair-head">${title}
-        ${v.adopted ? "<b>已采用</b>" : `<button type="button" data-sc-adopt="${e(key)}"${v.blocked ? ` disabled title="${e(v.blocked)}"` : ""}>${v.revision ? "换回此版" : "采用此版"}</button>`}</div>${clip(e(v.url), 'muted controls data-key="' + e(key) + '"')}</section>`;
-    }).join("")}</div>${keys.length > 1 ? '<footer><span>两段从同一时刻静音播放</span><button type="button" data-sc-sync>▶ 同步播放</button></footer>' : ""}`, "takes");
-  }
   function transition(index) {
     const a = shots[index], b = shots[index + 1];
     popup(`${a.shotId} → ${b.shotId} · 镜头衔接`, `<div class="sc-pair">${[[a, "上一镜结束", a.continuityOut], [b, "下一镜开始", b.transitionIn.description]].map(([s,label,detail],i) => {
@@ -1298,7 +1594,6 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
       const r = currentRefs()[Number(dialog.dataset.refIndex)];
       dialog.close(); reference(r, d.scRefAction);
     }
-    if (d.scTakes !== undefined) takes();
     if (d.scCut !== undefined) transition(Number(d.scCut));
     if (d.scPlay !== undefined) playSequence();
     if (d.scCutPlay !== undefined) playCut(b);
@@ -1309,31 +1604,38 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
       popup(view.shotId + " · 生成请求", requestPreviewBodyHtml(request, e), "request");
       bindCopyRequestPrompt(dialog, String(request.prompt || ""));
     }
-    if (d.scSync !== undefined) {
-      const vids = [...dialog.querySelectorAll("video")];
-      vids.forEach(v => { v.pause(); v.muted = true; v.currentTime = 0; });
-      try { await Promise.all(vids.map(v => v.play())); }
-      catch { vids.forEach(v => v.pause()); if (dialog.open) dialog.querySelector("footer span").textContent = "播放失败，请检查样片文件。"; }
-    }
-    if (d.scAdopt !== undefined) {
-      const key = d.scAdopt, id = modalShot;
-      const video = b.closest("section").querySelector("video");
-      const version = comparisonSamples(getItem(id), getHistory(id)).find(v => v.key === key);
-      if (!version || version.url !== video.getAttribute("src")) return takes();
+    if (d.scAdoptNode !== undefined) {
+      const key = d.scAdoptNode, id = d.scAdoptShot;
+      const version = previousShotVideos(getItem(id), getHistory(id)).find(v => v.key === key);
+      if (!version || version.isSavedCurrent || version.blocked) return;
       b.disabled = true;
-      const keys = [...dialog.querySelectorAll("video")].map(v => v.dataset.key);
-      if (version.revision) await restore(id,version.revision);
-      else await use(id,version.index);
-      if (dialog.open && modalShot === id && dialogKind === "takes") takes(keys);
+      try {
+        clearActiveHistoryNode();
+        if (version.revision) await restore(id, version.revision);
+        else await use(id, version.index);
+      } finally {
+        if (b.isConnected) b.disabled = false;
+      }
     }
   });
   root.addEventListener("click", ev => {
     if (ev.target.closest("#shotVideoPromptReader")) enterPromptEdit();
+    if (ev.target.closest(".sc-player")) return;
+    const histCard = ev.target.closest("[data-sc-history-play]");
+    if (histCard) {
+      const nodeEl = histCard.closest("[data-sc-history-node]");
+      if (nodeEl) activateHistoryNode(nodeEl);
+    }
   });
   root.addEventListener("keydown", ev => {
     if (ev.target.matches("#shotVideoPromptReader") && (ev.key === "Enter" || ev.key === " ")) {
       ev.preventDefault();
       enterPromptEdit();
+    }
+    if (ev.target.matches("[data-sc-history-play]") && (ev.key === "Enter" || ev.key === " ")) {
+      ev.preventDefault();
+      const nodeEl = ev.target.closest("[data-sc-history-node]");
+      if (nodeEl) activateHistoryNode(nodeEl);
     }
   });
   root.addEventListener("focusout", ev => {
@@ -1352,10 +1654,6 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
       const file = ev.target.files[0];
       dialog.close();
       reference(ref, action, file);
-    }
-    if (ev.target.matches("[data-sc-side]")) {
-      const indices = [...dialog.querySelectorAll("select")].map(s => s.value);
-      takes(indices);
     }
   });
   function moveTo(x,y) {
@@ -1389,7 +1687,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
     return {x:(a.x+b.x)/2-r.left,y:(a.y+b.y)/2-r.top,distance:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y))};
   }
   viewport.addEventListener("pointerdown",ev=>{
-    if(ev.pointerType!=="touch" || ev.target.closest(".sc-media-tools,.sc-inspector,.sc-material-editor,.sc-add-menu,.sc-group-actions,.sc-port,.sc-player,.sc-cancel-task,.sc-error-foot,.sc-upscale-cancel,.sc-upscale-popover,.sc-upscale-badge"))return;
+    if(ev.pointerType!=="touch" || ev.target.closest(".sc-media-tools,.sc-inspector,.sc-material-editor,.sc-add-menu,.sc-group-actions,.sc-port,.sc-player,.sc-cancel-task,.sc-error-foot,.sc-upscale-cancel,.sc-upscale-popover,.sc-upscale-badge,.sc-history-adopt"))return;
     touches.set(ev.pointerId,{x:ev.clientX,y:ev.clientY});
     if(touches.size!==2)return;
     const p=touchPair();
@@ -1433,7 +1731,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
     if (![0,1].includes(ev.button)) return;
     const shot = ev.target.closest("[data-sc-shot]");
     const source = ev.target.closest("[data-material]");
-    if (ev.target.closest(".sc-media-tools,.sc-inspector,.sc-material-editor,.sc-add-menu,.sc-group-actions,.sc-takes,.sc-task,.sc-player,.sc-cancel-task,.sc-error-foot,.sc-upscale-cancel,.sc-upscale-popover,.sc-upscale-badge") || (!source && !shot && ev.target.closest("button,select") && !pan)) return;
+    if (ev.target.closest(".sc-media-tools,.sc-inspector,.sc-material-editor,.sc-add-menu,.sc-group-actions,.sc-task,.sc-player,.sc-cancel-task,.sc-error-foot,.sc-upscale-cancel,.sc-upscale-popover,.sc-upscale-badge") || (!pan && ev.target.closest(".sc-history-stack")) || (!source && !shot && ev.target.closest("button,select") && !pan)) return;
     suppressClick = false;
     const id = !pan && shot?.dataset.scShot, n = !pan && source && material.nodes.get(source.dataset.material);
     const origin = n ? {x:n.dx,y:n.dy} : id ? offsets.get(id) : view;
@@ -1490,6 +1788,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
     if (drag.id || drag.n || drag.moved || drag.pan || (drag.marquee && drag.extend)) return;
     material.stopPicking();
     groups.clear();
+    clearActiveHistoryNode();
     if(view.deselected)return;
     material.close();
     viewport.focus({preventScroll:true});
@@ -1538,6 +1837,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
   root.addEventListener("keydown",spaceDown);
   window.addEventListener("keyup",spaceUp);
   window.addEventListener("blur",spaceUp);
+  for (const shot of shots) drawColumn(shot.shotId);
   syncSelection(); material.render(); material.restore(); arrange(); inspector(); updateReferences(); updatePlayback(); particleWaves.sync();
   if (view.compactLayout) {
     view.compactLayout = false;

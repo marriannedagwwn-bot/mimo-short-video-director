@@ -405,16 +405,30 @@ test("WorkflowService preserves per-stage Gemini 4 models and thinkingLevel with
 
   assert.equal(workflow.resolveStage("analysis").model, "gemini-4-neon");
   assert.equal(workflow.resolveStage("analysis").thinkingLevel, "high");
+  assert.equal(workflow.resolveStage("characterReference").model, "gemini-4-hydrogen");
+  assert.equal(workflow.resolveStage("characterReference").thinkingLevel, "medium");
   assert.equal(workflow.resolveStage("variants").model, "gemini-4-hydrogen");
   assert.equal(workflow.resolveStage("variants").thinkingLevel, "medium");
   assert.equal(workflow.resolveStage("fullStory").model, "gemini-4-argon");
   assert.equal(workflow.resolveStage("fullStory").thinkingLevel, "high");
   assert.equal(workflow.resolveStage("storyQualityReview").model, "gemini-4-carbon");
   assert.equal(workflow.resolveStage("storyQualityReview").thinkingLevel, "high");
-  assert.equal(workflow.resolveStage("oneSentenceEdit").model, "gemini-4-argon");
-  assert.equal(workflow.resolveStage("oneSentenceEdit").thinkingLevel, "medium");
+  assert.equal(workflow.resolveStage("storyQualityRepair").model, "gemini-4-hydrogen");
+  assert.equal(workflow.resolveStage("storyQualityRepair").thinkingLevel, "medium");
+  assert.equal(workflow.resolveStage("oneSentenceEdit").model, "gemini-4-hydrogen");
+  assert.equal(workflow.resolveStage("oneSentenceEdit").thinkingLevel, "low");
+  assert.equal(workflow.resolveStage("storyPlanner").model, "gemini-4-argon");
+  assert.equal(workflow.resolveStage("storyPlanner").thinkingLevel, "medium");
+  assert.equal(workflow.resolveStage("storyPlannerReview").model, "gemini-4-hydrogen");
+  assert.equal(workflow.resolveStage("storyPlannerReview").thinkingLevel, "medium");
+  assert.equal(workflow.resolveStage("animationPlan").model, "gemini-4-neon");
+  assert.equal(workflow.resolveStage("animationPlan").thinkingLevel, "high");
+  assert.equal(workflow.resolveStage("storyboardEditorial").model, "gemini-4-hydrogen");
+  assert.equal(workflow.resolveStage("storyboardEditorial").thinkingLevel, "high");
   assert.equal(workflow.resolveStage("shotVideoPrompt").model, "gemini-4-hydrogen");
   assert.equal(workflow.resolveStage("shotVideoPrompt").thinkingLevel, "medium");
+  assert.equal(workflow.resolveStage("shotVideoPromptReview").model, "gemini-4-hydrogen");
+  assert.equal(workflow.resolveStage("shotVideoPromptReview").thinkingLevel, "medium");
   assert.equal(workflow.resolveStage("directorAgent").provider, "MiMo");
 
   // Override provider/model/thinkingLevel validates against target model
@@ -445,6 +459,9 @@ test("UI model settings render Gemini 4 series, thinkingLevel selector, and inde
   app.openModelSettings();
   const html = app.elements.modelStageList.innerHTML;
   assert.match(html, /data-model-stage="shotVideoPrompt"/);
+  assert.match(html, /data-model-stage="shotVideoPromptReview"/);
+  assert.match(html, /data-model-stage="storyboardEditorial"/);
+  assert.match(html, /data-model-stage="storyPlannerReview"/);
   assert.match(html, /data-model-thinking="fullStory" aria-label="完整剧情推理等级"/);
   assert.match(html, /<option value="high" selected>High<\/option>/);
   assert.match(html, /data-model-thinking="storyQualityReview"[\s\S]*?<option value="high" selected>High<\/option>/);

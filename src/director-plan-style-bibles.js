@@ -118,7 +118,7 @@ function cleanTruncateText(text, limit) {
 }
 
 function splitStyleBibleSections(text) {
-  const headingPattern = /^(?:\d+[.、]\s*|【|#{1,3}\s+)/u;
+  const headingPattern = /^(?:\d+[.、]\s*|【|#{1,2}\s+)/u;
   const sections = [];
   let current = null;
   for (const line of text.split(/\r?\n/u)) {
@@ -158,32 +158,117 @@ function resolveRawStyleBibleContent(styleBible) {
   return attachment.content || (attachment.presetId ? findStyleBiblePreset(attachment.presetId)?.content || "" : "");
 }
 
+const CHARACTER_SECTION_HEADING = /(?:常驻角色小传|角色小传|人物小传|常驻角色)/u;
+const CHARACTER_ENTRY_HEADING = /^(?:###\s+)?([^\s：:（(][^：:\n]{0,32}?)\s*[（(][^）)\n]{2,}[）)]/u;
+const CHARACTER_FIELD_PREFIX = /^(?:[-*•]\s*)?(?:反差魅力|人物关系|台词节奏|标志反应|OOC|核心原则|一句话定位|核心爽点|基调与节奏|单集时长|标题规律|高频选题|前\s*5\s*秒|标准起承转合|喜剧分工|道具与宠物|结尾收束|升级手法|风格|停顿与留白|禁区|场号行|动作行|台词行|喜剧位置)/u;
+
+function normalizeCharMatchKey(value) {
+  return String(value || "").trim().toLowerCase().normalize("NFKC");
+}
+
+function extractEntryNames(line) {
+  const trimmed = String(line || "").trim().replace(/^###\s+/u, "");
+  const beforeParen = trimmed.split(/[（(]/u)[0] || "";
+  return beforeParen
+    .split(/[\/／、,，]|与|和/u)
+    .map((part) => normalizeCharMatchKey(part))
+    .filter((part) => part.length >= 1);
+}
+
+function characterBlockMatches(headingLine, targetKeys) {
+  const names = extractEntryNames(headingLine);
+  if (!names.length) return false;
+  return names.some((entryName) =>
+    targetKeys.some((key) =>
+      entryName === key
+      || (key.length >= 2 && entryName.includes(key))
+      || (entryName.length >= 2 && key.includes(entryName))
+      || (key.length === 1 && (entryName === key || entryName === `${key}宝` || entryName === `小${key}` || entryName === `老${key}`))
+    )
+  );
+}
+
+/**
+ * 当风格圣经里混合了多个班底/IP 的角色小传时，按当前系列的角色名单（含别名）自动提纯：
+ * - 命中当前系列角色：只保留本班底角色小传，释放大量上下文预算给喜剧语法与本班底化学反应；
+ * - 一个都未命中（全新原创班底迁移）：去掉无关 IP 角色小传，保留通用喜剧语法与迁移法则。
+ */
+export function filterStyleBibleBySeriesCharacters(rawContent, characterNames = []) {
+  const targetKeys = [...new Set((Array.isArray(characterNames) ? characterNames : []).map(normalizeCharMatchKey).filter(Boolean))];
+  if (!rawContent || !targetKeys.length) return rawContent;
+
+  const sections = splitStyleBibleSections(rawContent);
+  if (sections.length < 2) return rawContent;
+
+  let changed = false;
+  const filteredSections = sections.map((sec) => {
+    if (!CHARACTER_SECTION_HEADING.test(sec.heading)) return sec.text;
+    const lines = sec.text.split(/\r?\n/u);
+    const headingLine = lines[0];
+    const introLines = [];
+    const blocks = [];
+    let current = null;
+
+    for (let i = 1; i < lines.length; i += 1) {
+      const line = lines[i];
+      const trimmed = line.trim();
+      const isEntryStart = Boolean(trimmed)
+        && !CHARACTER_FIELD_PREFIX.test(trimmed)
+        && (trimmed.startsWith("### ") || CHARACTER_ENTRY_HEADING.test(trimmed));
+      if (isEntryStart) {
+        if (current) blocks.push(current);
+        current = { heading: trimmed, lines: [line] };
+      } else if (current) {
+        current.lines.push(line);
+      } else {
+        introLines.push(line);
+      }
+    }
+    if (current) blocks.push(current);
+    if (blocks.length < 2) return sec.text;
+
+    const matched = blocks.filter((block) => characterBlockMatches(block.heading, targetKeys));
+    if (matched.length === blocks.length) return sec.text;
+    changed = true;
+    if (!matched.length) {
+      return `${headingLine}\n（本系列为独立角色班底，已自动略去圣经中其他剧组的人物小传；请严格以本系列人物资料卡与下方通用喜剧语法为准。）`;
+    }
+    return [
+      headingLine,
+      ...introLines.filter((l) => l.trim()),
+      ...matched.map((block) => block.lines.join("\n").trim())
+    ].filter(Boolean).join("\n");
+  });
+
+  return changed ? filteredSections.join("\n\n") : rawContent;
+}
+
 /**
  * 为完整成稿（draft）准备风格圣经：
- * 保留定位、角色边界、节奏与对白规范，剥离末尾整篇范例剧本，避免长范例把不同题材的新故事锚死到同一套桥段模板。
+ * 保留定位、角色边界、节奏与对白规范，剥离末尾整篇范例剧本；若提供当前系列角色名单则自动过滤无关剧组角色小传。
  */
-export function buildStyleBibleDraftGuide(styleBible) {
+export function buildStyleBibleDraftGuide(styleBible, { characterNames = [] } = {}) {
   const rawContent = resolveRawStyleBibleContent(styleBible);
   if (!rawContent) return "";
-  return stripStyleBibleExampleScripts(rawContent);
+  return filterStyleBibleBySeriesCharacters(stripStyleBibleExampleScripts(rawContent), characterNames);
 }
 
 /**
  * 为故事规划对话（turn）准备风格圣经：
- * 保留全部定位、常驻角色小传、叙事节奏、对白规范与禁区红线，只剥离末尾整篇示范剧本以保持多轮响应轻快。
+ * 保留全部定位、本系列角色小传、叙事节奏、对白规范与禁区红线，只剥离末尾整篇示范剧本与无关剧组角色卡。
  */
-export function buildStyleBiblePlanningGuide(styleBible) {
+export function buildStyleBiblePlanningGuide(styleBible, { characterNames = [] } = {}) {
   const rawContent = resolveRawStyleBibleContent(styleBible);
   if (!rawContent) return "";
-  return stripStyleBibleExampleScripts(rawContent);
+  return filterStyleBibleBySeriesCharacters(stripStyleBibleExampleScripts(rawContent), characterNames);
 }
 
 /**
- * 为选题生成（topics）提炼风格圣经：剥离示范剧本与分场格式，
- * 保留定位气质、常驻角色小传与人设边界、高频选题母题、叙事机制与禁用套路，控制在 STYLE_BIBLE_TOPICS_MAX_CHARS 内。
+ * 为选题生成（topics）提炼风格圣经：剥离示范剧本、分场格式与无关剧组角色卡，
+ * 保留定位气质、本系列角色小传与人设边界、高频选题母题、叙事机制与禁用套路，控制在 STYLE_BIBLE_TOPICS_MAX_CHARS 内。
  */
-export function buildStyleBibleTopicsGuide(styleBible) {
-  const stripped = buildStyleBiblePlanningGuide(styleBible);
+export function buildStyleBibleTopicsGuide(styleBible, { characterNames = [] } = {}) {
+  const stripped = buildStyleBiblePlanningGuide(styleBible, { characterNames });
   if (!stripped) return "";
   if (stripped.length <= STYLE_BIBLE_TOPICS_MAX_CHARS) return stripped;
 

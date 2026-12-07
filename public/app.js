@@ -133,7 +133,7 @@ import { deriveDirectorProgress, directorAgentChosenVariant } from "./director-a
 import { createDirectorAgentController } from "./director-agent-controller.js";
 import { renderDirectorAgentMessages, renderDirectorAgentStatus } from "./director-agent-panel.js";
 import { directorAgentEditTarget } from "./director-agent-actions.js";
-import { DIRECTOR_PLAN_LIMITS, formatDirectorPlanMarkdown } from "./director-plan-state.js";
+import { DIRECTOR_PLAN_LIMITS, DIRECTOR_PLAN_TOPICS_LIMITS, formatDirectorPlanMarkdown } from "./director-plan-state.js";
 import { createDirectorPlanVideoSession, classifyDirectorPlanMediaFile, directorPlanRequestOptions, prepareDirectorPlanMediaFile } from "./director-plan-media.js";
 import { createPlanLibraryUi } from "./director-plan-library-ui.js";
 import { createPlanHistoryUi } from "./director-plan-history-ui.js";
@@ -142,12 +142,14 @@ import { openLibraryAudioPicker } from "./library-audio-picker.js";
 import { createDirectorPlanController } from "./director-plan-controller.js";
 import {
   renderDirectorPlanAttachments,
+  renderDirectorPlanDraftQuotes,
   renderDirectorPlanDraftView,
   renderDirectorPlanMessages,
   renderDirectorPlanSheet,
   renderDirectorPlanUniverseBar,
   extractDisplayFixedName
 } from "./director-plan-ui.js";
+import { createDraftSelectionPopoverController } from "./director-plan-draft-canvas.js";
 import { oneSentenceEditConfirmText, oneSentenceEditTargetLabel, oneSentenceEditWhere, renderOneSentenceEditPreview } from "./one-sentence-edit-ui.js";
 import {
   createBrowserWorkspaceClient, creationPreferences, CREATION_PREFERENCES_STORAGE_KEY
@@ -463,12 +465,16 @@ const MODEL_STAGE_DEFS = [
   // optional：它们由用户手动触发、不属于必经链路，不该参与 modelStagesReady 的就绪判定。
   { key: "storyQualityReview", label: "剧情体检", hint: "核对候选承诺 + 编辑诊断，只出报告", capability: "文本模型", capabilityKind: "text", optional: true },
   { key: "storyQualityRepair", label: "剧情按问题修改", hint: "按体检里选中的问题写局部修改，只出修订稿", capability: "文本模型", capabilityKind: "text", optional: true },
-  { key: "animationPlan", label: "动画生产包", hint: "视觉分镜设计、审阅与修订", capability: "文本模型", capabilityKind: "text" },
+  { key: "animationPlan", label: "动画生产包", hint: "4.0 视觉分镜初稿设计", capability: "文本模型", capabilityKind: "text" },
+  { key: "storyboardEditorial", label: "分镜审阅与修订", hint: "4.0 分镜初稿后的自动审阅、局部修补与终审", capability: "文本模型", capabilityKind: "text", optional: true },
   { key: "shotVideoPrompt", label: "单镜视频提示词", hint: "按分镜批量或单镜起草视频提示词", capability: "文本模型", capabilityKind: "text" },
+  { key: "shotVideoPromptReview", label: "单镜提示词终审", hint: "单镜视频提示词起草后的看图排雷与终审精修", capability: "文本模型", capabilityKind: "text", optional: true },
   // 一句话修改（2026-10-11）：按你在导演助手里说的话写修改稿，只出修改稿，点「采纳」才生效。
   { key: "oneSentenceEdit", label: "一句话修改", hint: "按你在导演助手里说的话写修改稿，只出修改稿", capability: "文本模型", capabilityKind: "text", optional: true },
   // 故事规划助手（2026-11-29）：渐进式剧作共创与完整成稿，支持全纯文本供应商。
   { key: "storyPlanner", label: "故事规划", hint: "导演助手里的渐进式故事策划与完整成稿", capability: "文本模型", capabilityKind: "text", optional: true },
+  // 剧情终审精修（2026-12-07）：与故事规划初稿解耦，独立路由轻量模型做防穿帮清单终审。
+  { key: "storyPlannerReview", label: "剧情终审精修", hint: "导演台剧本初稿后的 5 维防穿帮终审与润色", capability: "文本模型", capabilityKind: "text", optional: true },
   // 剪辑 AI 审片（2026-11-29）：画布剪辑器里看完整粗剪成片给时间轴标注，默认 Gemini 4 Hydrogen High。
   { key: "timelineReview", label: "剪辑 AI 审片", hint: "画布剪辑器里观看全片并在时间轴上标出可优化片段", capability: "视频模型", capabilityKind: "vision", providers: ["Gemini"], optional: true },
   // 导演助手（2026-10-09）：理解对话栏里打的字，只提议下一步；每次调用都关闭思考。用户点对话栏才调用。
@@ -572,6 +578,7 @@ const planLibraryUi = createPlanLibraryUi({
   prompt: (msg) => (typeof window.prompt === "function" ? window.prompt(msg) : ""),
   prepareImageFile: (file) => prepareLibraryImageFile(file),
   prepareAudioFile: (file) => prepareLibraryAudioFile(file),
+  extractEngineFromFile: (file) => extractDirectorPlanEngineFromFile(file),
   withModelOverrides: (body) => withModelOverrides(body),
   fetcher: (...args) => fetch(...args)
 });
@@ -610,6 +617,7 @@ let directorPlanSheetSignature = "";
 let directorPlanMediaSignature = "";
 let directorPlanReadingFiles = false;
 let directorPlanRenderedDraftRef = null;
+let directorPlanSelectionPopover = null;
 // 一句话修改（2026-10-11）：修改稿只放在页面内存里，不进任何浏览器存储，刷新即丢（已经花的那次调用不退）。
 // 同一时间只有一份：{ id, status: "writing" | "ready" | "failed", target, variantId, shotId, artifactId,
 // runId, baseRevision, instruction, result, error, usage, adopting }。
@@ -4811,8 +4819,21 @@ function renderStoryboardCanvasPage(data, variantId) {
   }
   disposeCanvasBilling();
   storyboardCanvas?.dispose();
+  const formatCanvasVideoModel = (video, result) => {
+    const provider = String(video?.provider || result?.provider || "").trim();
+    const model = String(video?.model || result?.model || "").trim();
+    if (!provider && !model) return "";
+    if (provider === "LocalUpscale") return model || "本地超清";
+    if (["LibTV", "Lovart"].includes(provider)) {
+      const friendly = canvasModelName("shotVideo", provider, model);
+      return friendly ? `${provider} · ${friendly}` : provider;
+    }
+    return shotVideoResultLabel({ provider, model }, { provider, model });
+  };
   elements.canvasHost.innerHTML = storyboardCanvasHtml(data, canvasView.shotId, shotVideoStateItem, escape, {
-    getReadiness: id => canvasShotReadiness(data, variantId, id)
+    getReadiness: id => canvasShotReadiness(data, variantId, id),
+    getHistory: shotVideoHistoryFor,
+    formatVideoModel: formatCanvasVideoModel
   });
   const root = elements.canvasHost.querySelector(".sc-board");
   if (!root) return;
@@ -4827,6 +4848,7 @@ function renderStoryboardCanvasPage(data, variantId) {
     changed:markCanvasChanged,
     escape, renderResult: renderShotVideoResult, use: selectShotVideoCandidate,
     restore: restoreShotVideoVersion, getHistory: shotVideoHistoryFor,
+    formatVideoModel: formatCanvasVideoModel,
     requestPreview: id => {
       const settingTags = [shotVideoSetting().model || shotVideoProviderLabel(), canvasVideoRatio(data),
         shotVideoResolutionState().selected, formatShotDurationSeconds(shotFrameContext(id)?.shot),
@@ -7752,6 +7774,8 @@ function shotVideoRunningStateFromTask(task, expectedCount = 1, fallbackProvider
     status: "running",
     taskId: task?.taskId || "",
     provider: task?.modelSnapshot?.shotVideo?.provider || fallbackProvider || "",
+    model: task?.modelSnapshot?.shotVideo?.model || "",
+    resolution: task?.modelSnapshot?.shotVideo?.resolution || "",
     progressPercent,
     progressSource: hasProviderPercent ? "provider" : (progress.progressSource || "stage"),
     progressStage,
@@ -7854,6 +7878,8 @@ async function generateShotVideo(shotId, promptOverride = "", options = {}) {
   setShotVideoStateItem(shotId, {
     status: "running",
     provider: videoSetting.provider,
+    model: videoSetting.model || "",
+    resolution: options.resolution || snap?.resolution || shotVideoResolutionState().selected || "",
     progressPercent: null,
     progressSource: "stage",
     progressStage: "preparing",
@@ -9397,8 +9423,8 @@ function applyCanvasMediaModel(stage, { provider, model }) {
 let modelSettingsGroupFilter = "all";
 const MODEL_STAGE_GROUPS = [
   { id: "analyze", label: "拆解与改写", title: "01 · 参考片拆解与改写", keys: ["analysis", "reconstruction", "brief", "visualGuardrails", "referenceRewrite"] },
-  { id: "story", label: "剧情与分镜", title: "02 · 剧情与分镜制作", keys: ["fullStory", "animationPlan", "shotVideoPrompt", "characterReference", "variants"] },
-  { id: "assist", label: "助手与质检", title: "03 · 助手与质量检查", keys: ["directorAgent", "storyPlanner", "timelineReview", "oneSentenceEdit", "storyCandidateReview", "storyCandidateRevision", "storyQualityReview", "storyQualityRepair"] }
+  { id: "story", label: "剧情与分镜", title: "02 · 剧情与分镜制作", keys: ["fullStory", "animationPlan", "storyboardEditorial", "shotVideoPrompt", "shotVideoPromptReview", "characterReference", "variants"] },
+  { id: "assist", label: "助手与质检", title: "03 · 助手与质量检查", keys: ["directorAgent", "storyPlanner", "storyPlannerReview", "timelineReview", "oneSentenceEdit", "storyCandidateReview", "storyCandidateRevision", "storyQualityReview", "storyQualityRepair"] }
 ];
 
 function modelStageGroupFor(key) {
@@ -11773,12 +11799,14 @@ function renderDirectorPlan({ forceDraftRender = false } = {}) {
 
   if (inDraft) {
     if (forceDraftRender || directorPlanRenderedDraftRef !== directorPlan.draft) {
+      directorPlanSelectionPopover?.hide();
       directorPlanRenderedDraftRef = directorPlan.draft;
       renderDirectorPlanDraftView(elements.directorPlanDraftView, directorPlan, creatorContext);
     }
     return;
   }
 
+  directorPlanSelectionPopover?.hide();
   directorPlanRenderedDraftRef = null;
   const active = directorPlan.activeQuestions;
   const msgSig = JSON.stringify([
@@ -11907,6 +11935,44 @@ function updateDirectorPlanDraftInPlace() {
   if (startBtn) startBtn.disabled = !normalized || overLimit || busy || !effectiveChar || !effectiveVertical;
 }
 
+function refreshDirectorPlanDraftQuotesInPlace() {
+  const trayEl = elements.directorPlanDraftView?.querySelector?.("[data-dp-quote-tray]");
+  if (trayEl) {
+    renderDirectorPlanDraftQuotes(trayEl, directorPlan, directorPlan.pendingKind === "draft");
+  }
+}
+
+function addDirectorPlanDraftQuoteAndFocus({ text, scene = "", version = "" } = {}) {
+  const res = directorPlan.addDraftQuote({
+    text,
+    scene,
+    version: version || directorPlan.draftVersion
+  });
+  if (!res?.ok) return res;
+  refreshDirectorPlanDraftQuotesInPlace();
+  const revInput = elements.directorPlanDraftView?.querySelector?.("#directorPlanRevisionInput");
+  revInput?.focus?.();
+  return res;
+}
+
+function submitDirectorPlanDraftRevision({ inlineQuote = null, instruction = "" } = {}) {
+  if (directorPlan.pendingKind) return null;
+  if (inlineQuote) {
+    const built = directorPlan.buildRevisionInstruction(instruction, { inlineQuote });
+    if (!built) return null;
+    return requestDirectorPlanDraftNow({ draftFormat: "sceneScript", revisionInstruction: built });
+  }
+  const revInput = elements.directorPlanDraftView?.querySelector?.("#directorPlanRevisionInput");
+  const typed = String(instruction || revInput?.value || "").trim();
+  if (!typed && !directorPlan.draftQuotes.length) {
+    revInput?.focus?.();
+    return null;
+  }
+  const built = directorPlan.buildRevisionInstruction(typed);
+  if (!built) return null;
+  return requestDirectorPlanDraftNow({ draftFormat: "sceneScript", revisionInstruction: built });
+}
+
 async function addDirectorPlanFiles(files) {
   if (!files.length || directorPlanReadingFiles || directorPlan.pendingKind || !directorAgentStarted || planLibraryUi.busy) return;
   const status = elements.directorPlanMediaStatus;
@@ -11957,6 +12023,14 @@ function bindDirectorPlanMedia() {
     void addDirectorPlanFiles(files);
   });
   elements.directorPlanAttachments.addEventListener("click", event => {
+    const extractBtn = event.target.closest("[data-dp-extract-engine]");
+    if (extractBtn) {
+      if (directorPlanReadingFiles || directorPlan.pendingKind || planLibraryUi.busy) return;
+      const id = extractBtn.dataset.dpExtractEngine;
+      const media = directorPlan.findMediaById(id);
+      if (media) void extractDirectorPlanEngineFromMedia(media);
+      return;
+    }
     const button = event.target.closest("[data-dp-remove-media]");
     if (!button || directorPlanReadingFiles || directorPlan.pendingKind) return;
     const id = button.dataset.dpRemoveMedia;
@@ -11989,6 +12063,15 @@ function bindDirectorAgentEvents() {
   bindDirectorPlanMedia();
   planLibraryUi.bind();
   planHistoryUi.bind();
+  directorPlanSelectionPopover = createDraftSelectionPopoverController({
+    rootEl: elements.directorPlanDraftView,
+    onAddQuote: (quote) => addDirectorPlanDraftQuoteAndFocus(quote),
+    onSubmitInlineEdit: ({ text, scene, version, instruction }) => {
+      void submitDirectorPlanDraftRevision({ inlineQuote: { text, scene, version }, instruction });
+    },
+    isBusy: () => Boolean(directorPlan.pendingKind),
+    getActiveVersion: () => directorPlan.draftVersion
+  });
   // 页面恢复完之前不能发消息（startDirectorAgent 之后由 renderDirectorAgent 打开）。
   elements.directorAgentSend.disabled = true;
   if (elements.directorPlanSend) elements.directorPlanSend.disabled = true;
@@ -12046,7 +12129,9 @@ function bindDirectorAgentEvents() {
       + "[data-dp-qtab], [data-dp-option], [data-dp-delegate], [data-dp-qskip], [data-dp-qsubmit], "
       + "[data-dp-revise], [data-dp-remove-confirmed], [data-dp-remove-delegated], "
       + "[data-dp-remove-opening], [data-dp-remove-dialogue], [data-dp-draft], "
-      + "[data-dp-view], [data-dp-draft-version], [data-dp-toggle-final-review], [data-dp-stop-pending], [data-dp-revise-draft], [data-dp-adopt]"
+      + "[data-dp-view], [data-dp-draft-version], [data-dp-draft-view-diff], [data-dp-draft-mode], "
+      + "[data-dp-side-tab], [data-dp-copy-draft], [data-dp-quote-scene], [data-dp-quote-dialogue], [data-dp-remove-quote], "
+      + "[data-dp-toggle-final-review], [data-dp-stop-pending], [data-dp-revise-draft], [data-dp-adopt]"
     );
     if (!target) return;
     if ("dpStopPending" in target.dataset) {
@@ -12149,19 +12234,94 @@ function bindDirectorAgentEvents() {
       }
       return;
     }
+    if ("dpDraftViewDiff" in target.dataset) {
+      if (directorPlan.pendingKind) return;
+      if (directorPlan.setDraftViewMode("diff")) {
+        renderDirectorPlan({ forceDraftRender: true });
+      }
+      return;
+    }
+    if (target.dataset.dpDraftMode) {
+      if (directorPlan.pendingKind) return;
+      if (directorPlan.setDraftViewMode(target.dataset.dpDraftMode)) {
+        renderDirectorPlan({ forceDraftRender: true });
+      }
+      return;
+    }
+    if (target.dataset.dpSideTab) {
+      const tab = target.dataset.dpSideTab;
+      if (directorPlan.setDraftSideTab(tab)) {
+        for (const btn of elements.directorPlanDraftView?.querySelectorAll?.("[data-dp-side-tab]") || []) {
+          const active = btn.dataset.dpSideTab === tab;
+          btn.classList.toggle("is-active", active);
+          btn.setAttribute("aria-selected", active ? "true" : "false");
+        }
+        for (const panel of elements.directorPlanDraftView?.querySelectorAll?.("[data-dp-side-panel]") || []) {
+          panel.classList.toggle("hidden", panel.dataset.dpSidePanel !== tab);
+        }
+      }
+      return;
+    }
+    if ("dpCopyDraft" in target.dataset) {
+      const text = String(directorPlan.draft?.storyText || "");
+      if (!text) return;
+      void (async () => {
+        try {
+          await navigator.clipboard?.writeText(text);
+          target.classList.add("is-copied");
+          target.setAttribute("title", "已复制当前正文");
+          setTimeout(() => {
+            target.classList.remove("is-copied");
+            target.setAttribute("title", "复制当前版本正文");
+          }, 1600);
+        } catch {
+          window.prompt("复制以下剧本正文：", text);
+        }
+      })();
+      return;
+    }
+    if (target.dataset.dpQuoteScene !== undefined) {
+      if (directorPlan.pendingKind) return;
+      addDirectorPlanDraftQuoteAndFocus({
+        text: target.dataset.dpQuoteText || "",
+        scene: target.dataset.dpQuoteScene || "",
+        version: directorPlan.draftVersion
+      });
+      return;
+    }
+    if (target.dataset.dpQuoteDialogue !== undefined) {
+      if (directorPlan.pendingKind) return;
+      addDirectorPlanDraftQuoteAndFocus({
+        text: target.dataset.dpQuoteDialogue || "",
+        scene: "台词",
+        version: directorPlan.draftVersion
+      });
+      return;
+    }
+    if (target.dataset.dpRemoveQuote) {
+      if (directorPlan.pendingKind) return;
+      if (directorPlan.removeDraftQuote(target.dataset.dpRemoveQuote)) {
+        refreshDirectorPlanDraftQuotesInPlace();
+      }
+      return;
+    }
     if ("dpToggleFinalReview" in target.dataset) {
       if (directorPlan.pendingKind) return;
       directorPlan.toggleFinalReview();
       return renderDirectorPlan({ forceDraftRender: directorPlan.viewMode === "draft" });
     }
     if ("dpReviseDraft" in target.dataset) {
-      const revInput = elements.directorPlanDraftView?.querySelector?.("#directorPlanRevisionInput");
-      const instruction = String(revInput?.value || "").trim();
-      if (!instruction) return revInput?.focus();
-      return void requestDirectorPlanDraftNow({ draftFormat: "sceneScript", revisionInstruction: instruction });
+      return void submitDirectorPlanDraftRevision();
     }
     if (target.dataset.dpAdopt) {
       return void adoptDirectorPlanDraft({ autoStart: target.dataset.dpAdopt === "start" });
+    }
+  });
+
+  elements.directorPlanDraftView?.addEventListener("keydown", (event) => {
+    if (event.target?.id === "directorPlanRevisionInput" && event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      if (!directorPlan.pendingKind) void submitDirectorPlanDraftRevision();
     }
   });
 
@@ -12224,7 +12384,7 @@ async function bringLeftStoryToDirectorPlan() {
   });
 }
 
-async function requestDirectorPlanTopics({ direction = "", count = 4, more = false } = {}) {
+async function requestDirectorPlanTopics({ direction = "", count = DIRECTOR_PLAN_TOPICS_LIMITS.defaultCount, more = false } = {}) {
   if (!directorAgentStarted || directorPlanReadingFiles || planLibraryUi.busy || directorPlan.pendingKind) return null;
   const workspaceEpoch = browserWorkspace.epoch;
   const creatorContext = directorPlanCreatorContext();
@@ -12315,6 +12475,72 @@ async function requestDirectorPlanDraftNow({ draftFormat = "sceneScript", revisi
     renderDirectorPlan({ forceDraftRender: directorPlan.viewMode === "draft" });
     return null;
   }
+}
+
+async function extractDirectorPlanEngineFromMedia(media) {
+  if (!media || directorPlanReadingFiles || directorPlan.pendingKind || !directorAgentStarted) return null;
+  const status = elements.directorPlanMediaStatus;
+  directorPlanReadingFiles = true;
+  if (status) status.textContent = `正在从「${media.name || media.label || "参考视频"}」深度脱皮提炼故事引擎…`;
+  renderDirectorPlan();
+  try {
+    const cleanMedia = {
+      id: media.id,
+      kind: media.kind,
+      label: media.label || "视频 1",
+      name: media.name || "",
+      ...(media.durationSeconds ? { durationSeconds: media.durationSeconds } : {}),
+      ...(media.dataUrl ? { dataUrl: media.dataUrl } : {}),
+      ...(media.thumbnailDataUrl ? { thumbnailDataUrl: media.thumbnailDataUrl } : {}),
+      ...(Array.isArray(media.frames) && media.frames.length ? { frames: media.frames } : {})
+    };
+    const response = await requestDirectorPlanEndpoint("/api/director-agent/plan/engines/extract", {
+      sourceTitle: media.name || media.label || "",
+      media: [cleanMedia]
+    });
+    if (status) status.textContent = `已提炼故事引擎「${response.result.engine.engineName}」，请在资料库核对保存。`;
+    planLibraryUi.openEngineDraft(response.result.engine);
+    return response.result.engine;
+  } catch (error) {
+    if (status) status.textContent = isAbortError(error) ? "已取消提炼故事引擎。" : `提炼故事引擎失败 · ${error.message}`;
+    return null;
+  } finally {
+    directorPlanReadingFiles = false;
+    renderDirectorPlan();
+  }
+}
+
+async function extractDirectorPlanEngineFromFile(file) {
+  const provider = effectiveStageSetting("storyPlanner").provider;
+  const kind = classifyDirectorPlanMediaFile(file);
+  if (kind !== "video") throw new Error("请选择 MP4、WebM 或 MOV 参考视频文件。");
+  const prepared = await prepareDirectorPlanMediaFile(file, { id: "vid-engine-extract", label: "视频 1", kind: "video" }, provider);
+  const cleanMedia = {
+    id: prepared.id,
+    kind: prepared.kind,
+    label: prepared.label,
+    name: prepared.name || file.name || "",
+    ...(prepared.durationSeconds ? { durationSeconds: prepared.durationSeconds } : {}),
+    ...(prepared.thumbnailDataUrl ? { thumbnailDataUrl: prepared.thumbnailDataUrl } : {}),
+    ...(Array.isArray(prepared.frames) && prepared.frames.length ? { frames: prepared.frames } : {})
+  };
+  const payload = withModelOverrides({
+    series: planLibraryUi.series,
+    sourceTitle: prepared.name || file.name || "",
+    media: [cleanMedia]
+  });
+  const options = await directorPlanRequestOptions(
+    payload,
+    provider,
+    (id) => (id === prepared.id ? prepared : null),
+    null
+  );
+  const response = await fetch("/api/director-agent/plan/engines/extract", { method: "POST", ...options });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data.ok) {
+    throw createApiRequestError(data, response.status, `提炼失败（${response.status}）`);
+  }
+  return data.result.engine;
 }
 
 // 与导演助手同规格：不走 api()，避免把规划对话/成稿的用量混进生产步骤的合计。

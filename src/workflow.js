@@ -84,10 +84,21 @@ import {
   mockMemeResearch,
   normalizeMemeResearchRequest
 } from "./director-plan-meme-research.js";
+import {
+  DIRECTOR_PLAN_ENGINE_EXTRACT_SCHEMA_NAME,
+  STORY_ENGINE_EXTRACT_SYSTEM_PROMPT,
+  STORY_ENGINE_LIMITS,
+  directorPlanEngineExtractModelSchema,
+  directorPlanEngineExtractPrompt,
+  directorPlanEngineExtractRetryPrompt,
+  ensureDirectorPlanEngineExtractContract,
+  mockDirectorPlanEngineExtract
+} from "./director-plan-story-engines.js";
 import { buildTopicsDiversityBrief } from "./director-plan-comedy-engines.js";
 import { authorTexts, planSeries, libraryInstructions, librarySuggestionsSchema, normalizeLibraryControl, validateSuggestions } from "./director-plan-library.js";
-import { turnAllowsModifyingExistingConfirmed } from "../public/director-plan-state.js";
+import { DirectorPlanInputError, normalizeDirectorPlanMedia, turnAllowsModifyingExistingConfirmed } from "../public/director-plan-state.js";
 import {
+  STORY_PLANNER_REVIEW_STAGE,
   STORY_PLANNER_STAGE,
   buildDirectorPlanProviderFrames,
   ensureDirectorPlanDraftContract,
@@ -197,6 +208,9 @@ export class WorkflowService {
     if (storyClient) this.clients[canonicalProvider(storyProvider)] = storyClient;
     if (animationClient) this.clients[canonicalProvider(animationProvider)] = animationClient;
     this.hasExplicitShotVideoPromptDefault = Boolean(stageDefaults && Object.hasOwn(stageDefaults, "shotVideoPrompt"));
+    this.hasExplicitShotVideoPromptReviewDefault = Boolean(stageDefaults && Object.hasOwn(stageDefaults, "shotVideoPromptReview"));
+    this.hasExplicitStoryboardEditorialDefault = Boolean(stageDefaults && Object.hasOwn(stageDefaults, "storyboardEditorial"));
+    this.hasExplicitStoryPlannerReviewDefault = Boolean(stageDefaults && Object.hasOwn(stageDefaults, "storyPlannerReview"));
     this.stageDefaults = normalizeStageDefaults(stageDefaults, {
       provider: client ? "MiMo" : firstClientProvider(this.clients),
       storyProvider,
@@ -245,6 +259,9 @@ export class WorkflowService {
   updateStageDefaults(nextStageDefaults) {
     if (!nextStageDefaults || typeof nextStageDefaults !== "object") return;
     this.hasExplicitShotVideoPromptDefault = Object.hasOwn(nextStageDefaults, "shotVideoPrompt");
+    this.hasExplicitShotVideoPromptReviewDefault = Object.hasOwn(nextStageDefaults, "shotVideoPromptReview");
+    this.hasExplicitStoryboardEditorialDefault = Object.hasOwn(nextStageDefaults, "storyboardEditorial");
+    this.hasExplicitStoryPlannerReviewDefault = Object.hasOwn(nextStageDefaults, "storyPlannerReview");
     this.stageDefaults = normalizeStageDefaults(nextStageDefaults, {
       provider: firstClientProvider(this.clients)
     });
@@ -711,7 +728,7 @@ export class WorkflowService {
     };
   }
 
-  async _runStoryPlannerJson({ input, prompt, systemPrompt = DIRECTOR_PLAN_SYSTEM_PROMPT, retryPromptBuilder, responseSchema, validate, mockResult, media = [], planSession, capThinkingLevel = "", googleSearch = false, onGrounding = null }) {
+  async _runStoryPlannerJson({ input, prompt, systemPrompt = DIRECTOR_PLAN_SYSTEM_PROMPT, retryPromptBuilder, responseSchema, validate, mockResult, media = [], planSession, capThinkingLevel = "", googleSearch = false, onGrounding = null, stage = STORY_PLANNER_STAGE }) {
     if (!this.hasLiveClient) {
       return {
         data: validate(mockResult()),
@@ -719,12 +736,13 @@ export class WorkflowService {
           provider: "demo",
           model: "demo",
           providerCalls: 0,
-          stageKey: STORY_PLANNER_STAGE
+          stageKey: stage
         })
       };
     }
-    const settings = this.resolveStage(STORY_PLANNER_STAGE, input);
-    this.assertStageClient(settings, stageLabel(STORY_PLANNER_STAGE));
+    const settings = this.resolveStage(stage, input);
+    const label = stageLabel(stage);
+    this.assertStageClient(settings, label);
     const effectiveThinkingLevel = (
       capThinkingLevel === "medium"
       && settings.provider === "Gemini"
@@ -734,14 +752,14 @@ export class WorkflowService {
     if (Array.isArray(media) && media.length > 0) {
       if (settings.provider === "DeepSeek" || (settings.provider === "Qwen" && isKnownQwenTextOnlyModel(settings.model))) {
         throw new InputError(
-          `故事规划已附带图片或视频参考，但当前选用的「${settings.provider}${settings.model ? ` (${settings.model})` : ""}」仅支持纯文本；请在模型设置里为「故事规划」选择支持视觉的 Gemini、Claude、MiMo 或 Qwen 视觉模型。`
+          `${label}已附带图片或视频参考，但当前选用的「${settings.provider}${settings.model ? ` (${settings.model})` : ""}」仅支持纯文本；请在模型设置里为「${label}」选择支持视觉的 Gemini、Claude、MiMo 或 Qwen 视觉模型。`
         );
       }
       frames = buildDirectorPlanProviderFrames(media, { provider: settings.provider });
     }
     let providerCalls = 0;
     const rejections = [];
-    const outputLogWriter = this.stageModelOutputLogWriters?.get(STORY_PLANNER_STAGE) || null;
+    const outputLogWriter = this.stageModelOutputLogWriters?.get(stage) || this.stageModelOutputLogWriters?.get(STORY_PLANNER_STAGE) || null;
     const recordAttempt = outputLogWriter?.enabled ? (attempt) => outputLogWriter.recordAttempt(attempt) : null;
     const useGeminiSearch = Boolean(googleSearch && settings.provider === "Gemini");
     const run = (parts, cachedContent) => this.modelCallCoordinator.runJson({
@@ -759,7 +777,7 @@ export class WorkflowService {
         responseSchema
       },
       provider: settings.provider || "",
-      stage: STORY_PLANNER_STAGE,
+      stage,
       maxProviderCalls: 2,
       attemptObserver: async (attempt) => {
         providerCalls += 1;
@@ -807,7 +825,7 @@ export class WorkflowService {
         model: settings.model || "",
         providerCalls,
         rejections,
-        stageKey: STORY_PLANNER_STAGE
+        stageKey: stage
       })
     };
   }
@@ -884,14 +902,21 @@ export class WorkflowService {
     if (series !== undefined) {
       seriesName = planSeries(series);
       if (this.directorPlanLibrary && this.hasLiveClient) {
-        topicsCtx = this.directorPlanLibrary.topicsContext(seriesName, control);
+        topicsCtx = this.directorPlanLibrary.topicsContext(seriesName, {
+          ...control,
+          onlyPinnedMemes: true,
+          count: topicsInput.count
+        });
       }
     }
     const recentTopics = topicsCtx?.recentTopics || [];
     const hasStyleBible = Boolean(topicsCtx?.styleBible);
+    const storyEngines = topicsCtx?.storyEngines || [];
+    const hasStoryEngines = storyEngines.length > 0;
+    const ensembleNames = topicsCtx?.characterNames || [];
     const diversityBrief = buildTopicsDiversityBrief({
       count: topicsInput.count,
-      characterNames: topicsCtx?.characterNames || [],
+      characterNames: ensembleNames,
       fixedName: extractFixedCharacterName(topicsInput.creatorContext.fixedCharacter),
       hasStyleBible,
       direction: topicsInput.direction
@@ -903,8 +928,10 @@ export class WorkflowService {
     const prompt = directorPlanTopicsPrompt({
       ...topicsInput,
       hasStyleBible,
+      hasStoryEngines,
       diversityBrief,
-      recentTopics
+      recentTopics,
+      ensembleNames
     }) + (topicsCtx?.prompt || "");
     const { data, metadata } = await this._runStoryPlannerJson({
       input: request,
@@ -917,19 +944,71 @@ export class WorkflowService {
       },
       validate: (candidate) => ensureDirectorPlanTopicsContract(candidate, {
         excludeTitles: mergedExcludeTitles,
-        expectedCount: topicsInput.count
+        expectedCount: topicsInput.count,
+        validEngines: storyEngines
       }),
       mockResult: () => mockDirectorPlanTopics(topicsInput)
     });
     if (seriesName && this.directorPlanLibrary && this.hasLiveClient) {
       this.directorPlanLibrary.recordTopicHistory(seriesName, data.topics, { source: "topic" });
+      const usedEngines = data.topics
+        .filter((item) => item.engineId)
+        .map((item) => ({ engineId: item.engineId, episodeTitle: item.title }));
+      if (usedEngines.length) {
+        this.directorPlanLibrary.recordStoryEngineUse(seriesName, usedEngines);
+      }
     }
     return {
       topics: data.topics,
       ...(topicsCtx?.styleBible ? { styleBible: topicsCtx.styleBible } : {}),
+      ...(hasStoryEngines ? { storyEngineCandidateCount: storyEngines.length } : {}),
       ...(topicsCtx?.counts ? { librarySummary: topicsCtx.counts } : {}),
       metadata
     };
+  }
+
+  /**
+   * 故事引擎库 · 从参考视频或文本深度脱皮提炼一张可复用的抽象故事引擎卡（不翻拍）。
+   */
+  async extractDirectorPlanStoryEngine(input, originalVideos, planSession) {
+    const req = input && typeof input === "object" ? input : {};
+    let media = [];
+    try {
+      media = normalizeDirectorPlanMedia(req.media || [], originalVideos);
+    } catch (error) {
+      if (error instanceof DirectorPlanInputError) throw new InputError(error.message, error.details);
+      throw error;
+    }
+    const sourceText = String(req.sourceText || "").trim();
+    const note = String(req.note || "").trim();
+    if (!media.length && !sourceText) {
+      throw new InputError("请附带参考视频/图片或输入文字剧情后再提炼故事引擎");
+    }
+    if (sourceText.length > STORY_ENGINE_LIMITS.maxSourceTextChars) {
+      throw new InputError(`文字素材最多 ${STORY_ENGINE_LIMITS.maxSourceTextChars} 字符`);
+    }
+    if (note.length > STORY_ENGINE_LIMITS.maxNoteChars) {
+      throw new InputError(`补充说明最多 ${STORY_ENGINE_LIMITS.maxNoteChars} 字符`);
+    }
+    const firstMediaName = media.find((item) => item.name)?.name || "";
+    const sourceTitle = String(req.sourceTitle || firstMediaName || "").trim().slice(0, STORY_ENGINE_LIMITS.maxSourceTitleChars);
+    const prompt = directorPlanEngineExtractPrompt({ sourceTitle, sourceText, note, media });
+    const { data, metadata } = await this._runStoryPlannerJson({
+      input: req,
+      media,
+      planSession,
+      systemPrompt: STORY_ENGINE_EXTRACT_SYSTEM_PROMPT,
+      prompt,
+      retryPromptBuilder: directorPlanEngineExtractRetryPrompt,
+      responseSchema: {
+        name: DIRECTOR_PLAN_ENGINE_EXTRACT_SCHEMA_NAME,
+        schema: directorPlanEngineExtractModelSchema()
+      },
+      validate: (candidate) => ensureDirectorPlanEngineExtractContract(candidate, { sourceTitle }),
+      mockResult: () => mockDirectorPlanEngineExtract({ sourceTitle }),
+      capThinkingLevel: "medium"
+    });
+    return { engine: data, metadata };
   }
 
   /**
@@ -1016,7 +1095,10 @@ export class WorkflowService {
     const { data: initialDraft, metadata: initialMeta } = await this._runStoryPlannerJson({
       input: request,
       media: combinedMedia, planSession,
-      prompt: directorPlanDraftPrompt(draftInput) + (context?.prompt || ""),
+      prompt: directorPlanDraftPrompt({
+        ...draftInput,
+        styleBible: context?.styleBible || null
+      }) + (context?.prompt || ""),
       retryPromptBuilder: directorPlanDraftRetryPrompt,
       responseSchema: { name: DIRECTOR_PLAN_DRAFT_MODEL_SCHEMA_NAME, schema: withMemeUses(directorPlanDraftModelSchema(), context?.memeCandidates) },
       validate: (candidate) => {
@@ -1053,8 +1135,16 @@ export class WorkflowService {
       aiFilledDetails: [...(initialDraft.aiFilledDetails || [])],
       notes: [...(initialDraft.notes || [])]
     };
+    const hasReviewOverride = Boolean(
+      request?.modelOverrides?.[STORY_PLANNER_REVIEW_STAGE]
+      || request?.modelSelection?.[STORY_PLANNER_REVIEW_STAGE]
+    );
+    const reviewStage = (this.hasExplicitStoryPlannerReviewDefault !== false || hasReviewOverride)
+      ? STORY_PLANNER_REVIEW_STAGE
+      : STORY_PLANNER_STAGE;
     const { data: polishedDraft, metadata: polishMeta } = await this._runStoryPlannerJson({
       input: request,
+      stage: reviewStage,
       media: combinedMedia, planSession,
       systemPrompt: DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT,
       prompt: directorPlanDraftPolishPrompt({
@@ -1087,18 +1177,31 @@ export class WorkflowService {
       mockResult: () => mockDirectorPlanDraftPolish(initialDraftSnapshot)
     });
     const initialStage = initialMeta?.[STORY_PLANNER_STAGE] || {};
-    const polishStage = polishMeta?.[STORY_PLANNER_STAGE] || {};
+    const polishStage = polishMeta?.[reviewStage] || {};
     const combinedMetadata = {
       [STORY_PLANNER_STAGE]: {
-        provider: polishStage.provider || initialStage.provider || "",
-        model: polishStage.model || initialStage.model || "",
+        provider: initialStage.provider || polishStage.provider || "",
+        model: initialStage.model || polishStage.model || "",
         providerCalls: (initialStage.providerCalls || 0) + (polishStage.providerCalls || 0),
         rejections: [...(initialStage.rejections || []), ...(polishStage.rejections || [])],
         steps: [
-          { step: "draft", providerCalls: initialStage.providerCalls || 0, rejections: initialStage.rejections || [] },
-          { step: "finalReview", providerCalls: polishStage.providerCalls || 0, rejections: polishStage.rejections || [] }
+          {
+            step: "draft",
+            provider: initialStage.provider || "",
+            model: initialStage.model || "",
+            providerCalls: initialStage.providerCalls || 0,
+            rejections: initialStage.rejections || []
+          },
+          {
+            step: "finalReview",
+            provider: polishStage.provider || "",
+            model: polishStage.model || "",
+            providerCalls: polishStage.providerCalls || 0,
+            rejections: polishStage.rejections || []
+          }
         ]
-      }
+      },
+      ...(reviewStage !== STORY_PLANNER_STAGE ? { [STORY_PLANNER_REVIEW_STAGE]: polishStage } : {})
     };
     if (context?.series && this.directorPlanLibrary && this.hasLiveClient) {
       this.directorPlanLibrary.recordTopicHistory(context.series, [{
@@ -3126,7 +3229,9 @@ function normalizeStageDefaults(stageDefaults = null, fallback = {}) {
     variants: { provider, model: "", maxCompletionTokens: null },
     fullStory: { provider: fallback.storyProvider || provider, model: fallback.storyModel || "", maxCompletionTokens: fallback.storyMaxCompletionTokens || null },
     animationPlan: { ...animationFallback },
+    storyboardEditorial: { ...animationFallback },
     shotVideoPrompt: { ...animationFallback },
+    shotVideoPromptReview: { ...(stageDefaults?.shotVideoPrompt || animationFallback) },
     characterReference: { provider, model: "", maxCompletionTokens: null },
     // 剧情体检此前不在这张表里，于是任何不经服务端的调用都解析出 provider: ""，
     // 在调模型**之前**就 InputError——这正是它长期没被真实调用过的一部分原因。
@@ -3151,6 +3256,8 @@ function normalizeStageDefaults(stageDefaults = null, fallback = {}) {
     directorAgent: { provider, model: "", maxCompletionTokens: 8192 },
     // 故事规划助手（2026-11-29）：渐进剧作共创与成稿，支持全纯文本供应商（含 Gemini 4）。
     storyPlanner: { provider, model: "", maxCompletionTokens: 32768 },
+    // 剧情终审精修（2026-12-07）：与故事规划初稿解耦，独立路由轻量模型做防穿帮清单终审。
+    storyPlannerReview: { ...(stageDefaults?.storyPlanner || { provider, model: "", maxCompletionTokens: 32768 }) },
     // 剪辑 AI 审片（2026-11-29）：看完整粗剪成片给时间轴优化标注，默认 Gemini 4 Hydrogen High。
     timelineReview: { provider: "Gemini", model: "gemini-4-hydrogen", thinkingLevel: "high", maxCompletionTokens: 32768 },
     // 参考片仿写（2026-10-24）：不跟随默认供应商，固定 Claude Opus 5.5、effort xhigh（10-23 对照实验唯一复现的配置）。
@@ -3235,7 +3342,9 @@ function stageLabel(stage) {
     variants: "故事候选",
     fullStory: "完整剧情",
     animationPlan: "动画镜头生产包",
+    storyboardEditorial: "分镜审阅与修订",
     shotVideoPrompt: "单镜视频提示词",
+    shotVideoPromptReview: "单镜提示词终审",
     characterReference: "人物参考修正",
     storyCandidateReview: "候选对照评审",
     storyCandidateRevision: "命题定向修订",
@@ -3244,6 +3353,7 @@ function stageLabel(stage) {
     oneSentenceEdit: "一句话修改",
     directorAgent: "导演助手",
     storyPlanner: "故事规划",
+    storyPlannerReview: "剧情终审精修",
     timelineReview: "剪辑 AI 审片",
     referenceRewrite: "主题变体"
   })[stage] || stage;

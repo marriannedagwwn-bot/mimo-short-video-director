@@ -19,6 +19,12 @@ export function locationImageSize(aspectRatio) {
   return LOCATION_IMAGE_SIZES[aspectRatio] || "";
 }
 
+function normalizeCharacterNames(characterNames = []) {
+  return (Array.isArray(characterNames) ? characterNames : [])
+    .map((name) => String(name || "").trim())
+    .filter(Boolean);
+}
+
 function stripLocationOwnership(text, characterNames = []) {
   let cleaned = String(text || "");
   for (const name of characterNames) {
@@ -29,34 +35,99 @@ function stripLocationOwnership(text, characterNames = []) {
   return cleaned;
 }
 
-// 布局里写到已登记角色名的分句不写进空景提示词（场景图里不能有人）。
-// 仅保留归属地名（如「刃卧室」「银狼房间」），避免误删固定陈设描写。
+function mentionsCharacter(text, names) {
+  if (!names.length) return false;
+  const probe = stripLocationOwnership(text, names);
+  return names.some((name) => probe.includes(name));
+}
+
+function stripCharacterParentheticals(text, names) {
+  if (!names.length) return String(text || "");
+  return String(text || "").replace(/（[^（）]*）|\([^()]*\)/gu, (segment) => (
+    mentionsCharacter(segment, names) ? "" : segment
+  ));
+}
+
+// 布局里写到已登记角色名的内容不写进空景提示词（场景图里不能有人）。
+// 先剥离带角色占位/动作说明的括号注释（如「三人沙发（供银狼倒挂、星熟睡）」保留沙发本体），
+// 仅保留归属地名（如「刃卧室」「银狼房间」）；句内逗号分句仅剔除含角色名的分句，避免误删固定陈设。
 export function layoutWithoutCharacters(layout, characterNames = []) {
-  const names = (Array.isArray(characterNames) ? characterNames : []).map((name) => String(name || "").trim()).filter(Boolean);
-  const clauses = String(layout || "").split(/(?<=[。；;！？!?\n])/u);
-  return clauses
-    .filter((clause) => {
-      const probe = stripLocationOwnership(clause, names);
-      return !names.some((name) => probe.includes(name));
-    })
+  const names = normalizeCharacterNames(characterNames);
+  const withoutParens = stripCharacterParentheticals(layout, names);
+  const clauses = withoutParens.split(/(?<=[。；;！？!?\n])/u);
+  const kept = [];
+  for (const clause of clauses) {
+    if (!clause.replace(/[。；;！？!?\s]+/gu, "")) continue;
+    if (!mentionsCharacter(clause, names)) {
+      kept.push(clause);
+      continue;
+    }
+    const match = /^(.*?)([。；;！？!?\n]?)$/su.exec(clause);
+    const body = match ? match[1] : clause;
+    const ending = match ? match[2] : "";
+    const cleanParts = body
+      .split(/[，,]/u)
+      .map((part) => part.trim())
+      .filter((part) => part && !mentionsCharacter(part, names));
+    if (cleanParts.length) kept.push(`${cleanParts.join("，")}${ending}`);
+  }
+  return kept
     .join("")
     .trim()
     .replace(/[；;]$/u, "。");
 }
 
 const TEMPORAL_LIGHTING_TRANSITION = /(?:^|[，,])\s*(?:随(?:着)?[^，,。；;]*(?:转|变|暗|亮|压|降|升)|随后|之后|后来|片刻后|紧接着|推开时|打开时|被按亮|亮起后|熄灭后|直到|最后|渐暗|渐亮|转为|在[^，,。；;]*(?:结束后|定格后|后亮起|后打开|后变为))/u;
+const STYLE_PREFACE_RE = /(?:动画|画风|电影风格|风格|2\.5D|2D|3D|宫崎骏|新海诚|手绘质感|暖色系|冷色系)/u;
+const CONCRETE_LIGHTING_RE = /(?:(?<![A-Za-z0-9])S\d+(?![0-9])|开场|初始|清晨|早晨|上午|正午|午后|下午|傍晚|黄昏|夕阳|日落|深夜|凌晨|夜晚|夜间|夜色|黑夜|漆黑|昏暗|偏暗|明亮|全屋|熄灯|关灯|开灯|关闭|不发光|阳光|日光|斜阳|夕光|月色|月光|灯光|吊灯|吸顶灯|台灯|夜灯|阴天|毛毛雨|雨中|晴天|斜射|斜照|斜洒|漫射|逆光|门缝|窗外|落地窗|玻璃窗)/u;
+const LEADING_SCENE_PHASE_RE = /^(?:在\s*)?S\d+(?:\s*[至到\-~—]\s*S\d+)?(?:\s*(?:开场|初始|阶段|时段|为|：|:)|[^，,。；;]{0,6}?前)?\s*/u;
 
-// 只取开场那个时段的光线与初始光源/设备开关状态：保留第一句里的全部静态开场描写
-// （例如「开场全屋陷入柔和深暗的夜色，书桌电脑、充电掌机与右侧小夜灯均处于关闭熄灭状态、不发光」），
-// 只剔除后续分句里的天气变化或时间推移（如「随乌云压来转为灰蓝」「大雨时…」）。
-export function openingLighting(lighting) {
-  const firstSentence = String(lighting || "").split(/[；;。\n]/u).map((part) => part.trim()).find(Boolean) || "";
-  if (!firstSentence) return "";
-  const parts = firstSentence.split(/[，,]/u).map((part) => part.trim()).filter(Boolean);
+function stripCharacterLightSources(part, names) {
+  let cleaned = stripCharacterParentheticals(part, names);
+  for (const name of names) {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    // 剔除并列光源中属于角色随身道具的部分（如「与银狼战术夜视仪的幽绿微光」）
+    cleaned = cleaned.replace(
+      new RegExp(`[、与和及][^，,、与和及]*?${escaped}[^，,、与和及]*?(?:微光|光芒|光晕|亮光|绿光|红光|蓝光|白光|黄光|灯光|屏幕光|荧光|光斑|光照|光影|投影|反光|光源|光)`, "gu"),
+      ""
+    );
+  }
+  return cleaned.replace(/^[、与和及]+/u, "").replace(/[、与和及]+$/u, "").trim();
+}
+
+// 只取开场那个时段的光线与初始光源/设备开关状态：若第一句仅为画风总起（未写具体时段或开关光态），
+// 跳过导语取真正描述首场/开场光线的下一句；剔除后续时间/天气变化与角色随身光源，保留静态开场描写。
+export function openingLighting(lighting, { characterNames = [], firstSceneId = "" } = {}) {
+  const sentences = String(lighting || "").split(/[；;。\n]/u).map((part) => part.trim()).filter(Boolean);
+  if (!sentences.length) return "";
+  const names = normalizeCharacterNames(characterNames);
+  const sceneId = String(firstSceneId || "").trim();
+
+  let targetSentence = sentences[0];
+  const firstHasScene = /(?<![A-Za-z0-9])S\d+(?![0-9])/u.test(sentences[0]);
+  const firstIsStylePreface = !firstHasScene
+    && STYLE_PREFACE_RE.test(sentences[0])
+    && !CONCRETE_LIGHTING_RE.test(sentences[0]);
+  if (sentences.length > 1) {
+    const firstSceneRe = sceneId ? new RegExp(`^(?:在\\s*)?${sceneId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![0-9])`, "u") : null;
+    if (firstSceneRe && !firstHasScene) {
+      const matched = sentences.slice(1).find((sentence) => firstSceneRe.test(sentence));
+      if (matched) targetSentence = matched;
+    }
+    if (targetSentence === sentences[0] && firstIsStylePreface) {
+      const next = sentences[1];
+      if (next && !TEMPORAL_LIGHTING_TRANSITION.test(next)) targetSentence = next;
+    }
+  }
+
+  const normalized = targetSentence.replace(LEADING_SCENE_PHASE_RE, "").trim() || targetSentence;
+  const parts = normalized.split(/[，,]/u).map((part) => part.trim()).filter(Boolean);
   const kept = [];
   for (const part of parts) {
     if (kept.length > 0 && TEMPORAL_LIGHTING_TRANSITION.test(part)) break;
-    kept.push(part);
+    const cleaned = names.length ? stripCharacterLightSources(part, names) : part;
+    if (!cleaned || (names.length && mentionsCharacter(cleaned, names))) continue;
+    kept.push(cleaned);
   }
   return kept.join("，").trim();
 }
@@ -146,7 +217,8 @@ export function buildLocationReferenceImagePrompt({ location = {}, characterName
   const name = String(location?.name || "").trim();
   if (!name) return "";
   const layout = layoutWithoutCharacters(location.layout, characterNames);
-  const lighting = openingLighting(location?.lighting);
+  const firstSceneId = Array.isArray(location?.sourceSceneIds) ? String(location.sourceSceneIds[0] || "").trim() : "";
+  const lighting = openingLighting(location?.lighting, { characterNames, firstSceneId });
   const propStates = openingLocationPropStates(location, props, characterNames);
   const style = normalizeCharacterArtStyle(artStyle);
   const total = Number(count) || 1;

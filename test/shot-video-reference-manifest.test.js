@@ -510,3 +510,29 @@ test("generateShotVideo 透传 continuity 的 sourceShotId 到视频提示词清
   assert.match(result.referenceManifest, /第1张图是上一镜 A01 的尾帧，本镜开场及本场中这些人物或道具首次接续出现时，严格承接该图中人物的画面位置、姿态、朝向与道具状态起步/u);
   assert.equal(capturedPrompt, `${result.referenceManifest}\n${videoPrompt}`);
 });
+
+test("已有场景参考图或取景图时，用户上传参考图自动加上「只取局部物件/状态、禁抄原背景」约束（无场景图时保持简短原样）", () => {
+  const withLocation = buildReferenceManifestText([
+    { mediaType: "image", source: "location_reference", sourceLocationName: "家门外走廊与玄关门口" },
+    { mediaType: "image", source: "upload", name: "A04-7.38s.png" }
+  ], { provider: "LibTV" });
+  assert.match(withLocation, /参考图2 是用户上传的参考素材，仅参考其中与本镜正文匹配的局部物件或状态；本镜的场地背景、地面材质与光线氛围一律以场景参考图与正文描述为准，不要照抄该图中的原场景背景或地面/u);
+
+  const withView = buildReferenceManifestText([
+    { mediaType: "image", source: "upload", imageRole: "view", name: "corridor-view.png" },
+    { mediaType: "image", source: "upload", name: "A04-7.38s.png" }
+  ], { provider: "Seedance" });
+  assert.match(withView, /参考图2 是用户上传的参考素材，仅参考其中与本镜正文匹配的局部物件或状态；本镜的场地背景、地面材质与光线氛围一律以选定取景图与正文描述为准，不要照抄该图中的原场景背景或地面/u);
+
+  const h3WithLocation = buildReferenceManifestText([
+    { mediaType: "image", source: "location_reference", sourceLocationName: "走廊" },
+    { mediaType: "image", source: "upload", name: "A04-7.38s.png" }
+  ], { provider: "MiniMax" });
+  assert.match(h3WithLocation, /<Picture 2> is a user-supplied reference image for matching local props or states only.*do not copy the source image's original background/u);
+
+  // 合法反例：没有场景参考图也没有取景图时，保持原简短措辞不变
+  const standalone = buildReferenceManifestText([
+    { mediaType: "image", source: "upload", name: "solo.png" }
+  ], { provider: "LibTV" });
+  assert.equal(standalone, "本次提供的参考素材：参考图1 是用户上传的参考素材。");
+});

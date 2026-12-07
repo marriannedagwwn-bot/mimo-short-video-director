@@ -202,7 +202,8 @@ test("视频入口的完整剧情、角色边界与 4.0 分镜提示词与改动
   // 2026-12-04：directorGuidance 补充室内 Q 版防监控大广角、对话禁止连续 3 镜以上单人正面站桩对口型、不硬插无信息静止家具空镜，按同一份输入重算。
   // 移除误入第 6–8 条开头的源码行号，保留规则正文。
   // 2026-12-06（LibTV A01/A02/A08 与气泡头像漏角色实测）：补充闪回强视觉区分、精简音效与禁用综艺贴片音、禁实景漫画放射线、覆盖空场景旧陈设与地标朝向，以及气泡头像/照片/屏幕中露脸角色须写入 beat.characters，按同一份输入重算。
-  assert.equal(sha(storyboardPrompt({ durationWindow: { min: 51, max: 69 }, targetDurationSeconds: 60, targetAspectRatio: "16:9", fullStory: {} })), "51dd0792217baf8029657da7837b79b088c41b97729b0e94432da373d84e18ef");
+  // 2026-12-07（午夜薯片拆弹行动 A01 实测与全片排查）：visualDesign 地点 layout 开场紧闭门不写「通往走廊」防生图多画门洞，lighting 首句直写开场时段与光源状态；对话拍补充日常嘱托延续手部生活小动作与自然眼神过渡、避免干站桩宣读，按同一份输入重算。
+  assert.equal(sha(storyboardPrompt({ durationWindow: { min: 51, max: 69 }, targetDurationSeconds: 60, targetAspectRatio: "16:9", fullStory: {} })), "109a1164ab1991249c8de884fb1f8f2a70d1ad45f8c6aa8af0ed5fff612aaa31");
 });
 
 test("角色边界的共用判断规则仍逐字出现在视频版提示词里（防漂移）", () => {

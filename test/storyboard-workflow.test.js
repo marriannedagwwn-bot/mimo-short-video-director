@@ -672,3 +672,61 @@ test("设计提示词：有外观必需事实时逐条列出可接受写法，�
   const {characterSettings, ...withoutBoundary} = projected;
   assert.doesNotMatch(storyboardPrompt(withoutBoundary), /可接受写法/u);
 });
+
+test("4.0 分镜后置审阅与修订走独立阶段 storyboardEditorial：初稿用 neon high，审修走 hydrogen high 并记入 metadata", async () => {
+  const {workflow: baseWorkflow, input, design, registry} = await retryFixture();
+  const requests = [];
+  const reviewWithIssue = {
+    strengths: ["节奏紧凑"],
+    guidance: ["首拍可更聚焦"],
+    items: [{
+      ref: "I1",
+      reportedProblem: "首拍视角描述可更清晰",
+      originalEvidence: [{ id: "P001", quote: input.fullStory.shootingSynopsis }],
+      guidance: "明确开场近景焦点"
+    }]
+  };
+  const revisionPatch = {
+    repairs: [{
+      ref: "I1",
+      disposition: "revise",
+      note: "已明确首拍焦点",
+      patches: [{
+        path: ["shotPlan", "0", "beats", "0", "framing"],
+        find: design.shotPlan[0].beats[0].framing,
+        replace: `${design.shotPlan[0].beats[0].framing}（聚焦主角动作）`
+      }]
+    }]
+  };
+  const answers = [registry, design, reviewWithIssue, revisionPatch, emptyReview];
+  const workflow = new WorkflowService({
+    groundingKey: baseWorkflow.groundingKey,
+    characterBoundaryKey: baseWorkflow.characterBoundaryKey,
+    clients: {
+      Gemini: {
+        async requestCompletion(request) {
+          requests.push(request);
+          return { content: JSON.stringify(answers.shift()), finishReason: "stop" };
+        }
+      }
+    },
+    stageDefaults: {
+      animationPlan: { provider: "Gemini", model: "gemini-4-neon", thinkingLevel: "high", maxCompletionTokens: 65536 },
+      storyboardEditorial: { provider: "Gemini", model: "gemini-4-hydrogen", thinkingLevel: "high", maxCompletionTokens: 65536 }
+    }
+  });
+
+  const {metadata} = await workflow.createAnimationPlanWithMetadata(input);
+  assert.equal(requests.length, 5);
+  // [0]=storyboardCharacterFacts, [1]=storyboardDesign 走 animationPlan (neon high)
+  assert.equal(requests[1].model, "gemini-4-neon");
+  assert.equal(requests[1].thinkingLevel, "high");
+  // [2]=storyboardReview, [3]=storyboardRevision, [4]=storyboardReviewFinal 全部走 storyboardEditorial (hydrogen high)
+  assert.equal(requests[2].model, "gemini-4-hydrogen");
+  assert.equal(requests[3].model, "gemini-4-hydrogen");
+  assert.equal(requests[4].model, "gemini-4-hydrogen");
+  assert.equal(metadata.storyboard.model, "gemini-4-neon");
+  assert.equal(metadata.storyboard.reviewProvider, "Gemini");
+  assert.equal(metadata.storyboard.reviewModel, "gemini-4-hydrogen");
+  assert.equal(metadata.storyboard.reviewThinkingLevel, "high");
+});

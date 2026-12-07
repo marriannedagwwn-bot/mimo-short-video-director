@@ -343,6 +343,7 @@ export async function generateShotVideo(options = {}) {
         aspectRatio,
         measuredWidth: measured.width,
         measuredHeight: measured.height,
+        sizeBytes: measured.sizeBytes,
         provider: videoProvider,
         model: videoModel,
         taskId: request.taskId,
@@ -529,19 +530,24 @@ async function assertUsableVideoOutput(outputPath, { outputProbe, skipFfprobeFor
   }
   // 返回实测时长与宽高供调用方如实记录。注入的 outputProbe 可以只给时长（数字），也可以给
   // { durationSeconds, width, height }；取不到的项视为「这条链路测不出」记 0——0 表示未测得，不表示为零。
+  const sizeBytes = positiveNumberOrZero(stat.size);
   if (typeof outputProbe === "function") {
     const probed = await outputProbe(outputPath);
     if (probed && typeof probed === "object") {
       return {
         durationSeconds: positiveNumberOrZero(probed.durationSeconds),
         width: Math.round(positiveNumberOrZero(probed.width)),
-        height: Math.round(positiveNumberOrZero(probed.height))
+        height: Math.round(positiveNumberOrZero(probed.height)),
+        sizeBytes
       };
     }
-    return { durationSeconds: positiveNumberOrZero(probed), width: 0, height: 0 };
+    return { durationSeconds: positiveNumberOrZero(probed), width: 0, height: 0, sizeBytes };
   }
-  if (!skipFfprobeForInjectedWorker) return probePlayableVideoOutput(outputPath);
-  return { durationSeconds: 0, width: 0, height: 0 };
+  if (!skipFfprobeForInjectedWorker) {
+    const probed = await probePlayableVideoOutput(outputPath);
+    return { ...probed, sizeBytes };
+  }
+  return { durationSeconds: 0, width: 0, height: 0, sizeBytes };
 }
 
 function positiveNumberOrZero(value) {

@@ -38,7 +38,7 @@ export const DIRECTOR_PLAN_LIMITS = Object.freeze({
   headerChars: 24,
   optionLabelChars: 80,
   optionReasonChars: 160,
-  revisionInstructionChars: 600,
+  revisionInstructionChars: 1800,
   titleChars: 80,
   artStyleChars: 200
 });
@@ -67,8 +67,8 @@ const VIDEO_DATA_URL_PATTERN = /^data:video\/[\w.+-]+;base64,[A-Za-z0-9+/]+=*$/u
 export const DIRECTOR_PLAN_TOPICS_LIMITS = Object.freeze({
   directionChars: 400,
   minCount: 2,
-  maxCount: 6,
-  defaultCount: 4,
+  maxCount: 8,
+  defaultCount: 6,
   maxExcludeTitles: 24,
   titleChars: 60
 });
@@ -331,6 +331,26 @@ function splitConflictIntoTwoBeats(coreConflict) {
   };
 }
 
+export function computeTopicTimelineRanges(estimatedSeconds = 80) {
+  const total = Math.max(15, Math.min(300, Math.round(Number(estimatedSeconds) || 80)));
+  const b1 = Math.max(4, Math.round(total * 0.15));
+  const b2 = Math.max(6, Math.round(total * 0.29));
+  const b3 = Math.max(6, Math.round(total * 0.31));
+  const b4 = Math.max(5, total - b1 - b2 - b3);
+  const t1 = b1;
+  const t2 = t1 + b2;
+  const t3 = t2 + b3;
+  return {
+    total,
+    beats: [
+      { start: 0, end: t1, duration: b1, range: `0–${t1} 秒` },
+      { start: t1, end: t2, duration: b2, range: `${t1}–${t2} 秒` },
+      { start: t2, end: t3, duration: b3, range: `${t2}–${t3} 秒` },
+      { start: t3, end: total, duration: b4, range: `${t3}–${total} 秒` }
+    ]
+  };
+}
+
 export function buildPlanStateFromTopic(topic, { lockConfirmed = true } = {}) {
   if (!topic || typeof topic !== "object") {
     throw new DirectorPlanInputError("选题内容无效");
@@ -339,6 +359,7 @@ export function buildPlanStateFromTopic(topic, { lockConfirmed = true } = {}) {
   const tagline = truncateText(String(topic.tagline || "").trim(), DIRECTOR_PLAN_LIMITS.statementChars);
   const openingHook = truncateText(String(topic.openingHook || "").trim(), DIRECTOR_PLAN_LIMITS.statementChars);
   const coreConflict = truncateText(String(topic.coreConflict || "").trim(), DIRECTOR_PLAN_LIMITS.statementChars);
+  const escalationSecond = truncateText(String(topic.escalationSecond || "").trim(), DIRECTOR_PLAN_LIMITS.statementChars);
   const endingTwist = truncateText(String(topic.endingTwist || "").trim(), DIRECTOR_PLAN_LIMITS.statementChars);
   const cast = Array.isArray(topic.cast)
     ? topic.cast.map((name) => String(name || "").trim()).filter(Boolean)
@@ -346,20 +367,20 @@ export function buildPlanStateFromTopic(topic, { lockConfirmed = true } = {}) {
   const narrativeMode = DIRECTOR_PLAN_NARRATIVE_MODES.includes(topic.narrativeMode)
     ? topic.narrativeMode
     : "dramatic";
-  const totalSeconds = Math.max(15, Math.min(300, Math.round(Number(topic.estimatedSeconds) || 75)));
-  const b1 = Math.max(4, Math.round(totalSeconds * 0.16));
-  const b2 = Math.max(6, Math.round(totalSeconds * 0.28));
-  const b3 = Math.max(6, Math.round(totalSeconds * 0.34));
-  const b4 = Math.max(5, totalSeconds - b1 - b2 - b3);
-  const conflictBeats = splitConflictIntoTwoBeats(coreConflict);
+  const timeline = computeTopicTimelineRanges(topic.estimatedSeconds || 75);
+  const [r1, r2, r3, r4] = timeline.beats;
+  const conflictBeats = escalationSecond
+    ? { setup: coreConflict, escalation: escalationSecond }
+    : splitConflictIntoTwoBeats(coreConflict);
 
   const confirmed = [];
   if (tagline) confirmed.push({ id: `D${confirmed.length + 1}`, topic: "核心选题", statement: tagline });
   if (cast.length) confirmed.push({ id: `D${confirmed.length + 1}`, topic: "出镜角色", statement: truncateText(cast.join("、"), DIRECTOR_PLAN_LIMITS.statementChars) });
   if (lockConfirmed) {
-    if (openingHook) confirmed.push({ id: `D${confirmed.length + 1}`, topic: "前5秒钩子", statement: openingHook });
-    if (coreConflict) confirmed.push({ id: `D${confirmed.length + 1}`, topic: "中段冲突升级", statement: coreConflict });
-    if (endingTwist) confirmed.push({ id: `D${confirmed.length + 1}`, topic: "结尾回旋镖", statement: endingTwist });
+    if (openingHook) confirmed.push({ id: `D${confirmed.length + 1}`, topic: escalationSecond ? `起手（${r1.range}）` : "前5秒钩子", statement: openingHook });
+    if (coreConflict) confirmed.push({ id: `D${confirmed.length + 1}`, topic: escalationSecond ? `升级一（${r2.range}）` : "中段冲突升级", statement: coreConflict });
+    if (escalationSecond) confirmed.push({ id: `D${confirmed.length + 1}`, topic: `升级二（${r3.range}）`, statement: escalationSecond });
+    if (endingTwist) confirmed.push({ id: `D${confirmed.length + 1}`, topic: escalationSecond ? `狠收尾（${r4.range}）` : "结尾回旋镖", statement: endingTwist });
   }
 
   const state = createEmptyDirectorPlanState();
@@ -372,10 +393,10 @@ export function buildPlanStateFromTopic(topic, { lockConfirmed = true } = {}) {
   }
   const beatStatus = lockConfirmed ? "confirmed" : "proposed";
   state.beatPreview = [
-    { order: 1, label: lockConfirmed ? "极速立钩" : "开场立钩", summary: openingHook || tagline || "强反差开场", status: beatStatus, approxSeconds: b1 },
-    { order: 2, label: lockConfirmed ? "错位起势" : "起势推进", summary: conflictBeats.setup, status: beatStatus, approxSeconds: b2 },
-    { order: 3, label: "升级拉扯", summary: conflictBeats.escalation, status: "proposed", approxSeconds: b3 },
-    { order: 4, label: lockConfirmed ? "回旋镖收网" : "收尾落点", summary: endingTwist || "顺着情绪自然收尾", status: beatStatus, approxSeconds: b4 }
+    { order: 1, label: lockConfirmed ? "极速立钩" : "开场立钩", summary: openingHook || tagline || "强反差开场", status: beatStatus, approxSeconds: r1.duration },
+    { order: 2, label: lockConfirmed ? "错位起势" : "起势推进", summary: conflictBeats.setup, status: beatStatus, approxSeconds: r2.duration },
+    { order: 3, label: "升级拉扯", summary: conflictBeats.escalation, status: escalationSecond ? beatStatus : "proposed", approxSeconds: r3.duration },
+    { order: 4, label: lockConfirmed ? "回旋镖收网" : "收尾落点", summary: endingTwist || "顺着情绪自然收尾", status: beatStatus, approxSeconds: r4.duration }
   ];
   return state;
 }

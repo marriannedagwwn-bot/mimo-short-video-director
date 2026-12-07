@@ -499,7 +499,9 @@ export function mountMediaToolbar({
       : 8;
     const maxRight = Math.max(barW + 12, viewport.clientWidth - inspectorRightClear);
     const left = Math.max(66, Math.min(maxRight - barW, x + (b.width * view.scale - barW) / 2));
-    let top = Math.max(62, y - 34 - barH);
+    const headEl = item.kind === "video" ? columns.get(item.home)?.querySelector(".sc-video-head") : null;
+    const headClear = headEl ? Math.max(34, (headEl.offsetHeight || 24) + Math.round(8 * view.scale) + 12) : 34;
+    let top = Math.max(62, y - headClear - barH);
     const ed = activeEditorRect();
     if (ed && overlaps({ left, top, right: left + barW, bottom: top + barH }, ed)) {
       const belowNode = nodeBottom + 10;
@@ -794,7 +796,16 @@ export function mountMediaToolbar({
     const b=ev.target.closest("[data-media-tool],[data-player-frame],[data-pick-panorama]");
     if (!b) return;
     if (b.dataset.pickPanorama) material.selectNode(material.nodes.get(b.dataset.pickPanorama));
-    const item=current();
+    const histNode = b.matches("[data-player-frame]") ? b.closest("[data-sc-history-node]") : null;
+    const item = histNode
+      ? (() => {
+          const histVideo = histNode.querySelector("video");
+          const shotId = histNode.dataset.scHistoryShot;
+          return histVideo && shotId
+            ? { kind: "video", video: histVideo, url: histVideo.getAttribute("src"), home: shotId, box: position(shotId), name: shotId }
+            : null;
+        })()
+      : current();
     if (!item) return;
     const action=b.dataset.mediaTool || (b.dataset.pickPanorama ? "view" : "frame");
     try {

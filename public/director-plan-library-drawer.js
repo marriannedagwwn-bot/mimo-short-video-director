@@ -2,7 +2,8 @@
 // 严格纯内存状态，不写入任何浏览器存储。
 
 const VALID_KINDS = new Set(["character", "setting", "meme"]);
-const VALID_TABS = new Set(["character", "setting", "meme", "styleBible"]);
+const VALID_TABS = new Set(["character", "setting", "meme", "storyEngine", "styleBible"]);
+const ENGINE_CATEGORIES = ["信息差误会", "嘴硬打脸", "规则错位", "善意反噬", "关系博弈", "反差破防"];
 
 export function createPlanLibraryDrawer({
   container,
@@ -19,6 +20,7 @@ export function createPlanLibraryDrawer({
   withModelOverrides = (body) => body,
   prepareImageFile = null,
   prepareAudioFile = null,
+  extractEngineFromFile = null,
   confirm = (msg) => (typeof window !== "undefined" && typeof window.confirm === "function" ? window.confirm(msg) : true)
 }) {
   let open = false;
@@ -30,6 +32,10 @@ export function createPlanLibraryDrawer({
   let includeArchived = false;
   let mode = "list";
   let items = [];
+  let storyEngines = [];
+  let storyEnginesLoaded = false;
+  let storyEngineCountHint = 0;
+  let engineForm = null;
   let seriesProfile = null;
   let seriesStyleBible = null;
   let styleBiblePresets = [];
@@ -92,13 +98,193 @@ export function createPlanLibraryDrawer({
     try {
       const series = currentSeries();
       const query = `library/items?series=${encodeURIComponent(series)}&includeArchived=${includeArchived ? "1" : "0"}`;
-      const res = await request(query);
+      const [res, engRes] = await Promise.all([
+        request(query),
+        request(`engines?series=${encodeURIComponent(series)}&includeArchived=${includeArchived ? "1" : "0"}`).catch(() => null)
+      ]);
       if (series !== currentSeries()) return;
       items = Array.isArray(res.items) ? res.items : [];
+      if (engRes && Array.isArray(engRes.engines)) {
+        storyEngines = engRes.engines;
+        storyEnginesLoaded = true;
+        storyEngineCountHint = storyEngines.filter((e) => e.status !== "archived").length;
+      }
     } catch (error) {
       setStatus(`加载资料库失败 · ${error.message}`, "error");
     } finally {
       loading = false;
+      draw();
+    }
+  }
+
+  function filteredStoryEngines() {
+    const q = searchQuery.trim().toLowerCase();
+    return storyEngines.filter((eng) => {
+      if (!includeArchived && eng.status === "archived") return false;
+      if (!q) return true;
+      const haystack = [
+        eng.engineName,
+        eng.category,
+        eng.coreHumanMisalignment,
+        eng.roleSlotTraits?.A,
+        eng.roleSlotTraits?.B,
+        eng.roleSlotTraits?.C,
+        eng.infoGapPattern,
+        eng.sourceTitle,
+        ...(eng.antiCopyGuard?.bannedDomains || []),
+        ...(eng.antiCopyGuard?.bannedEventMechanics || []),
+        ...(eng.antiCopyGuard?.bannedSurfaceWords || [])
+      ].filter(Boolean).join("\n").toLowerCase();
+      return haystack.includes(q);
+    });
+  }
+
+  function emptyEngineForm(seed = null) {
+    const src = seed && typeof seed === "object" ? seed : {};
+    const guard = src.antiCopyGuard || {};
+    return {
+      id: src.id || "",
+      engineName: src.engineName || "",
+      category: ENGINE_CATEGORIES.includes(src.category) ? src.category : "关系博弈",
+      coreHumanMisalignment: src.coreHumanMisalignment || "",
+      roleA: src.roleSlotTraits?.A || "",
+      roleB: src.roleSlotTraits?.B || "",
+      roleC: src.roleSlotTraits?.C || "无",
+      infoGapPattern: src.infoGapPattern || "",
+      idealScenes: src.rhythmBudget?.idealScenes || "3-5场",
+      maxDialogueLines: src.rhythmBudget?.maxDialogueLines || "12-18句",
+      pacingKey: src.rhythmBudget?.pacingKey || "",
+      bannedDomainsText: (guard.bannedDomains || []).join("、"),
+      bannedEventMechanicsText: (guard.bannedEventMechanics || []).join("、"),
+      bannedSurfaceWordsText: (guard.bannedSurfaceWords || []).join("、"),
+      sourceTitle: src.sourceTitle || "",
+      status: src.status === "archived" ? "archived" : "active"
+    };
+  }
+
+  function syncEngineFormDomInputs() {
+    if (!container || mode !== "engineForm" || !engineForm) return;
+    for (const el of container.querySelectorAll("[data-dpl-eng-field]")) {
+      const key = el.dataset.dplEngField;
+      if (!key) continue;
+      engineForm[key] = el.value || "";
+    }
+  }
+
+  function openEngineForm(seed = null, notice = "") {
+    activeTab = "storyEngine";
+    mode = "engineForm";
+    form = null;
+    engineForm = emptyEngineForm(seed);
+    setStatus(notice, notice ? "ok" : "");
+    setDrawerVisible(true);
+    draw();
+  }
+
+  async function submitEngineForm() {
+    if (busy || !engineForm) return;
+    syncEngineFormDomInputs();
+    if (!engineForm.engineName.trim() || !engineForm.coreHumanMisalignment.trim() || !engineForm.roleA.trim() || !engineForm.roleB.trim()) {
+      setStatus("请填写引擎名称、核心人性错位、角色位 A 与角色位 B。", "error");
+      return draw();
+    }
+    busy = true;
+    setStatus("正在保存故事引擎…");
+    draw();
+    try {
+      await request("engines/save", {
+        ...(engineForm.id ? { id: engineForm.id } : {}),
+        engineName: engineForm.engineName.trim(),
+        category: engineForm.category,
+        coreHumanMisalignment: engineForm.coreHumanMisalignment.trim(),
+        roleSlotTraits: {
+          A: engineForm.roleA.trim(),
+          B: engineForm.roleB.trim(),
+          C: engineForm.roleC.trim() || "无"
+        },
+        infoGapPattern: engineForm.infoGapPattern.trim(),
+        rhythmBudget: {
+          idealScenes: engineForm.idealScenes.trim() || "3-5场",
+          maxDialogueLines: engineForm.maxDialogueLines.trim() || "12-18句",
+          pacingKey: engineForm.pacingKey.trim()
+        },
+        antiCopyGuard: {
+          bannedDomains: splitWords(engineForm.bannedDomainsText),
+          bannedEventMechanics: splitWords(engineForm.bannedEventMechanicsText),
+          bannedSurfaceWords: splitWords(engineForm.bannedSurfaceWordsText)
+        },
+        sourceTitle: engineForm.sourceTitle.trim(),
+        status: engineForm.status
+      });
+      mode = "list";
+      engineForm = null;
+      setStatus("故事引擎已保存，后续无参考刷选题会自动轮换使用。", "ok");
+      await loadItems();
+      await onDataChanged();
+    } catch (error) {
+      setStatus(`保存故事引擎失败 · ${error.message}`, "error");
+    } finally {
+      busy = false;
+      draw();
+    }
+  }
+
+  async function mutateEngine(action, eng) {
+    if (busy || !eng?.id) return;
+    if (action === "delete-engine" && !confirm(`删除故事引擎「${eng.engineName}」？删除后不会再参与选题轮换。`)) return;
+    busy = true;
+    draw();
+    try {
+      if (action === "delete-engine") {
+        await request("engines/delete", { id: eng.id });
+        setStatus(`已删除故事引擎「${eng.engineName}」。`, "ok");
+      } else if (action === "toggle-engine-status") {
+        const nextStatus = eng.status === "archived" ? "active" : "archived";
+        await request("engines/status", { id: eng.id, status: nextStatus });
+        setStatus(nextStatus === "active" ? `已启用「${eng.engineName}」。` : `已停用「${eng.engineName}」。`, "ok");
+      }
+      await loadItems();
+      await onDataChanged();
+    } catch (error) {
+      setStatus(`操作失败 · ${error.message}`, "error");
+    } finally {
+      busy = false;
+      draw();
+    }
+  }
+
+  async function restoreSeedEngines() {
+    if (busy) return;
+    busy = true;
+    setStatus("正在恢复缺失的内置故事引擎种子…");
+    draw();
+    try {
+      const res = await request("engines/restore-seeds", {});
+      setStatus(res.restored > 0 ? `已恢复 ${res.restored} 张内置故事引擎卡。` : "全部内置故事引擎均已存在。", "ok");
+      await loadItems();
+      await onDataChanged();
+    } catch (error) {
+      setStatus(`恢复失败 · ${error.message}`, "error");
+    } finally {
+      busy = false;
+      draw();
+    }
+  }
+
+  async function handleExtractEngineFile(file) {
+    if (!file || busy || typeof extractEngineFromFile !== "function") return;
+    busy = true;
+    setStatus(`正在从「${file.name || "参考视频"}」深度脱皮提炼故事引擎（不翻拍原片）…`);
+    draw();
+    try {
+      const extracted = await extractEngineFromFile(file);
+      if (extracted) {
+        openEngineForm(extracted, `已从「${file.name || "参考视频"}」脱皮提炼出故事引擎，核对后点「保存引擎」即可跨系列复用。`);
+      }
+    } catch (error) {
+      setStatus(`提炼故事引擎失败 · ${error.message}`, "error");
+    } finally {
+      busy = false;
       draw();
     }
   }
@@ -841,7 +1027,9 @@ export function createPlanLibraryDrawer({
 
     const bodyHtml = mode === "form" && form
       ? formHtml(disabledAll)
-      : listHtml(disabledAll);
+      : mode === "engineForm" && engineForm
+        ? engineFormHtml(disabledAll)
+        : listHtml(disabledAll);
 
     container.innerHTML = `${headerHtml}${profileHtml}${statusHtml}${bodyHtml}`;
   }
@@ -851,10 +1039,14 @@ export function createPlanLibraryDrawer({
     const bibleLabel = seriesStyleBible
       ? (seriesStyleBible.enabled ? "风格圣经 ✓" : "风格圣经（停用）")
       : "风格圣经";
+    const activeEngineCount = storyEnginesLoaded
+      ? storyEngines.filter((e) => e.status !== "archived").length
+      : storyEngineCountHint;
     const tabs = [
       ["character", `人物 (${tabCount("character")})`],
       ["setting", `设定 (${tabCount("setting")})`],
       ["meme", `梗 (${tabCount("meme")})`],
+      ["storyEngine", `故事引擎 (${activeEngineCount})`],
       ["styleBible", bibleLabel]
     ]
       .map(([kind, label]) => `<button type="button" class="dp-lib-tab${activeTab === kind ? " is-active" : ""}" data-dpl-tab="${kind}" role="tab" aria-selected="${activeTab === kind}">${escapeHtml(label)}</button>`)
@@ -865,6 +1057,10 @@ export function createPlanLibraryDrawer({
         <div class="dp-lib-tabs" role="tablist">${tabs}</div>
       </div>
       <div class="dp-lib-scroll">${styleBibleTabHtml(disabledAll)}</div>`;
+    }
+
+    if (activeTab === "storyEngine") {
+      return storyEngineTabHtml(tabs, disabledAll);
     }
 
     const list = filteredItems();
@@ -886,6 +1082,136 @@ export function createPlanLibraryDrawer({
     </div>
     ${memeHint}
     <div class="dp-lib-scroll">${cardsHtml}</div>`;
+  }
+
+  function storyEngineTabHtml(tabs, disabledAll) {
+    const list = filteredStoryEngines();
+    const cardsHtml = loading
+      ? `<p class="dp-lib-empty">正在读取故事引擎库…</p>`
+      : !list.length
+        ? `<p class="dp-lib-empty">${searchQuery.trim() ? "没有匹配当前搜索词的故事引擎。" : "引擎库暂为空；点「从视频提炼」把任意爆款视频脱皮抽卡，或点「恢复内置种子」。"}</p>`
+        : `<ul class="dp-lib-list">${list.map((eng) => {
+          const archived = eng.status === "archived";
+          const useLabel = eng.useCount > 0 ? `本系列已用 ${eng.useCount} 次` : "本系列未用";
+          const guardSummary = [
+            ...(eng.antiCopyGuard?.bannedDomains || []).slice(0, 3),
+            ...(eng.antiCopyGuard?.bannedSurfaceWords || []).slice(0, 4)
+          ].join("、");
+          return `<li class="dp-lib-card dp-engine-card${archived ? " is-archived" : ""}">
+            <div class="dp-lib-card-head">
+              <strong>${escapeHtml(eng.engineName)}</strong>
+              <span class="dp-lib-tag">${escapeHtml(eng.category || "关系博弈")}</span>
+              <span class="dp-lib-tag is-use">${escapeHtml(useLabel)}</span>
+              ${eng.isSeed ? `<span class="dp-lib-tag">内置</span>` : `<span class="dp-lib-tag is-always">自提炼</span>`}
+              ${archived ? `<span class="dp-lib-tag is-muted">已停用</span>` : ""}
+            </div>
+            <p class="dp-lib-card-detail">${escapeHtml(eng.coreHumanMisalignment)}</p>
+            <div class="dp-engine-slots">
+              <small><b>A：</b>${escapeHtml(eng.roleSlotTraits?.A || "")}</small>
+              <small><b>B：</b>${escapeHtml(eng.roleSlotTraits?.B || "")}</small>
+              ${eng.roleSlotTraits?.C && eng.roleSlotTraits.C !== "无" ? `<small><b>C：</b>${escapeHtml(eng.roleSlotTraits.C)}</small>` : ""}
+            </div>
+            ${guardSummary ? `<p class="dp-lib-card-source">防抄袭隔离禁区：${escapeHtml(guardSummary)}</p>` : ""}
+            <div class="dp-lib-card-actions">
+              <button type="button" class="text-button" data-dpl-action="edit-engine" data-dpl-engine-id="${escapeHtml(eng.id)}"${disabledAll ? " disabled" : ""}>编辑</button>
+              <button type="button" class="text-button" data-dpl-action="toggle-engine-status" data-dpl-engine-id="${escapeHtml(eng.id)}"${disabledAll ? " disabled" : ""}>${archived ? "重新启用" : "停用"}</button>
+              <button type="button" class="text-button is-danger" data-dpl-action="delete-engine" data-dpl-engine-id="${escapeHtml(eng.id)}"${disabledAll ? " disabled" : ""}>删除</button>
+            </div>
+          </li>`;
+        }).join("")}</ul>`;
+
+    const extractBtnHtml = typeof extractEngineFromFile === "function"
+      ? `<label class="outline-button dp-lib-yes dp-lib-upload-btn">
+          从参考视频提炼
+          <input type="file" accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov" data-dpl-engine-video hidden${disabledAll ? " disabled" : ""}>
+        </label>`
+      : "";
+
+    return `<div class="dp-lib-toolbar">
+      <div class="dp-lib-tabs" role="tablist">${tabs}</div>
+      <div class="dp-lib-filters">
+        <input type="search" class="dp-lib-search" data-dpl-search value="${escapeHtml(searchQuery)}" placeholder="搜索故事引擎、错位机制或分类…">
+        <label class="dp-lib-check"><input type="checkbox" data-dpl-toggle-archived${includeArchived ? " checked" : ""}> 显示已停用</label>
+        ${extractBtnHtml}
+        <button type="button" class="outline-button dp-lib-new-btn" data-dpl-action="new-engine"${disabledAll ? " disabled" : ""}>+ 新建</button>
+        <button type="button" class="text-button" data-dpl-action="restore-seed-engines"${disabledAll ? " disabled" : ""}>恢复内置种子</button>
+      </div>
+    </div>
+    <p class="dp-lib-hint">跨系列通用的「深度脱皮喜剧发动机」：不含原角色与原道具，无参考刷选题时会自动按最少使用轮换抽出候选，并优先匹配本系列人设避免 OOC。</p>
+    <div class="dp-lib-scroll">${cardsHtml}</div>`;
+  }
+
+  function engineFormHtml(disabledAll) {
+    const f = engineForm;
+    const catOptions = ENGINE_CATEGORIES.map((c) =>
+      `<option value="${escapeHtml(c)}"${f.category === c ? " selected" : ""}>${escapeHtml(c)}</option>`
+    ).join("");
+    return `<form class="dp-lib-form" data-dpl-engine-form>
+      <div class="dp-lib-form-head">
+        <strong>${f.id ? "编辑故事引擎" : "保存故事引擎"}</strong>
+        <button type="button" class="text-button" data-dpl-action="cancel-engine-form"${disabledAll ? " disabled" : ""}>返回列表</button>
+      </div>
+      <div class="dp-lib-form-row">
+        <label class="field">
+          <span>引擎名称（4–10 字纯抽象机制名）</span>
+          <input type="text" data-dpl-eng-field="engineName" maxlength="40" value="${escapeHtml(f.engineName)}" placeholder="如：敷衍甩手反被夺爱"${disabledAll ? " disabled" : ""}>
+        </label>
+        <label class="field">
+          <span>分类</span>
+          <select data-dpl-eng-field="category"${disabledAll ? " disabled" : ""}>${catOptions}</select>
+        </label>
+      </div>
+      <label class="field">
+        <span>核心人性错位（不含原角色名与具体道具）</span>
+        <textarea data-dpl-eng-field="coreHumanMisalignment" rows="3" maxlength="400" placeholder="仅用角色A / 角色B / 角色C描述底层心理与关系错位…"${disabledAll ? " disabled" : ""}>${escapeHtml(f.coreHumanMisalignment)}</textarea>
+      </label>
+      <label class="field">
+        <span>角色齿轮 A（最适合演 A 的性格）</span>
+        <input type="text" data-dpl-eng-field="roleA" maxlength="240" value="${escapeHtml(f.roleA)}"${disabledAll ? " disabled" : ""}>
+      </label>
+      <label class="field">
+        <span>角色齿轮 B（最适合演 B 的性格）</span>
+        <input type="text" data-dpl-eng-field="roleB" maxlength="240" value="${escapeHtml(f.roleB)}"${disabledAll ? " disabled" : ""}>
+      </label>
+      <label class="field">
+        <span>角色齿轮 C / 目标物 X（无则填「无」）</span>
+        <input type="text" data-dpl-eng-field="roleC" maxlength="240" value="${escapeHtml(f.roleC)}"${disabledAll ? " disabled" : ""}>
+      </label>
+      <label class="field">
+        <span>信息差与视角结构</span>
+        <textarea data-dpl-eng-field="infoGapPattern" rows="2" maxlength="360"${disabledAll ? " disabled" : ""}>${escapeHtml(f.infoGapPattern)}</textarea>
+      </label>
+      <div class="dp-lib-form-row">
+        <label class="field">
+          <span>建议场数</span>
+          <input type="text" data-dpl-eng-field="idealScenes" maxlength="40" value="${escapeHtml(f.idealScenes)}"${disabledAll ? " disabled" : ""}>
+        </label>
+        <label class="field">
+          <span>台词句数上限</span>
+          <input type="text" data-dpl-eng-field="maxDialogueLines" maxlength="40" value="${escapeHtml(f.maxDialogueLines)}"${disabledAll ? " disabled" : ""}>
+        </label>
+      </div>
+      <label class="field">
+        <span>节奏克制要点</span>
+        <input type="text" data-dpl-eng-field="pacingKey" maxlength="180" value="${escapeHtml(f.pacingKey)}"${disabledAll ? " disabled" : ""}>
+      </label>
+      <label class="field">
+        <span>防抄袭 · 禁用生活领域（顿号或逗号分隔）</span>
+        <input type="text" data-dpl-eng-field="bannedDomainsText" value="${escapeHtml(f.bannedDomainsText)}" placeholder="如：网咖偷玩、街头带娃寄存"${disabledAll ? " disabled" : ""}>
+      </label>
+      <label class="field">
+        <span>防抄袭 · 禁用原片桥段与尾声公式（顿号或逗号分隔）</span>
+        <input type="text" data-dpl-eng-field="bannedEventMechanicsText" value="${escapeHtml(f.bannedEventMechanicsText)}"${disabledAll ? " disabled" : ""}>
+      </label>
+      <label class="field">
+        <span>防抄袭 · 禁用原片表皮词（顿号或逗号分隔）</span>
+        <input type="text" data-dpl-eng-field="bannedSurfaceWordsText" value="${escapeHtml(f.bannedSurfaceWordsText)}"${disabledAll ? " disabled" : ""}>
+      </label>
+      <div class="dp-lib-form-actions">
+        <button type="button" class="outline-button" data-dpl-action="cancel-engine-form"${disabledAll ? " disabled" : ""}>取消</button>
+        <button type="submit" class="outline-button dp-lib-yes"${disabledAll ? " disabled" : ""}>${busy ? "保存中…" : "保存引擎"}</button>
+      </div>
+    </form>`;
   }
 
   function styleBibleTabHtml(disabledAll) {
@@ -1271,6 +1597,22 @@ export function createPlanLibraryDrawer({
       if (action === "clear-style-bible") {
         return void saveStyleBiblePayload(null, "已清除本系列风格圣经。");
       }
+      if (action === "new-engine") return openEngineForm(null);
+      if (action === "restore-seed-engines") return void restoreSeedEngines();
+      if (action === "cancel-engine-form") {
+        mode = "list";
+        engineForm = null;
+        setStatus("");
+        return draw();
+      }
+      if (action === "edit-engine") {
+        const eng = storyEngines.find((e) => e.id === target.dataset?.dplEngineId);
+        if (eng) return openEngineForm(eng);
+      }
+      if (action === "toggle-engine-status" || action === "delete-engine") {
+        const eng = storyEngines.find((e) => e.id === target.dataset?.dplEngineId);
+        if (eng) return void mutateEngine(action, eng);
+      }
       if (action === "new") return openCreate(activeTab);
       if (action === "add-look") return openCreateForCharacter(target.dataset?.dplSubject || "");
       if (action === "add-voice") return openCreateVoiceForCharacter(target.dataset?.dplSubject || "");
@@ -1336,6 +1678,10 @@ export function createPlanLibraryDrawer({
       const target = event.target;
       if (target?.dataset?.dplSearch !== undefined) {
         searchQuery = target.value || "";
+        if (activeTab === "storyEngine") {
+          draw();
+          return;
+        }
         const scrollEl = container.querySelector(".dp-lib-scroll");
         const list = filteredItems();
         if (scrollEl) {
@@ -1371,6 +1717,12 @@ export function createPlanLibraryDrawer({
       if (target?.dataset?.dplAudioFile !== undefined) {
         const file = target.files?.[0];
         if (file) void applyAudioFile(file);
+        return;
+      }
+      if (target?.dataset?.dplEngineVideo !== undefined) {
+        const file = target.files?.[0];
+        target.value = "";
+        if (file) void handleExtractEngineFile(file);
       }
     });
 
@@ -1378,6 +1730,11 @@ export function createPlanLibraryDrawer({
       if (event.target?.dataset?.dplForm !== undefined) {
         event.preventDefault();
         void submitForm(false);
+        return;
+      }
+      if (event.target?.dataset?.dplEngineForm !== undefined) {
+        event.preventDefault();
+        void submitEngineForm();
         return;
       }
       if (event.target?.dataset?.dplBibleForm !== undefined) {
@@ -1421,7 +1778,14 @@ export function createPlanLibraryDrawer({
     openCreate,
     openEdit,
     openFromOffer,
+    openEngineDraft(engineData) {
+      openEngineForm(engineData, "已从参考视频深度脱皮提炼出故事引擎，核对后点「保存引擎」即可跨系列复用。");
+    },
     draw,
+    setStoryEngineCount(count) {
+      storyEngineCountHint = Math.max(0, Number(count) || 0);
+      if (open && activeTab === "storyEngine") draw();
+    },
     setSeriesProfile(profile) {
       seriesProfile = profile || null;
       if (open) draw();

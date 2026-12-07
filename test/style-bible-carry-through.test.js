@@ -21,18 +21,18 @@ const base = { durationWindow: { min: 30, max: 45 }, targetDurationSeconds: 36, 
 const editorial = input => ({ input, plan: {}, items: [{ ref: "I1" }], keptContent: [] });
 
 test("disabled and absent attachments preserve the pre-change storySource digest and prompt bytes", () => {
-  // Baseline without a style bible. Updated 2026-12-06 after adding flashback visual distinction,
-  // positive relaxed-brow wording, trimmed micro-SFX, graphic-only bubble text, unquoted SFX
-  // onomatopoeia, silent-hold stillness, explicit gender+age voice-timbre requirement on dialogue,
-  // and banning variety/electronic stinger SFX while keeping physical/dramatic foley.
+  // Baseline without a style bible. Updated 2026-12-07 after consolidating shot-video prompt &
+  // final-review patches into the 6 universal physics/visual laws (full 3D motion trajectory,
+  // positive-only visual wording, in-frame & surface anchoring, reference visual priority,
+  // real-time action density budget, and audio-text boundaries).
   const golden = {
-    design: "b4cc6f337f60a6d310f66c6006efb35541a32c47e5c23b021be8fb19c4ee663f",
-    locked: "0517ee1384eadae87ad749babc750f81f257c543236c35432e27493f7ac6d57e",
+    design: "bfe375ea2437a616e0458ce180b8af89b084972b47a0dbad4019944b876d7668",
+    locked: "deae05d17e4c4da1e2ccaec31fd9332d74e74df53cbc729d15332b4c693accae",
     review: "a88dab015ae1fb04695046815f8ab734f87d7695870d395ee4f326f9de30410c",
     revision: "171fea266b2664fbaf8348889176549cd7cb9629e962ae022ecb9c9f9d8ea7ef",
-    Seedance: "ed9f944eb2734f2cd789469fab3d4d6bcc114e2cf5de51fbac7c738cb6047938",
-    MiniMax: "d2a3d2877c495223045f3e6b6d1990458cc6412c70a4aa87ffb17f5c41da3ba7",
-    Veo: "3796c1f8609955e1fbfeccf65cfd7a734766dd69e848cdd8732681021d2ef453"
+    Seedance: "42a815885e4b6dfba09d2ecdd667f2964944379ed20474dba45fa9b3cdfe7376",
+    MiniMax: "6a4dede04638a994d653f3bf3195f3e1407fed90468251aa8b8ef2c02951d8dd",
+    Veo: "501dd2d97ecc1727fe1d5432d2e092a1492081694d1065978bc998008fafcd35"
   };
   for (const optional of [{}, { styleBible: null }, { styleBible: { ...bible, enabled: false } }]) {
     const source = normalizeStorySource({ storyMode: "fullStoryText", storyText: "灯灭了。", ...optional });

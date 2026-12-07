@@ -140,7 +140,7 @@ export function mountCanvasNavigation({root,view,viewport,entries,focusNode,useA
     moveTo(point.x,point.y);
   });
   root.addEventListener("keydown",ev=>{
-    if(root.querySelector("dialog[open]"))return;
+    if(root.querySelector("dialog[open]") || root.querySelector(".te-workspace:not([hidden])"))return;
     if(ev.key==="Escape" && (!scaleMenu.hidden || !list.hidden)){ev.stopImmediatePropagation();setMenu(false);setList(false);viewport.focus();return;}
     if(ev.target.closest("input,textarea,select,[contenteditable=true]"))return;
     if(!(ev.metaKey||ev.ctrlKey)||ev.altKey)return;

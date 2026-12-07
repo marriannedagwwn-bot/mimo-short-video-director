@@ -100,7 +100,7 @@ export function mountCanvasGroups({root,view,entries,clearSingle,editSingle,chan
     else if (ids.length || !drag.extend) choose(ids, drag.extend);
   }
   root.addEventListener("keydown",ev=>{
-    if(root.querySelector("dialog[open]") || ev.target.closest("input,select,textarea,[contenteditable=true]"))return;
+    if(root.querySelector("dialog[open]") || root.querySelector(".te-workspace:not([hidden])") || ev.target.closest("input,select,textarea,[contenteditable=true]"))return;
     if(ev.key==="Escape" && selected.size){ev.preventDefault();clear();}
     if((ev.metaKey||ev.ctrlKey) && ev.key.toLowerCase()==="g" && selected.size){ev.preventDefault();updateGroup(!ev.shiftKey);}
   });

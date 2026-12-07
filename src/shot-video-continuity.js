@@ -568,6 +568,12 @@ function manifestClause(artifact, label, {
   }
   // 原来还有「本镜已选的首帧 / 尾帧画面」两种来源，已随首尾帧出图删除；
   // 其余来源（含已删除的那两种）一律按用户上传素材描述，不写入任何文件名。
+  // 2026-12-07（A05 走廊瞬移回室外石板路回归）：本镜已有场景图或取景图时，额外上传的道具/状态截图
+  // 常截自上一镜的不同地点（如室外石板路上的破损纸箱）；必须显式限制只取局部物件/状态、禁抄原背景。
+  if (artifact.mediaType === "image" && (hasLocationReference || hasView)) {
+    const sceneAuthority = hasView ? "选定取景图与正文描述" : "场景参考图与正文描述";
+    return `${label}${gap}是用户上传的参考素材，仅参考其中与本镜正文匹配的局部物件或状态；本镜的场地背景、地面材质与光线氛围一律以${sceneAuthority}为准，不要照抄该图中的原场景背景或地面`;
+  }
   return `${label}${gap}是用户上传的参考素材`;
 }
 
@@ -621,6 +627,10 @@ function h3ManifestClause(artifact, label, {
     return `${label} is a voice-timbre reference for ${name || "the speaker"} (reference only during speaking moments; do not loop as ambient sound)`;
   }
   const kindWord = String(artifact.mediaType || "asset");
+  if (kindWord === "image" && (hasLocationReference || hasView)) {
+    const authority = hasView ? "the selected view and shot description" : "the environment reference and shot description";
+    return `${label} is a user-supplied reference image for matching local props or states only; keep the scene background, floor surface, and lighting strictly aligned with ${authority}, and do not copy the source image's original background`;
+  }
   return `${label} is a user-supplied reference ${kindWord}`;
 }
 

@@ -11,6 +11,7 @@ import {
   buildInitialTimeline,
   clamp,
   cloneTimeline,
+  computeBgmPlaybackTime,
   computeTimelineLayout,
   deleteClip,
   detectCanvasShotUpdates,
@@ -48,30 +49,33 @@ const MAX_HISTORY = 30;
 // Browser-side filmstrip thumbnail cache (url -> array of dataUrl frames)
 const filmstripCache = new Map();
 const filmstripPending = new Map();
+const filmstripQueue = [];
+const MAX_FILMSTRIP_CONCURRENCY = 2;
+let filmstripActiveCount = 0;
 
-function extractFilmstripFrames(url, count = 5) {
-  if (!url || typeof document === "undefined") return Promise.resolve([]);
-  if (filmstripCache.has(url)) return Promise.resolve(filmstripCache.get(url));
-  if (filmstripPending.has(url)) return filmstripPending.get(url);
-
-  const promise = new Promise((resolve) => {
+function runFilmstripExtraction(url, count) {
+  return new Promise((resolve) => {
     const video = document.createElement("video");
     video.muted = true;
     video.playsInline = true;
     video.preload = "auto";
-    video.crossOrigin = "anonymous";
+    if (/^https?:\/\//i.test(url) && typeof location !== "undefined" && !url.startsWith(location.origin)) {
+      video.crossOrigin = "anonymous";
+    }
     const frames = [];
     let settled = false;
     const finish = () => {
       if (settled) return;
       settled = true;
+      video.onerror = null;
+      video.onloadedmetadata = null;
       video.removeAttribute("src");
       video.load();
       if (frames.length) filmstripCache.set(url, frames);
       filmstripPending.delete(url);
       resolve(frames);
     };
-    const timer = setTimeout(finish, 9000);
+    const timer = setTimeout(finish, 15000);
     video.onerror = () => { clearTimeout(timer); finish(); };
     video.onloadedmetadata = async () => {
       const dur = Number(video.duration);
@@ -89,7 +93,7 @@ function extractFilmstripFrames(url, count = 5) {
           const onSeek = () => { video.removeEventListener("seeked", onSeek); r(); };
           video.addEventListener("seeked", onSeek, { once: true });
           try { video.currentTime = target; } catch { r(); }
-          setTimeout(r, 1400);
+          setTimeout(r, 1800);
         });
         try {
           ctx.drawImage(video, 0, 0, w, h);
@@ -102,6 +106,30 @@ function extractFilmstripFrames(url, count = 5) {
       finish();
     };
     video.src = url;
+  });
+}
+
+function drainFilmstripQueue() {
+  while (filmstripActiveCount < MAX_FILMSTRIP_CONCURRENCY && filmstripQueue.length) {
+    const job = filmstripQueue.shift();
+    filmstripActiveCount += 1;
+    runFilmstripExtraction(job.url, job.count)
+      .then(job.resolve)
+      .finally(() => {
+        filmstripActiveCount -= 1;
+        drainFilmstripQueue();
+      });
+  }
+}
+
+function extractFilmstripFrames(url, count = 5) {
+  if (!url || typeof document === "undefined") return Promise.resolve([]);
+  if (filmstripCache.has(url)) return Promise.resolve(filmstripCache.get(url));
+  if (filmstripPending.has(url)) return filmstripPending.get(url);
+
+  const promise = new Promise((resolve) => {
+    filmstripQueue.push({ url, count, resolve });
+    drainFilmstripQueue();
   });
 
   filmstripPending.set(url, promise);
@@ -190,13 +218,25 @@ export function mountTimelineEditor(container, {
   let exportBusy = false;
   let saveState = "已就绪";
   let saveTimer = 0;
+  let dirtyForSave = false;
+  let hasLocalMutation = false;
+  let hasLoadedSavedTimeline = false;
   let toast = null; // { tone: "info"|"ok"|"error", text }
   let pendingSyncUpdates = [];
   let syncDismissedKey = "";
   let rafId = 0;
   let lastTickMs = 0;
   let activeClipUrl = "";
+  let activeClipId = "";
+  let pendingVideoSeek = null;
+  let pendingBgmSeek = null;
   let draggingClipIdx = -1;
+  let isTrimDragging = false;
+  let suppressNextClipClick = false;
+  let pendingInspectorUndo = null;
+  let activeDragCleanup = null;
+  let lastMediaRenderKey = "";
+  const probedDurationCache = new Map();
   let disposed = false;
 
   // Build static outer shell once so video/audio elements persist smoothly across re-renders
@@ -316,6 +356,8 @@ export function mountTimelineEditor(container, {
   }
 
   function pushMutation(nextTimeline, { save = true } = {}) {
+    hasLocalMutation = true;
+    pendingInspectorUndo = null;
     undoStack.push(cloneTimeline(timeline));
     if (undoStack.length > MAX_HISTORY) undoStack.shift();
     redoStack = [];
@@ -330,10 +372,50 @@ export function mountTimelineEditor(container, {
     if (save) scheduleSave();
   }
 
+  function applyLiveInspectorMutation(nextTimeline, { previewTime = null } = {}) {
+    if (!pendingInspectorUndo) {
+      pendingInspectorUndo = cloneTimeline(timeline);
+    }
+    hasLocalMutation = true;
+    timeline = invalidateStaleLastExport(timeline, nextTimeline);
+    const layout = computeTimelineLayout(timeline.clips);
+    if (previewTime !== null && Number.isFinite(previewTime)) {
+      playhead = clamp(previewTime, 0, layout.totalDuration);
+    } else {
+      playhead = clamp(playhead, 0, layout.totalDuration);
+    }
+    updateTopbar();
+    renderTimelineTracks();
+    updatePlayheadUi();
+    syncMediaToPlayhead(true);
+  }
+
+  function commitLiveInspectorMutation() {
+    if (!pendingInspectorUndo) return;
+    const prevSig = JSON.stringify(pendingInspectorUndo);
+    const curSig = JSON.stringify(timeline);
+    const snapshot = pendingInspectorUndo;
+    pendingInspectorUndo = null;
+    if (prevSig !== curSig) {
+      undoStack.push(snapshot);
+      if (undoStack.length > MAX_HISTORY) undoStack.shift();
+      redoStack = [];
+      scheduleSave();
+    }
+    renderAll();
+  }
+
   function undo() {
     if (!undoStack.length) return;
+    hasLocalMutation = true;
+    pendingInspectorUndo = null;
     redoStack.push(cloneTimeline(timeline));
     timeline = undoStack.pop();
+    const layout = computeTimelineLayout(timeline.clips);
+    playhead = clamp(playhead, 0, layout.totalDuration);
+    if (selectedClipId && !timeline.clips.some((c) => c.id === selectedClipId)) {
+      selectedClipId = timeline.clips[0]?.id || "";
+    }
     renderAll();
     syncMediaToPlayhead(true);
     scheduleSave();
@@ -341,33 +423,133 @@ export function mountTimelineEditor(container, {
 
   function redo() {
     if (!redoStack.length) return;
+    hasLocalMutation = true;
+    pendingInspectorUndo = null;
     undoStack.push(cloneTimeline(timeline));
     timeline = redoStack.pop();
+    const layout = computeTimelineLayout(timeline.clips);
+    playhead = clamp(playhead, 0, layout.totalDuration);
+    if (selectedClipId && !timeline.clips.some((c) => c.id === selectedClipId)) {
+      selectedClipId = timeline.clips[0]?.id || "";
+    }
     renderAll();
     syncMediaToPlayhead(true);
     scheduleSave();
   }
 
+  async function saveNow() {
+    clearTimeout(saveTimer);
+    saveTimer = 0;
+    if (!dirtyForSave || disposed) return;
+    dirtyForSave = false;
+    const snapshot = cloneTimeline(timeline);
+    try {
+      await timelineApi("save", { ...basePayload(), timeline: snapshot });
+      if (disposed) return;
+      if (!dirtyForSave) {
+        saveState = "已保存";
+        updateTopbar();
+      }
+    } catch (err) {
+      if (disposed) return;
+      dirtyForSave = true;
+      saveState = "保存失败";
+      updateTopbar();
+      showToast(`保存时间轴失败：${err.message}`, "error");
+    }
+  }
+
   function scheduleSave() {
+    dirtyForSave = true;
     saveState = "保存中…";
     updateTopbar();
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(async () => {
-      try {
-        await timelineApi("save", { ...basePayload(), timeline });
-        if (disposed) return;
-        saveState = "已保存";
-        updateTopbar();
-      } catch (err) {
-        if (disposed) return;
-        saveState = "保存失败";
-        updateTopbar();
-        showToast(`保存时间轴失败：${err.message}`, "error");
+    saveTimer = setTimeout(() => { void saveNow(); }, 550);
+  }
+
+  function applyProbedDurations(probedClips = [], { saveIfChanged = true } = {}) {
+    if (!Array.isArray(probedClips) || !probedClips.length) return false;
+    const byId = new Map();
+    const byUrl = new Map();
+    for (const item of probedClips) {
+      if (!item) continue;
+      if (item.url && Number.isFinite(Number(item.sourceDuration)) && Number(item.sourceDuration) > 0) {
+        probedDurationCache.set(item.url, Number(item.sourceDuration));
+        byUrl.set(item.url, item);
       }
-    }, 550);
+      if (item.id) byId.set(item.id, item);
+    }
+    const prevTimeline = timeline;
+    let changed = false;
+    const updatedClips = timeline.clips.map((c) => {
+      const match = byId.get(c.id) || byUrl.get(c.url);
+      const realDur = Number(match?.sourceDuration);
+      if (!Number.isFinite(realDur) || realDur <= 0) return c;
+      const nextTrimStart = match?.trimStart !== undefined
+        ? clamp(roundSec(match.trimStart), 0, Math.max(0, roundSec(realDur - TIMELINE_MIN_CLIP_DURATION)))
+        : clamp(c.trimStart, 0, Math.max(0, roundSec(realDur - TIMELINE_MIN_CLIP_DURATION)));
+      const wasFull = Math.abs(c.trimEnd - c.sourceDuration) < 0.15;
+      const nextTrimEnd = match?.trimEnd !== undefined
+        ? clamp(roundSec(match.trimEnd), Math.min(realDur, roundSec(nextTrimStart + TIMELINE_MIN_CLIP_DURATION)), realDur)
+        : (wasFull ? realDur : clamp(c.trimEnd, Math.min(realDur, roundSec(nextTrimStart + TIMELINE_MIN_CLIP_DURATION)), realDur));
+      if (
+        Math.abs(realDur - c.sourceDuration) < 0.05
+        && Math.abs(nextTrimStart - c.trimStart) < 0.02
+        && Math.abs(nextTrimEnd - c.trimEnd) < 0.02
+      ) {
+        return c;
+      }
+      changed = true;
+      return {
+        ...c,
+        sourceDuration: realDur,
+        trimStart: nextTrimStart,
+        trimEnd: nextTrimEnd
+      };
+    });
+    if (changed) {
+      timeline = invalidateStaleLastExport(prevTimeline, { ...timeline, clips: updatedClips });
+      const layout = computeTimelineLayout(timeline.clips);
+      playhead = clamp(playhead, 0, layout.totalDuration);
+      if (saveIfChanged) scheduleSave();
+    }
+    return changed;
+  }
+
+  async function probeAndRefreshDurations({ force = false } = {}) {
+    if (disposed || !timeline.clips.length) return;
+    const needProbe = force
+      ? timeline.clips
+      : timeline.clips.filter((c) => c.url && !probedDurationCache.has(c.url));
+    if (!needProbe.length) {
+      const cachedList = timeline.clips
+        .filter((c) => probedDurationCache.has(c.url))
+        .map((c) => ({ id: c.id, url: c.url, sourceDuration: probedDurationCache.get(c.url) }));
+      if (applyProbedDurations(cachedList)) {
+        renderAll();
+        syncMediaToPlayhead(true);
+      }
+      return;
+    }
+    try {
+      const probed = await timelineApi("probe", { ...basePayload(), clips: needProbe });
+      if (disposed) return;
+      if (probed?.clips?.length && applyProbedDurations(probed.clips)) {
+        renderAll();
+        syncMediaToPlayhead(true);
+      }
+    } catch (err) {
+      if (disposed) return;
+      showToast(`读取部分片段真实时长失败：${err.message}`, "error");
+    }
   }
 
   function checkCanvasSync() {
+    if (!timeline.clips.length) {
+      pendingSyncUpdates = [];
+      renderBanners();
+      return;
+    }
     const latest = getAdoptedShots();
     const updates = detectCanvasShotUpdates(timeline.clips, latest);
     const key = updates.map((u) => `${u.shotId}:${u.newUrl}`).join("|");
@@ -405,11 +587,20 @@ export function mountTimelineEditor(container, {
     $("[data-te-save]").textContent = saveState;
     $("[data-te-undo]").disabled = !undoStack.length;
     $("[data-te-redo]").disabled = !redoStack.length;
+    container.querySelectorAll("[data-te-split]").forEach((btn) => { btn.disabled = !layout.clips.length; });
+    container.querySelectorAll("[data-te-delete-clip]").forEach((btn) => { btn.disabled = !layout.clips.length || !selectedClipId; });
     $("[data-te-export]").disabled = exportBusy || !layout.clips.length;
     $("[data-te-export]").textContent = exportBusy ? "正在导出 1080p…" : "导出 1080p MP4";
-    const reviewBtn = $("[data-te-run-review]");
-    reviewBtn.disabled = reviewBusy || !layout.clips.length;
-    reviewBtn.textContent = reviewBusy ? `AI 审片中 (${reviewElapsed}s)…` : "✦ AI 全片审片";
+    container.querySelectorAll("[data-te-run-review]").forEach((reviewBtn) => {
+      reviewBtn.disabled = reviewBusy || !layout.clips.length;
+      if (reviewBtn.closest(".te-topbar")) {
+        reviewBtn.textContent = reviewBusy ? `AI 审片中 (${reviewElapsed}s)…` : "✦ AI 全片审片";
+      } else {
+        reviewBtn.textContent = reviewBusy
+          ? (timeline.review ? `分析中 (${reviewElapsed}s)…` : `正在观看全片分析 (${reviewElapsed}s)…`)
+          : (timeline.review ? "↻ 重新审片" : "✦ 开始 AI 全片审片");
+      }
+    });
 
     const modelInfo = getReviewModelInfo();
     $("[data-te-model-label]").textContent = modelInfo.label || "Gemini 4 Hydrogen · High";
@@ -439,12 +630,26 @@ export function mountTimelineEditor(container, {
     if (leftTab === "media") {
       const adopted = getAdoptedShots();
       const onTimeline = new Set(timeline.clips.map((c) => c.shotId));
+      const bgmSummary = timeline.bgm
+        ? `${timeline.bgm.id}:${timeline.bgm.name}:${timeline.bgm.duration}:${timeline.bgm.volume}:${timeline.bgm.duckRanges.length}`
+        : "none";
+      const mediaKey = `${adopted.map((s) => `${s.shotId}:${s.url}:${probedDurationCache.get(s.url) || s.durationSeconds || ""}:${onTimeline.has(s.shotId)}:${filmstripCache.has(s.url) ? 1 : 0}`).join("|")}#${bgmSummary}`;
+      if (mediaKey === lastMediaRenderKey && body.querySelector(".te-media-grid")) {
+        return;
+      }
+      lastMediaRenderKey = mediaKey;
+
       const cardsHtml = plan.shotPlan.map((shot) => {
         const found = adopted.find((s) => s.shotId === shot.shotId);
-        const dur = found?.durationSeconds || shot.durationSeconds || 5;
+        const dur = (found && probedDurationCache.get(found.url)) || found?.durationSeconds || shot.durationSeconds || 5;
+        const cachedThumb = found ? (filmstripCache.get(found.url)?.[0] || "") : "";
         return `<div class="te-media-card ${found ? "" : "is-missing"}">
-          <div class="te-media-thumb" ${found ? `data-te-jump-shot="${e(shot.shotId)}"` : ""}>
-            ${found ? `<video src="${e(found.url)}#t=0.1" muted playsinline preload="metadata"></video>` : `<div style="display:grid;place-items:center;height:100%;font-size:11px;color:#7e878b;">未生成</div>`}
+          <div class="te-media-thumb" ${found ? `data-te-jump-shot="${e(shot.shotId)}" data-te-media-thumb-url="${e(found.url)}"` : ""}>
+            ${found
+              ? (cachedThumb
+                ? `<img src="${cachedThumb}" alt="${e(shot.shotId)}">`
+                : `<video src="${e(found.url)}#t=0.1" muted playsinline preload="metadata"></video>`)
+              : `<div style="display:grid;place-items:center;height:100%;font-size:11px;color:#7e878b;">未生成</div>`}
             <span class="te-media-dur">${formatShortSec(dur)}</span>
           </div>
           <div class="te-media-foot">
@@ -485,6 +690,7 @@ export function mountTimelineEditor(container, {
     }
 
     // AI Review tab
+    lastMediaRenderKey = "";
     const rev = timeline.review;
     const currentSig = timelineSignature(timeline.clips, timeline.bgm);
     const isStale = rev && rev.timelineSignature && rev.timelineSignature !== currentSig;
@@ -647,7 +853,7 @@ export function mountTimelineEditor(container, {
       body.innerHTML = `
         <div class="te-detail-box"><h4>当前音乐</h4><p>🎵 ${e(bgm.name)}（${formatShortSec(bgm.duration)}）</p></div>
         <div class="te-field">
-          <label><span>音量</span><strong>${Math.round(bgm.volume * 100)}%</strong></label>
+          <label><span>音量</span><strong data-te-bgm-vol-readout>${Math.round(bgm.volume * 100)}%</strong></label>
           <input type="range" class="te-range" data-te-bgm-vol min="0" max="1" step="0.02" value="${bgm.volume}">
         </div>
         <div class="te-field">
@@ -682,7 +888,7 @@ export function mountTimelineEditor(container, {
       return;
     }
     selectedClipId = clip.id;
-    head.innerHTML = `<span>片段属性 · ${e(clip.label)}</span><small style="color:var(--te-muted);">${formatShortSec(clip.effectiveDuration)}</small>`;
+    head.innerHTML = `<span>片段属性 · ${e(clip.label)}</span><small data-te-insp-dur style="color:var(--te-muted);">${formatShortSec(clip.effectiveDuration)}</small>`;
     const speedButtons = SPEED_PRESETS.map((sp) => (
       `<button type="button" data-te-speed="${sp}" aria-pressed="${Math.abs(clip.speed - sp) < 0.01}">${sp}x</button>`
     )).join("");
@@ -690,7 +896,7 @@ export function mountTimelineEditor(container, {
     body.innerHTML = `
       <div class="te-detail-box">
         <h4>时间轴位置</h4>
-        <p>${formatTimecode(clip.timelineStart)} → ${formatTimecode(clip.timelineEnd)}（原片总长 ${formatShortSec(clip.sourceDuration)}）</p>
+        <p data-te-insp-pos>${formatTimecode(clip.timelineStart)} → ${formatTimecode(clip.timelineEnd)}（原片总长 ${formatShortSec(clip.sourceDuration)}）</p>
       </div>
       <div class="te-field">
         <label><span>裁剪起点（秒）</span><button type="button" class="te-btn te-btn-ghost" data-te-trim-here="start" style="height:20px;padding:0 6px;font-size:10px;">设为播放头</button></label>
@@ -711,7 +917,7 @@ export function mountTimelineEditor(container, {
         <div class="te-speed-pills">${speedButtons}</div>
       </div>
       <div class="te-field">
-        <label><span>原声音量</span><strong>${Math.round(clip.volume * 100)}%</strong></label>
+        <label><span>原声音量</span><strong data-te-clip-vol-readout>${Math.round(clip.volume * 100)}%</strong></label>
         <input type="range" class="te-range" data-te-clip-vol min="0" max="1.5" step="0.05" value="${clip.volume}">
       </div>
       <div class="te-action-stack">
@@ -721,16 +927,46 @@ export function mountTimelineEditor(container, {
         </div>
         <button type="button" class="te-btn" data-te-dup-front>✦ 复制前 3s 到片头作钩子</button>
         <button type="button" class="te-btn" data-te-goto-canvas="${e(clip.shotId)}">回到画布查看 ${e(clip.shotId)}</button>
-        <button type="button" class="te-btn te-btn-danger" data-te-delete-clip ${layout.clips.length <= 1 ? "disabled" : ""}>删除当前片段</button>
+        <button type="button" class="te-btn te-btn-danger" data-te-delete-clip>删除当前片段</button>
       </div>
     `;
+  }
+
+  function patchFilmstripUrl(url, frames) {
+    if (disposed || !frames?.length) return;
+    const stripMarkup = frames.map((src) => `<img src="${src}" alt="">`).join("");
+    tracksCanvas.querySelectorAll("[data-te-strip-url]").forEach((el) => {
+      if (el.dataset.teStripUrl === url) {
+        el.innerHTML = stripMarkup;
+      }
+    });
+    const firstFrame = frames[0];
+    if (firstFrame) {
+      container.querySelectorAll("[data-te-media-thumb-url]").forEach((thumb) => {
+        if (thumb.dataset.teMediaThumbUrl === url) {
+          const vid = thumb.querySelector("video");
+          if (vid) {
+            const img = document.createElement("img");
+            img.src = firstFrame;
+            img.alt = "";
+            vid.replaceWith(img);
+          }
+        }
+      });
+    }
   }
 
   function renderTimelineTracks() {
     const layout = computeTimelineLayout(timeline.clips);
     $("[data-te-vcount]").textContent = `${layout.clips.length} 段`;
     $("[data-te-acount]").textContent = timeline.bgm ? `${formatShortSec(timeline.bgm.duration)}` : "未添加";
-    $("[data-te-empty]").hidden = layout.clips.length > 0;
+    const emptyEl = $("[data-te-empty]");
+    emptyEl.hidden = layout.clips.length > 0;
+    if (!layout.clips.length) {
+      emptyEl.innerHTML = getAdoptedShots().length
+        ? "当前时间轴为空。<br>请从左侧「素材」区点击「+ 加入」，或点击顶部「↺ 恢复原片」。"
+        : "画布里还没有已采用的镜头视频。<br>请先在分镜画布生成并采用至少 1 条镜头视频。";
+    }
     videoEl.hidden = layout.clips.length === 0;
 
     const totalWidth = Math.max(tracksScroll.clientWidth || 720, Math.ceil(layout.totalDuration * pxPerSec) + 140);
@@ -748,11 +984,13 @@ export function mountTimelineEditor(container, {
     const issuesByClip = projectIssuesOntoClips(timeline.clips, timeline.review?.issues || []);
 
     const clipsHtml = layout.clips.map((clip, idx) => {
-      const widthPx = Math.max(36, Math.round(clip.effectiveDuration * pxPerSec) - 2);
+      const leftPx = Math.round(clip.timelineStart * pxPerSec);
+      const rightPx = Math.round(clip.timelineEnd * pxPerSec);
+      const widthPx = Math.max(6, rightPx - leftPx - 2);
       const frames = filmstripCache.get(clip.url) || [];
       const stripHtml = frames.length
-        ? `<div class="te-clip-strip">${frames.map((src) => `<img src="${src}" alt="">`).join("")}</div>`
-        : `<div class="te-clip-strip"></div>`;
+        ? `<div class="te-clip-strip" data-te-strip-url="${e(clip.url)}">${frames.map((src) => `<img src="${src}" alt="">`).join("")}</div>`
+        : `<div class="te-clip-strip" data-te-strip-url="${e(clip.url)}"></div>`;
       const bands = (issuesByClip.get(clip.id) || []).map((b) => {
         const meta = TIMELINE_AI_ACTIONS[b.issue.action] || TIMELINE_AI_ACTIONS.trim;
         const colorCls = COLOR_CLASS[b.colorName] || "te-color-red";
@@ -767,13 +1005,13 @@ export function mountTimelineEditor(container, {
 
       const selected = selectedTrack === "video" && selectedClipId === clip.id;
       return `<div class="te-clip ${selected ? "is-selected" : ""} ${clip.isHookCopy ? "is-hook-copy" : ""}"
-        data-te-clip-id="${e(clip.id)}" data-te-clip-idx="${idx}" draggable="true"
-        style="width:${widthPx}px">
+        data-te-clip-id="${e(clip.id)}" data-te-clip-idx="${idx}" draggable="${isTrimDragging ? "false" : "true"}"
+        style="left:${leftPx}px;width:${widthPx}px">
         ${stripHtml}
         <span class="te-clip-label">${e(clip.label)} <small>${formatShortSec(clip.effectiveDuration)}${clip.speed !== 1 ? ` · ${clip.speed}x` : ""}</small></span>
         ${bands}
-        <div class="te-trim-handle left" data-te-trim-drag="left" data-te-trim-clip="${e(clip.id)}" title="拖动调整起点"></div>
-        <div class="te-trim-handle right" data-te-trim-drag="right" data-te-trim-clip="${e(clip.id)}" title="拖动调整终点"></div>
+        <div class="te-trim-handle left" draggable="false" data-te-trim-drag="left" data-te-trim-clip="${e(clip.id)}" title="拖动调整起点"></div>
+        <div class="te-trim-handle right" draggable="false" data-te-trim-drag="right" data-te-trim-clip="${e(clip.id)}" title="拖动调整终点"></div>
       </div>`;
     }).join("");
 
@@ -803,12 +1041,12 @@ export function mountTimelineEditor(container, {
       </div>
     `;
 
-    // Kick off async filmstrip extraction for any uncached clip URLs
+    // Kick off queued async filmstrip extraction for any uncached clip URLs (patches DOM in place, never rebuilds mid-drag)
     const uniqueUrls = [...new Set(layout.clips.map((c) => c.url).filter(Boolean))];
     for (const url of uniqueUrls) {
       if (!filmstripCache.has(url)) {
         extractFilmstripFrames(url, 5).then((frames) => {
-          if (!disposed && frames.length) renderTimelineTracks();
+          patchFilmstripUrl(url, frames);
         });
       }
     }
@@ -835,9 +1073,25 @@ export function mountTimelineEditor(container, {
 
   function updatePlayheadUi() {
     const layout = computeTimelineLayout(timeline.clips);
+    const playheadPx = Math.round(playhead * pxPerSec);
     const ph = tracksCanvas.querySelector("[data-te-playhead]");
-    if (ph) ph.style.left = `${Math.round(playhead * pxPerSec)}px`;
+    if (ph) ph.style.left = `${playheadPx}px`;
     $("[data-te-timecode]").innerHTML = `${formatTimecode(playhead)} <span>/ ${formatTimecode(layout.totalDuration)}</span>`;
+
+    const addDuckBtn = $("[data-te-add-duck-here]");
+    if (addDuckBtn) {
+      addDuckBtn.textContent = `+ 在播放头 (${formatShortSec(playhead)}) 加 2s 静音留白`;
+    }
+
+    if (playing && tracksScroll.clientWidth > 120) {
+      const viewLeft = tracksScroll.scrollLeft;
+      const viewRight = viewLeft + tracksScroll.clientWidth;
+      if (playheadPx > viewRight - 40) {
+        tracksScroll.scrollLeft = Math.max(0, playheadPx - Math.round(tracksScroll.clientWidth * 0.25));
+      } else if (playheadPx < viewLeft) {
+        tracksScroll.scrollLeft = Math.max(0, playheadPx - 40);
+      }
+    }
 
     const hit = findClipAtTimelineTime(timeline.clips, playhead);
     $("[data-te-player-clip]").textContent = hit
@@ -868,24 +1122,52 @@ export function mountTimelineEditor(container, {
     const hit = findClipAtTimelineTime(timeline.clips, playhead);
     updatePlayheadUi();
     if (!hit) {
-      videoEl.pause();
-      bgmEl.pause();
+      if (playing) stopPlayback();
+      else {
+        videoEl.pause();
+        bgmEl.pause();
+      }
+      if (activeClipUrl) {
+        activeClipUrl = "";
+        activeClipId = "";
+        pendingVideoSeek = null;
+        videoEl.removeAttribute("src");
+        videoEl.load();
+      }
+      $("[data-te-player-dims]").textContent = "";
       return;
     }
     const { clip, sourceTime } = hit;
+    const switchedClip = activeClipId !== clip.id;
+    activeClipId = clip.id;
+
     if (activeClipUrl !== clip.url) {
       activeClipUrl = clip.url;
+      pendingVideoSeek = sourceTime;
       videoEl.src = clip.url;
       videoEl.load();
       forceSeek = true;
+    } else if (switchedClip && Math.abs((videoEl.currentTime || 0) - sourceTime) > 0.15) {
+      forceSeek = true;
     }
+
     videoEl.playbackRate = clip.speed;
     videoEl.muted = muted || clip.volume <= 0;
     videoEl.volume = clamp(clip.volume, 0, 1);
-    if (forceSeek || Math.abs((videoEl.currentTime || 0) - sourceTime) > 0.22) {
-      try { videoEl.currentTime = sourceTime; } catch { /* wait for metadata */ }
+
+    const drift = Math.abs((videoEl.currentTime || 0) - sourceTime);
+    const driftThreshold = playing ? 0.35 : 0.08;
+    if (forceSeek || (!videoEl.seeking && drift > driftThreshold)) {
+      if (videoEl.readyState >= 1) {
+        pendingVideoSeek = null;
+        if (!videoEl.seeking || drift > 0.15) {
+          try { videoEl.currentTime = sourceTime; } catch { /* wait for metadata */ }
+        }
+      } else {
+        pendingVideoSeek = sourceTime;
+      }
     }
-    if (playing && videoEl.paused) {
+    if (playing && videoEl.paused && videoEl.readyState >= 2 && !videoEl.error) {
       videoEl.play().catch(() => {});
     }
 
@@ -899,15 +1181,23 @@ export function mountTimelineEditor(container, {
       }
       bgmEl.loop = timeline.bgm.loop !== false;
       bgmEl.muted = muted;
-      const gain = bgmGainAtTime(timeline.bgm, playhead, layout.totalDuration);
-      bgmEl.volume = clamp(gain, 0, 1);
-      const bgmTarget = timeline.bgm.duration > 0
-        ? (timeline.bgm.trimStart + playhead) % Math.max(0.5, timeline.bgm.trimEnd - timeline.bgm.trimStart)
-        : playhead;
-      if (forceSeek || Math.abs((bgmEl.currentTime || 0) - bgmTarget) > 0.3) {
-        try { bgmEl.currentTime = bgmTarget; } catch { /* ignore */ }
+      const bgmState = computeBgmPlaybackTime(timeline.bgm, playhead);
+      if (bgmState.ended) {
+        bgmEl.pause();
+      } else {
+        const gain = bgmGainAtTime(timeline.bgm, playhead, layout.totalDuration);
+        bgmEl.volume = clamp(gain, 0, 1);
+        const bgmDrift = Math.abs((bgmEl.currentTime || 0) - bgmState.time);
+        if (forceSeek || (!bgmEl.seeking && bgmDrift > 0.35)) {
+          if (bgmEl.readyState >= 1) {
+            pendingBgmSeek = null;
+            try { bgmEl.currentTime = bgmState.time; } catch { /* ignore */ }
+          } else {
+            pendingBgmSeek = bgmState.time;
+          }
+        }
+        if (playing && bgmEl.paused && bgmEl.readyState >= 2) bgmEl.play().catch(() => {});
       }
-      if (playing && bgmEl.paused) bgmEl.play().catch(() => {});
     } else {
       bgmEl.pause();
     }
@@ -926,7 +1216,17 @@ export function mountTimelineEditor(container, {
       const dt = Math.min(0.1, Math.max(0, (now - lastTickMs) / 1000));
       lastTickMs = now;
       const curLayout = computeTimelineLayout(timeline.clips);
-      playhead = roundSec(playhead + dt);
+      if (!curLayout.clips.length) {
+        stopPlayback();
+        return;
+      }
+      // Wait cleanly while switching clips / buffering instead of racing playhead ahead and thrashing seeks
+      if (!videoEl.error && (videoEl.readyState < 2 || videoEl.seeking)) {
+        syncMediaToPlayhead(false);
+        rafId = requestAnimationFrame(step);
+        return;
+      }
+      playhead = Math.min(curLayout.totalDuration, playhead + dt);
       if (playhead >= curLayout.totalDuration) {
         playhead = curLayout.totalDuration;
         stopPlayback();
@@ -975,7 +1275,6 @@ export function mountTimelineEditor(container, {
     reviewTimer = setInterval(() => {
       reviewElapsed += 1;
       updateTopbar();
-      if (leftTab === "ai") renderLeftPane();
     }, 1000);
     try {
       const modelInfo = getReviewModelInfo();
@@ -987,6 +1286,7 @@ export function mountTimelineEditor(container, {
         modelOverrides: modelInfo.overrides || {}
       });
       if (disposed) return;
+      if (res.clips?.length) applyProbedDurations(res.clips, { saveIfChanged: false });
       timeline = { ...cloneTimeline(timeline), review: res.review };
       const firstIssue = res.review?.issues?.[0];
       if (firstIssue) {
@@ -995,6 +1295,7 @@ export function mountTimelineEditor(container, {
         seekTo(firstIssue.timelineStart);
       }
       saveState = "已保存";
+      dirtyForSave = false;
       showToast(`AI 审片完成（${res.model} · ${res.elapsedSec}s），共标出 ${res.review?.issues?.length || 0} 处可优化时间段。`, "ok");
     } catch (err) {
       if (disposed) return;
@@ -1019,14 +1320,17 @@ export function mountTimelineEditor(container, {
         bgm: timeline.bgm
       });
       if (disposed) return;
+      if (res.clips?.length) applyProbedDurations(res.clips, { saveIfChanged: false });
       timeline = { ...cloneTimeline(timeline), lastExport: res.export };
+      saveState = "已保存";
+      dirtyForSave = false;
       showToast(`导出完成：${res.export.filename}（${formatShortSec(res.export.durationSeconds)} · ${(res.export.sizeBytes / 1024 / 1024).toFixed(1)} MB）`, "ok");
     } catch (err) {
       if (disposed) return;
       showToast(`导出失败：${err.message}`, "error");
     } finally {
       exportBusy = false;
-      if (!disposed) updateTopbar();
+      if (!disposed) renderAll();
     }
   }
 
@@ -1058,6 +1362,7 @@ export function mountTimelineEditor(container, {
       selectedTrack = "video";
       playhead = 0;
       pushMutation(fresh);
+      void probeAndRefreshDurations();
       showToast("已恢复为画布未裁剪原片顺序（可随时 ⌘Z 撤销）。", "ok");
       return;
     }
@@ -1070,6 +1375,7 @@ export function mountTimelineEditor(container, {
       const ids = pendingSyncUpdates.map((u) => u.shotId);
       pendingSyncUpdates = [];
       pushMutation(applyCanvasShotSync(timeline, ids, getAdoptedShots()));
+      void probeAndRefreshDurations();
       showToast(`已同步替换 ${ids.join("、")} 的最新采用样片。`, "ok");
       return;
     }
@@ -1114,18 +1420,23 @@ export function mountTimelineEditor(container, {
     }
 
     if ("teDeleteClip" in d) {
-      if (timeline.clips.length <= 1) return showToast("至少保留 1 个片段。", "info");
-      pushMutation(deleteClip(timeline, selectedClipId));
+      if (!timeline.clips.length || !selectedClipId) return;
+      const idx = timeline.clips.findIndex((c) => c.id === selectedClipId);
+      const next = deleteClip(timeline, selectedClipId);
+      selectedClipId = next.clips[Math.min(Math.max(0, idx), next.clips.length - 1)]?.id || "";
+      pushMutation(next);
       return;
     }
 
     if ("teAppendShot" in d) {
       const shot = getAdoptedShots().find((s) => s.shotId === d.teAppendShot);
       if (!shot) return;
-      const { timeline: next, createdClipId } = appendShotClip(timeline, shot);
+      const knownDur = probedDurationCache.get(shot.url);
+      const { timeline: next, createdClipId } = appendShotClip(timeline, knownDur ? { ...shot, durationSeconds: knownDur } : shot);
       selectedClipId = createdClipId;
       selectedTrack = "video";
       pushMutation(next);
+      void probeAndRefreshDurations();
       showToast(`已将 ${shot.shotId} 加入时间轴末尾。`, "ok");
       return;
     }
@@ -1284,8 +1595,12 @@ export function mountTimelineEditor(container, {
     if ("teTrimHere" in d) {
       const hit = findClipAtTimelineTime(timeline.clips, playhead);
       if (!hit || hit.clip.id !== selectedClipId) return showToast("请先将播放头移动到当前选中片段内。", "info");
-      if (d.teTrimHere === "start") pushMutation(trimClip(timeline, selectedClipId, { trimStart: hit.sourceTime }));
-      else pushMutation(trimClip(timeline, selectedClipId, { trimEnd: hit.sourceTime }));
+      if (d.teTrimHere === "start") {
+        playhead = hit.clip.timelineStart;
+        pushMutation(trimClip(timeline, selectedClipId, { trimStart: hit.sourceTime }));
+      } else {
+        pushMutation(trimClip(timeline, selectedClipId, { trimEnd: hit.sourceTime }));
+      }
       return;
     }
 
@@ -1300,6 +1615,10 @@ export function mountTimelineEditor(container, {
     }
 
     if ("teClipId" in d) {
+      if (suppressNextClipClick) {
+        suppressNextClipClick = false;
+        return;
+      }
       selectedClipId = d.teClipId;
       selectedTrack = "video";
       renderInspector();
@@ -1307,7 +1626,33 @@ export function mountTimelineEditor(container, {
     }
   });
 
-  // Inspector input & zoom handlers
+  function syncInspectorClipReadouts() {
+    const layout = computeTimelineLayout(timeline.clips);
+    const clip = layout.clips.find((c) => c.id === selectedClipId);
+    if (!clip) return;
+    const durEl = $("[data-te-insp-dur]");
+    if (durEl) durEl.textContent = formatShortSec(clip.effectiveDuration);
+    const posEl = $("[data-te-insp-pos]");
+    if (posEl) posEl.textContent = `${formatTimecode(clip.timelineStart)} → ${formatTimecode(clip.timelineEnd)}（原片总长 ${formatShortSec(clip.sourceDuration)}）`;
+    const startRange = $("[data-te-trim-start]");
+    const startNum = $("[data-te-trim-start-num]");
+    const endRange = $("[data-te-trim-end]");
+    const endNum = $("[data-te-trim-end-num]");
+    if (startRange) {
+      startRange.max = String(Math.max(0, roundSec(clip.trimEnd - TIMELINE_MIN_CLIP_DURATION)));
+      if (document.activeElement !== startRange) startRange.value = String(clip.trimStart);
+    }
+    if (startNum && document.activeElement !== startNum) startNum.value = String(clip.trimStart);
+    if (endRange) {
+      endRange.min = String(Math.min(clip.sourceDuration, roundSec(clip.trimStart + TIMELINE_MIN_CLIP_DURATION)));
+      if (document.activeElement !== endRange) endRange.value = String(clip.trimEnd);
+    }
+    if (endNum && document.activeElement !== endNum) endNum.value = String(clip.trimEnd);
+    const volReadout = $("[data-te-clip-vol-readout]");
+    if (volReadout) volReadout.textContent = `${Math.round(clip.volume * 100)}%`;
+  }
+
+  // Inspector live preview (input) — NEVER destroys focused slider/number inputs mid-edit!
   container.addEventListener("input", (ev) => {
     const el = ev.target;
     const d = el.dataset;
@@ -1316,33 +1661,81 @@ export function mountTimelineEditor(container, {
       renderTimelineTracks();
       return;
     }
-    if ("teTrimStart" in d || "teTrimStartNum" in d) {
-      pushMutation(trimClip(timeline, selectedClipId, { trimStart: Number(el.value) }));
+    if ("teTrimStart" in d) {
+      const val = Number(el.value);
+      if (!Number.isFinite(val)) return;
+      const next = trimClip(timeline, selectedClipId, { trimStart: val });
+      const nextClip = computeTimelineLayout(next.clips).clips.find((c) => c.id === selectedClipId);
+      applyLiveInspectorMutation(next, { previewTime: nextClip ? nextClip.timelineStart : null });
+      syncInspectorClipReadouts();
       return;
     }
-    if ("teTrimEnd" in d || "teTrimEndNum" in d) {
-      pushMutation(trimClip(timeline, selectedClipId, { trimEnd: Number(el.value) }));
+    if ("teTrimEnd" in d) {
+      const val = Number(el.value);
+      if (!Number.isFinite(val)) return;
+      const next = trimClip(timeline, selectedClipId, { trimEnd: val });
+      const nextClip = computeTimelineLayout(next.clips).clips.find((c) => c.id === selectedClipId);
+      applyLiveInspectorMutation(next, { previewTime: nextClip ? Math.max(nextClip.timelineStart, nextClip.timelineEnd - 0.05) : null });
+      syncInspectorClipReadouts();
       return;
     }
     if ("teClipVol" in d) {
-      pushMutation(setClipVolume(timeline, selectedClipId, Number(el.value)));
+      const val = Number(el.value);
+      if (!Number.isFinite(val)) return;
+      applyLiveInspectorMutation(setClipVolume(timeline, selectedClipId, val));
+      syncInspectorClipReadouts();
       return;
     }
     if ("teBgmVol" in d && timeline.bgm) {
+      const val = Number(el.value);
+      if (!Number.isFinite(val)) return;
       const next = cloneTimeline(timeline);
-      next.bgm.volume = clamp(roundSec(el.value), 0, 1.5);
+      next.bgm.volume = clamp(roundSec(val), 0, 1.5);
+      applyLiveInspectorMutation(next);
+      const readout = $("[data-te-bgm-vol-readout]");
+      if (readout) readout.textContent = `${Math.round(next.bgm.volume * 100)}%`;
+    }
+  });
+
+  // Inspector commit (change) — commits number fields, checkboxes, and range slider releases cleanly
+  container.addEventListener("change", (ev) => {
+    const el = ev.target;
+    const d = el.dataset;
+    if ("teTrimStart" in d || "teTrimEnd" in d || "teClipVol" in d || "teBgmVol" in d) {
+      commitLiveInspectorMutation();
+      return;
+    }
+    if ("teTrimStartNum" in d) {
+      const val = Number(el.value);
+      if (!el.value.trim() || !Number.isFinite(val)) return renderInspector();
+      const next = trimClip(timeline, selectedClipId, { trimStart: val });
+      const nextClip = computeTimelineLayout(next.clips).clips.find((c) => c.id === selectedClipId);
+      if (nextClip) playhead = nextClip.timelineStart;
+      pushMutation(next);
+      return;
+    }
+    if ("teTrimEndNum" in d) {
+      const val = Number(el.value);
+      if (!el.value.trim() || !Number.isFinite(val)) return renderInspector();
+      const next = trimClip(timeline, selectedClipId, { trimEnd: val });
+      const nextClip = computeTimelineLayout(next.clips).clips.find((c) => c.id === selectedClipId);
+      if (nextClip) playhead = Math.max(nextClip.timelineStart, nextClip.timelineEnd - 0.05);
       pushMutation(next);
       return;
     }
     if ("teBgmFadein" in d && timeline.bgm) {
+      const val = Number(el.value);
+      if (!el.value.trim() || !Number.isFinite(val)) return renderInspector();
       const next = cloneTimeline(timeline);
-      next.bgm.fadeIn = clamp(roundSec(el.value), 0, 5);
+      next.bgm.fadeIn = clamp(roundSec(val), 0, 5);
       pushMutation(next);
       return;
     }
     if ("teBgmFadeout" in d && timeline.bgm) {
+      const val = Number(el.value);
+      if (!el.value.trim() || !Number.isFinite(val)) return renderInspector();
       const next = cloneTimeline(timeline);
-      next.bgm.fadeOut = clamp(roundSec(el.value), 0, 8);
+      next.bgm.fadeOut = clamp(roundSec(val), 0, 8);
       pushMutation(next);
       return;
     }
@@ -1399,45 +1792,100 @@ export function mountTimelineEditor(container, {
     }
   });
 
+  // Prevent native HTML5 dragstart on parent clip when grabbing a trim handle
+  tracksCanvas.addEventListener("mousedown", (ev) => {
+    const trimHandle = ev.target.closest("[data-te-trim-drag]");
+    if (!trimHandle) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const clipEl = trimHandle.closest("[data-te-clip-id]");
+    if (clipEl) clipEl.draggable = false;
+  });
+
   // Ruler scrubbing & Playhead dragging & Trim-handle dragging
   tracksCanvas.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 0) return;
     const trimHandle = ev.target.closest("[data-te-trim-drag]");
     if (trimHandle) {
       ev.preventDefault();
       ev.stopPropagation();
+      activeDragCleanup?.();
       const side = trimHandle.dataset.teTrimDrag;
       const clipId = trimHandle.dataset.teTrimClip;
       const clip = timeline.clips.find((c) => c.id === clipId);
       if (!clip) return;
+      stopPlayback();
+      isTrimDragging = true;
+      selectedClipId = clipId;
+      selectedTrack = "video";
+      const clipEl = trimHandle.closest("[data-te-clip-id]");
+      if (clipEl) clipEl.draggable = false;
+
       const startX = ev.clientX;
       const origStart = clip.trimStart;
       const origEnd = clip.trimEnd;
       const speed = clip.speed;
+      const beforeSnapshot = cloneTimeline(timeline);
+      let didMove = false;
+      let didChange = false;
+
       const onMove = (me) => {
+        if (Math.abs(me.clientX - startX) >= 2) didMove = true;
         const dtSource = ((me.clientX - startX) / pxPerSec) * speed;
-        if (side === "left") {
-          timeline = invalidateStaleLastExport(timeline, trimClip(timeline, clipId, { trimStart: origStart + dtSource }));
+        const next = side === "left"
+          ? trimClip(timeline, clipId, { trimStart: origStart + dtSource })
+          : trimClip(timeline, clipId, { trimEnd: origEnd + dtSource });
+        const nextClip = next.clips.find((c) => c.id === clipId);
+        if (nextClip && (nextClip.trimStart !== origStart || nextClip.trimEnd !== origEnd)) {
+          didChange = true;
+        }
+        timeline = invalidateStaleLastExport(timeline, next);
+        const layout = computeTimelineLayout(timeline.clips);
+        const layoutClip = layout.clips.find((c) => c.id === clipId);
+        if (layoutClip) {
+          playhead = clamp(
+            side === "left" ? layoutClip.timelineStart : Math.max(layoutClip.timelineStart, layoutClip.timelineEnd - 0.05),
+            0,
+            layout.totalDuration
+          );
         } else {
-          timeline = invalidateStaleLastExport(timeline, trimClip(timeline, clipId, { trimEnd: origEnd + dtSource }));
+          playhead = clamp(playhead, 0, layout.totalDuration);
         }
         renderTimelineTracks();
         renderInspector();
         updateTopbar();
+        syncMediaToPlayhead(true);
       };
-      const onUp = () => {
+      const finishDrag = () => {
         window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", onUp);
-        updateTopbar();
-        scheduleSave();
+        window.removeEventListener("pointerup", finishDrag);
+        window.removeEventListener("pointercancel", finishDrag);
+        activeDragCleanup = null;
+        isTrimDragging = false;
+        if (didMove) {
+          suppressNextClipClick = true;
+          setTimeout(() => { suppressNextClipClick = false; }, 0);
+        }
+        if (didChange) {
+          hasLocalMutation = true;
+          undoStack.push(beforeSnapshot);
+          if (undoStack.length > MAX_HISTORY) undoStack.shift();
+          redoStack = [];
+          scheduleSave();
+        }
+        renderAll();
+        syncMediaToPlayhead(true);
       };
-      undoStack.push(cloneTimeline(timeline));
+      activeDragCleanup = finishDrag;
       window.addEventListener("pointermove", onMove);
-      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointerup", finishDrag);
+      window.addEventListener("pointercancel", finishDrag);
       return;
     }
 
     if (ev.target.closest("[data-te-ruler]") || ev.target.closest("[data-te-playhead-drag]")) {
       ev.preventDefault();
+      activeDragCleanup?.();
       const updateFromClientX = (clientX) => {
         const rect = tracksCanvas.getBoundingClientRect();
         const x = Math.max(0, clientX - rect.left);
@@ -1445,17 +1893,25 @@ export function mountTimelineEditor(container, {
       };
       updateFromClientX(ev.clientX);
       const onMove = (me) => updateFromClientX(me.clientX);
-      const onUp = () => {
+      const finishScrub = () => {
         window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointerup", finishScrub);
+        window.removeEventListener("pointercancel", finishScrub);
+        activeDragCleanup = null;
       };
+      activeDragCleanup = finishScrub;
       window.addEventListener("pointermove", onMove);
-      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointerup", finishScrub);
+      window.addEventListener("pointercancel", finishScrub);
     }
   });
 
   // Drag-and-drop clip reorder
   tracksCanvas.addEventListener("dragstart", (ev) => {
+    if (isTrimDragging || ev.target.closest("[data-te-trim-drag]")) {
+      ev.preventDefault();
+      return;
+    }
     const clipEl = ev.target.closest("[data-te-clip-idx]");
     if (!clipEl) return;
     draggingClipIdx = Number(clipEl.dataset.teClipIdx);
@@ -1470,6 +1926,10 @@ export function mountTimelineEditor(container, {
   });
   tracksCanvas.addEventListener("dragleave", (ev) => {
     ev.target.closest("[data-te-clip-idx]")?.classList.remove("is-drag-over");
+  });
+  tracksCanvas.addEventListener("dragend", () => {
+    draggingClipIdx = -1;
+    tracksCanvas.querySelectorAll(".is-drag-over").forEach((el) => el.classList.remove("is-drag-over"));
   });
   tracksCanvas.addEventListener("drop", (ev) => {
     const clipEl = ev.target.closest("[data-te-clip-idx]");
@@ -1491,28 +1951,77 @@ export function mountTimelineEditor(container, {
     } else if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "z") {
       ev.preventDefault();
       ev.shiftKey ? redo() : undo();
-    } else if (ev.key.toLowerCase() === "b" && !ev.metaKey && !ev.ctrlKey) {
+    } else if (ev.key.toLowerCase() === "b" && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
       ev.preventDefault();
       const res = splitClipAtTimelineTime(timeline, playhead);
       if (res.split) {
         selectedClipId = res.newClipId;
+        selectedTrack = "video";
         pushMutation(res.timeline);
+        showToast(`已在 ${formatShortSec(playhead)} 处分割片段。`, "ok");
+      } else {
+        showToast("当前播放头太靠近片段起止边缘，无法分割。", "info");
+      }
+    } else if ((ev.key === "Delete" || ev.key === "Backspace") && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
+      if (selectedTrack === "video" && selectedClipId && timeline.clips.length) {
+        ev.preventDefault();
+        const idx = timeline.clips.findIndex((c) => c.id === selectedClipId);
+        const next = deleteClip(timeline, selectedClipId);
+        selectedClipId = next.clips[Math.min(Math.max(0, idx), next.clips.length - 1)]?.id || "";
+        pushMutation(next);
       }
     } else if (ev.key === "ArrowLeft") {
       ev.preventDefault();
-      seekTo(playhead - 0.5);
+      seekTo(playhead - (ev.shiftKey ? 0.1 : 0.5));
     } else if (ev.key === "ArrowRight") {
       ev.preventDefault();
-      seekTo(playhead + 0.5);
+      seekTo(playhead + (ev.shiftKey ? 0.1 : 0.5));
     }
   };
   window.addEventListener("keydown", onKeyDown);
+
+  const onPageHide = () => {
+    if (dirtyForSave && !disposed) {
+      void saveNow();
+    }
+  };
+  window.addEventListener("pagehide", onPageHide);
 
   videoEl.addEventListener("loadedmetadata", () => {
     if (videoEl.videoWidth) {
       $("[data-te-player-dims]").textContent = `${videoEl.videoWidth}×${videoEl.videoHeight}`;
     }
-    syncMediaToPlayhead(true);
+    if (pendingVideoSeek !== null) {
+      const target = pendingVideoSeek;
+      pendingVideoSeek = null;
+      try { videoEl.currentTime = target; } catch { /* ignore */ }
+    }
+    syncMediaToPlayhead(false);
+  });
+
+  videoEl.addEventListener("canplay", () => {
+    if (playing && videoEl.paused && !videoEl.error) {
+      videoEl.play().catch(() => {});
+    }
+  });
+
+  videoEl.addEventListener("error", () => {
+    if (playing) stopPlayback();
+    if (!disposed && activeClipUrl) {
+      showToast("当前片段视频无法加载或解码，请检查画布样片是否仍存在。", "error");
+    }
+  });
+
+  bgmEl.addEventListener("loadedmetadata", () => {
+    if (pendingBgmSeek !== null) {
+      const target = pendingBgmSeek;
+      pendingBgmSeek = null;
+      try { bgmEl.currentTime = target; } catch { /* ignore */ }
+    }
+    if (playing && bgmEl.paused && timeline.bgm?.url) {
+      const bgmState = computeBgmPlaybackTime(timeline.bgm, playhead);
+      if (!bgmState.ended) bgmEl.play().catch(() => {});
+    }
   });
 
   // Initial load from server + probe real clip durations
@@ -1521,38 +2030,19 @@ export function mountTimelineEditor(container, {
     try {
       const loaded = await timelineApi("load", basePayload());
       if (disposed) return;
-      if (loaded?.timeline?.clips?.length) {
-        timeline = cloneTimeline(loaded.timeline);
-        selectedClipId = timeline.clips[0]?.id || "";
-        saveState = "已加载";
-      } else {
-        timeline = buildInitialTimeline(getAdoptedShots());
-        selectedClipId = timeline.clips[0]?.id || "";
-      }
-      if (timeline.clips.length) {
-        const probed = await timelineApi("probe", { ...basePayload(), clips: timeline.clips }).catch(() => null);
-        if (!disposed && probed?.clips?.length) {
-          const map = new Map(probed.clips.map((c) => [c.url, c.sourceDuration]));
-          const prevTimeline = timeline;
-          let changed = false;
-          const probedClips = timeline.clips.map((c) => {
-            const realDur = map.get(c.url);
-            if (!realDur || Math.abs(realDur - c.sourceDuration) < 0.05) return c;
-            changed = true;
-            const wasFull = Math.abs(c.trimEnd - c.sourceDuration) < 0.15;
-            return {
-              ...c,
-              sourceDuration: realDur,
-              trimStart: clamp(c.trimStart, 0, Math.max(0, roundSec(realDur - TIMELINE_MIN_CLIP_DURATION))),
-              trimEnd: wasFull ? realDur : clamp(c.trimEnd, TIMELINE_MIN_CLIP_DURATION, realDur)
-            };
-          });
-          if (changed) {
-            timeline = invalidateStaleLastExport(prevTimeline, { ...timeline, clips: probedClips });
-            scheduleSave();
-          }
+      if (!hasLocalMutation) {
+        if (loaded?.timeline && Array.isArray(loaded.timeline.clips)) {
+          hasLoadedSavedTimeline = true;
+          timeline = cloneTimeline(loaded.timeline);
+          selectedClipId = timeline.clips[0]?.id || "";
+          saveState = "已加载";
+        } else {
+          timeline = buildInitialTimeline(getAdoptedShots());
+          selectedClipId = timeline.clips[0]?.id || "";
         }
       }
+      await probeAndRefreshDurations();
+      if (disposed) return;
       checkCanvasSync();
       renderAll();
       syncMediaToPlayhead(true);
@@ -1567,12 +2057,23 @@ export function mountTimelineEditor(container, {
   return {
     open() {
       container.hidden = false;
+      if (!timeline.clips.length && !hasLoadedSavedTimeline && !hasLocalMutation) {
+        const adopted = getAdoptedShots();
+        if (adopted.length) {
+          timeline = buildInitialTimeline(adopted);
+          selectedClipId = timeline.clips[0]?.id || "";
+          void probeAndRefreshDurations();
+        }
+      }
       checkCanvasSync();
       renderAll();
       syncMediaToPlayhead(true);
     },
     close() {
+      activeDragCleanup?.();
+      commitLiveInspectorMutation();
       stopPlayback();
+      if (dirtyForSave) void saveNow();
       container.hidden = true;
     },
     refreshModelInfo() {
@@ -1580,10 +2081,12 @@ export function mountTimelineEditor(container, {
     },
     dispose() {
       disposed = true;
+      activeDragCleanup?.();
       stopPlayback();
       clearTimeout(saveTimer);
       clearInterval(reviewTimer);
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("pagehide", onPageHide);
     }
   };
 }
