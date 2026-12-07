@@ -521,7 +521,7 @@ test("分镜与三类单镜写稿：闪回强视觉区分、正向舒展表情�
 
     const withCharImg = shotPrompt(singleShotPromptInput(plan, plan.shotPlan[0].shotId, { provider }), { referenceRoles: ["character"] });
     assert.match(withCharImg, /明确覆盖并舍弃 characterReferences 或 visibleAction/u);
-    assert.match(withCharImg, /架在头顶\/推于额前、露出双眼.*严禁笼统写成「戴墨镜」「戴护目镜」/u);
+    assert.match(withCharImg, /原本架在头顶\/额前而露出双眼.*一律省略「墨镜」「护目镜」「眼镜」字样.*鼻梁上叠画第二副/u);
 
     const withLocImg = shotPrompt(singleShotPromptInput(plan, plan.shotPlan[0].shotId, { provider }), { referenceRoles: ["location"] });
     assert.match(withLocImg, /「场景参考」.*严禁把后墙窗\/门改写成侧墙.*旋转 90°/u);
@@ -587,8 +587,8 @@ test("单镜提示词终审：自动/手动两步排雷、角色图与尾帧告�
   assert.match(requests[1].prompt, /中间拍距下次切镜留 ≥0\.3–0\.4 秒缓冲/u);
   assert.match(requests[1].prompt, /≤1\.5 秒超短拍.*3–4 秒短拍.*匀出 0\.5–0\.8 秒/u);
   assert.match(requests[1].prompt, /绝不只挪后 0\.2 秒/u);
-  assert.match(requests[1].prompt, /不同时叠戴两副眼部装备/u);
-  assert.match(requests[1].prompt, /眼镜\/护目镜佩戴位置（原本架在额前露出双眼就明确写清/u);
+  assert.match(requests[1].prompt, /绝不同时叠戴两副眼部装备/u);
+  assert.match(requests[1].prompt, /原本架在头顶\/额前露出双眼.*直接从正文中删去「墨镜」「护目镜」「眼镜」字样/u);
   assert.match(requests[1].prompt, /正面朝向镜头清晰正显/u);
   assert.match(requests[1].prompt, /清除 dialogue 之外用中文双引号“”编造的任何叹词或反应叫声/u);
   assert.match(requests[1].prompt, /画外声源严禁出现画框角落坐标或画外物体\/家电外形词.*纯声学方向与质感描写/u);
