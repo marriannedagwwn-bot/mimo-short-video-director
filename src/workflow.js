@@ -1139,9 +1139,15 @@ export class WorkflowService {
       request?.modelOverrides?.[STORY_PLANNER_REVIEW_STAGE]
       || request?.modelSelection?.[STORY_PLANNER_REVIEW_STAGE]
     );
-    const reviewStage = (this.hasExplicitStoryPlannerReviewDefault !== false || hasReviewOverride)
+    const hasPlannerOverride = Boolean(
+      request?.modelOverrides?.[STORY_PLANNER_STAGE]
+      || request?.modelSelection?.[STORY_PLANNER_STAGE]
+    );
+    const reviewStage = hasReviewOverride
       ? STORY_PLANNER_REVIEW_STAGE
-      : STORY_PLANNER_STAGE;
+      : (hasPlannerOverride || this.hasExplicitStoryPlannerReviewDefault === false)
+        ? STORY_PLANNER_STAGE
+        : STORY_PLANNER_REVIEW_STAGE;
     const { data: polishedDraft, metadata: polishMeta } = await this._runStoryPlannerJson({
       input: request,
       stage: reviewStage,
@@ -3256,7 +3262,7 @@ function normalizeStageDefaults(stageDefaults = null, fallback = {}) {
     directorAgent: { provider, model: "", maxCompletionTokens: 8192 },
     // 故事规划助手（2026-11-29）：渐进剧作共创与成稿，支持全纯文本供应商（含 Gemini 4）。
     storyPlanner: { provider, model: "", maxCompletionTokens: 32768 },
-    // 剧情终审精修（2026-12-07）：与故事规划初稿解耦，独立路由轻量模型做防穿帮清单终审。
+    // 剧情终审精修（2026-12-09）：与故事规划初稿保持同级强模型，支持独立覆盖，避免弱模型改平强模型初稿。
     storyPlannerReview: { ...(stageDefaults?.storyPlanner || { provider, model: "", maxCompletionTokens: 32768 }) },
     // 参考片仿写（2026-10-24）：不跟随默认供应商，固定 Claude Opus 5.5、effort xhigh（10-23 对照实验唯一复现的配置）。
     // Claude 没配置时就是「选了 Claude 但未配置」，在调模型之前 InputError，不自动换 MiMo。

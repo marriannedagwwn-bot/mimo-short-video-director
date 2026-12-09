@@ -419,7 +419,7 @@ test("WorkflowService preserves per-stage Gemini 4 models and thinkingLevel with
   assert.equal(workflow.resolveStage("oneSentenceEdit").thinkingLevel, "low");
   assert.equal(workflow.resolveStage("storyPlanner").model, "gemini-4-argon");
   assert.equal(workflow.resolveStage("storyPlanner").thinkingLevel, "medium");
-  assert.equal(workflow.resolveStage("storyPlannerReview").model, "gemini-4-hydrogen");
+  assert.equal(workflow.resolveStage("storyPlannerReview").model, "gemini-4-argon");
   assert.equal(workflow.resolveStage("storyPlannerReview").thinkingLevel, "medium");
   assert.equal(workflow.resolveStage("animationPlan").model, "gemini-4-neon");
   assert.equal(workflow.resolveStage("animationPlan").thinkingLevel, "high");

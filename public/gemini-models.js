@@ -52,7 +52,7 @@ export const GEMINI_4_STAGE_DEFAULTS = Object.freeze({
   storyQualityRepair: Object.freeze({ model: "gemini-4-hydrogen", thinkingLevel: "medium" }),
   oneSentenceEdit: Object.freeze({ model: "gemini-4-hydrogen", thinkingLevel: "low" }),
   storyPlanner: Object.freeze({ model: "gemini-4-argon", thinkingLevel: "medium" }),
-  storyPlannerReview: Object.freeze({ model: "gemini-4-hydrogen", thinkingLevel: "medium" }),
+  storyPlannerReview: Object.freeze({ model: "gemini-4-argon", thinkingLevel: "medium" }),
   animationPlan: Object.freeze({ model: "gemini-4-neon", thinkingLevel: "high" }),
   storyboardEditorial: Object.freeze({ model: "gemini-4-hydrogen", thinkingLevel: "high" }),
   shotVideoPrompt: Object.freeze({ model: "gemini-4-hydrogen", thinkingLevel: "medium" }),

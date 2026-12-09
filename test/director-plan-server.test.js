@@ -822,7 +822,7 @@ test("AI 批量出选题：模型 Schema 兼容、去重重试、演示模式、
     history: [],
     userInput: { freeText: "星找小姨银狼泡奶", answers: [] }
   });
-  assert.match(turnPromptText, /聚焦 2–4 位核心人物/u);
+  assert.match(turnPromptText, /优先聚焦 2–3 位核心人物/u);
   const draftPromptText = directorPlanDraftPrompt({ creatorContext, planState: createEmptyDirectorPlanState() });
   assert.doesNotMatch(draftPromptText, /默剧萌拍与贴身互动/u);
   assert.doesNotMatch(draftPromptText, /打破公式化结尾/u);
@@ -1067,29 +1067,36 @@ test("系列梗工坊 /api/director-agent/plan/library/meme-research：参数校
   assert.match(qwenOut.grounding.notice, /不支持联网搜索/u);
 });
 
-test("重构后的极简「单核递进处境喜剧」标准：统一注入规划/选题/成稿，清除旧机关表并保留生活片段豁免", async () => {
-  const { PURE_COMEDY_STANDARD, comedyEnginesPromptSection } = await import("../src/director-plan-comedy-engines.js");
+test("6 套具象喜剧剧情机关与极简创作标准：对话/查梗/无引擎库选题注入机关，生活片段保持豁免", async () => {
+  const { PURE_COMEDY_STANDARD, COMEDY_PLOT_ENGINES, COMEDY_ACCELERATOR_NOTE, comedyEnginesPromptSection } = await import("../src/director-plan-comedy-engines.js");
   const { directorPlanMemeResearchPrompt } = await import("../src/director-plan-meme-research.js");
+  assert.equal(COMEDY_PLOT_ENGINES.length, 6);
   assert.ok(PURE_COMEDY_STANDARD.length > 150 && PURE_COMEDY_STANDARD.length <= 450, `标准应极简精炼，实测 ${PURE_COMEDY_STANDARD.length}`);
   assert.match(PURE_COMEDY_STANDARD, /日常原生、零硬塞/u);
   assert.match(PURE_COMEDY_STANDARD, /单核死磕到底.*不靠机器坏了、按钮卡住或一场乌龙给笑点泄气/u);
   assert.match(PURE_COMEDY_STANDARD, /画面处境一秒打穿.*关掉声音光看画面也能笑出声/u);
-  assert.equal(comedyEnginesPromptSection({ role: "turn" }), "", "Turn 不再注入旧版 6 套剧情机关表");
-  assert.equal(comedyEnginesPromptSection({ role: "topics" }), "", "Topics 不再注入旧版 6 套剧情机关表");
+  assert.match(comedyEnginesPromptSection({ role: "turn" }), /暗箱假成功与延迟揭底/u, "Turn 阶段应注入 6 套具象喜剧机关");
+  assert.match(comedyEnginesPromptSection({ role: "turn" }), new RegExp(COMEDY_ACCELERATOR_NOTE.slice(0, 12), "u"));
+  assert.match(comedyEnginesPromptSection({ role: "topics" }), /暗箱假成功与延迟揭底/u, "无故事引擎库时 Topics 可注入 6 套具象机关");
 
   const researchPrompt = directorPlanMemeResearchPrompt({ query: "寿来", webSearchEnabled: true });
-  assert.match(researchPrompt, /变体落地原则/u);
+  assert.match(researchPrompt, /暗箱假成功与延迟揭底/u);
   const turnPrompt = directorPlanTurnPrompt({ creatorContext, planState: createEmptyDirectorPlanState(), history: [], userInput: { freeText: "想写日常喜剧", answers: [] } });
   assert.ok(turnPrompt.includes(PURE_COMEDY_STANDARD));
-  assert.ok(!turnPrompt.includes("暗箱假成功与延迟揭底"), "规划阶段彻底清除旧机关表");
-  const topicsPrompt = directorPlanTopicsPrompt({ creatorContext, count: 4 });
-  assert.ok(!topicsPrompt.includes("暗箱假成功与延迟揭底"), "选题阶段彻底清除旧机关表");
+  assert.ok(turnPrompt.includes("暗箱假成功与延迟揭底"), "规划对话阶段应提供具象喜剧剧情机关");
+  assert.match(turnPrompt, /45–75 秒短片优先聚焦 2–3 位核心人物/u);
+  const topicsWithoutLibrary = directorPlanTopicsPrompt({ creatorContext, count: 4, hasStoryEngines: false });
+  assert.ok(topicsWithoutLibrary.includes("暗箱假成功与延迟揭底"), "无故事引擎库时选题阶段注入 6 套机关保底");
+  const topicsWithLibrary = directorPlanTopicsPrompt({ creatorContext, count: 4, hasStoryEngines: true });
+  assert.ok(!topicsWithLibrary.includes("暗箱假成功与延迟揭底"), "已启用外部故事引擎库时选题阶段不重复塞旧机关表");
+  assert.doesNotMatch(topicsWithLibrary, /反藏底|严禁「藏底式寻物/u, "已清空事后堆叠的反藏底补丁规则");
   const comedyDraftPrompt = directorPlanDraftPrompt({
     creatorContext,
     planState: createEmptyDirectorPlanState(),
     styleBible: { presetId: "comedy-contrast-45ep", title: BUILTIN_STYLE_BIBLE_PRESETS[0].title }
   });
   assert.ok(comedyDraftPrompt.includes(PURE_COMEDY_STANDARD), "喜剧成稿统一对齐三条纯正标准");
+  assert.doesNotMatch(comedyDraftPrompt, /喜剧血肉与笑点密度硬标尺|反藏底铁律/u, "已清空成稿阶段的堆叠补丁");
   assert.match(comedyDraftPrompt, /带说话口吻的宣誓、呐喊、玩梗名台词或口语吐槽一律写成正式角色台词行.*无声逻辑等式\/图解/u, "成稿硬规则应保留逻辑等式气泡同时让开口金句进台词行");
   assert.match(comedyDraftPrompt, /符合自然动机与物理因果/u);
   const quietDraftPrompt = directorPlanDraftPrompt({
@@ -1186,7 +1193,10 @@ test("成稿两步终审（Script Doctor）：五维清单校验、锁定台词�
     styleBible: { presetId: "comedy-contrast-45ep", title: BUILTIN_STYLE_BIBLE_PRESETS[0].title }
   });
   assert.match(comedyPrompt, /精修标尺（单核递进处境喜剧）/u);
-  assert.match(comedyPrompt, /把荒诞当真事捅到底（砍掉乌龙泄气、注水嘴炮与「拒做→轻劝→乖乖认命照做」的温水妥协收尾）/u);
+  assert.match(comedyPrompt, /把荒诞当真事捅到底（砍掉乌龙泄气或注水嘴炮）/u);
+  assert.match(comedyPrompt, /Cold Open/u);
+  assert.match(comedyPrompt, /警惕「反差过头变恶意」/u);
+  assert.match(comedyPrompt, /冗余台词压缩 20%–30%/u);
   assert.match(comedyPrompt, /动作物理因果/u);
   assert.match(comedyPrompt, /带说话口吻的宣誓、呐喊或名台词从静音气泡改回正式台词行.*无声逻辑等式\/图解/u);
   assert.match(comedyPrompt, /交代事项或日常嘱托若生硬得像宣读任务简报.*日常小动作而非空手干站/u);
@@ -1279,6 +1289,7 @@ test("AI 选题极简重设计：角色优先去盲抽表格、多人常驻群�
     creatorContext: { ...creatorContext, fixedCharacter: "卡芙卡，优雅大家长" },
     count: 6,
     hasStyleBible: true,
+    hasStoryEngines: true,
     diversityBrief: brief,
     ensembleNames: ["星", "刃", "银狼", "卡芙卡", "流萤"],
     recentTopics: [
@@ -1286,7 +1297,7 @@ test("AI 选题极简重设计：角色优先去盲抽表格、多人常驻群�
       { title: "电焊面罩叫早", tagline: "抄温柔叫早作业结果推商用华夫饼机", cast: ["银狼", "流萤", "星"], source: "draft" }
     ]
   });
-  assert.ok(!promptWithBible.includes("## 可选喜剧剧情机关"), "不再注入旧版 6 套喜剧机关");
+  assert.ok(!promptWithBible.includes("## 可选喜剧剧情机关"), "已启用故事引擎库时不重复注入 6 套喜剧机关");
   assert.match(promptWithBible, /群像选角.*不要把单人硬塞进全部 6 条/u);
   assert.doesNotMatch(promptWithBible, /每条 cast 须包含/u);
   assert.match(promptWithBible, /## 已出稿集数.*\[已出稿\] 电焊面罩叫早.*抄温柔叫早作业/su);
@@ -1429,7 +1440,7 @@ test("剧情终审精修使用独立阶段 storyPlannerReview：初稿跑重模�
       action: index === 3 ? "收紧开场视觉动作" : "无须修改"
     }))
   };
-  const answers = [draftOut, polishOut, draftOut, polishOut];
+  const answers = [draftOut, polishOut, draftOut, polishOut, draftOut, polishOut];
   const geminiClient = {
     async requestCompletion(request) {
       requests.push(request);
@@ -1471,4 +1482,18 @@ test("剧情终审精修使用独立阶段 storyPlannerReview：初稿跑重模�
   assert.equal(requests[2].model, "gemini-4-neon");
   assert.equal(requests[3].model, "gemini-4-carbon");
   assert.equal(requests[3].thinkingLevel, "low");
+
+  // 只覆盖 storyPlanner 且未单独覆盖 storyPlannerReview 时，终审跟随 storyPlanner 强模型，不静默降档
+  await workflow.createDirectorPlanDraft({
+    creatorContext,
+    planState: { ...createEmptyDirectorPlanState(), premise: "电梯超重谁的锅" },
+    enableFinalReview: true,
+    modelOverrides: {
+      storyPlanner: { provider: "Gemini", model: "gemini-4-neon", thinkingLevel: "xhigh" }
+    }
+  });
+  assert.equal(requests[4].model, "gemini-4-neon");
+  assert.equal(requests[4].thinkingLevel, "xhigh");
+  assert.equal(requests[5].model, "gemini-4-neon");
+  assert.equal(requests[5].thinkingLevel, "xhigh");
 });

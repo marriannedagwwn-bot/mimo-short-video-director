@@ -3442,7 +3442,7 @@ function stageDefaultsFor(provider, config) {
       Math.max(Number(source.maxCompletionTokens) || 0, 32768),
       pickExtra("storyPlanner")
     ),
-    // 剧情终审精修（2026-12-07）：与故事规划初稿解耦，独立使用轻量模型按清单做防穿帮终审。
+    // 剧情终审精修（2026-12-09）：默认与故事规划初稿同级强模型，支持在模型设置中独立覆盖。
     storyPlannerReview: stageSetting(
       provider,
       pickModel("storyPlannerReview", source.model),
