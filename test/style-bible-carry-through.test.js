@@ -21,18 +21,17 @@ const base = { durationWindow: { min: 30, max: 45 }, targetDurationSeconds: 36, 
 const editorial = input => ({ input, plan: {}, items: [{ ref: "I1" }], keptContent: [] });
 
 test("disabled and absent attachments preserve the pre-change storySource digest and prompt bytes", () => {
-  // Baseline without a style bible. Updated 2026-12-07 after consolidating shot-video prompt &
-  // final-review patches into the 6 universal physics/visual laws (full 3D motion trajectory,
-  // positive-only visual wording, in-frame & surface anchoring, reference visual priority,
-  // real-time action density budget, and audio-text boundaries).
+  // Baseline without a style bible. Updated 2026-12-08 (round 3) after unblocking crisp anime
+  // comedy SFX ("啵" pop / "噔" shock thump) and requiring every character including stoic leads
+  // to get explicit O_O hollow-circle eyes during ensemble O_O freeze beats.
   const golden = {
-    design: "bfe375ea2437a616e0458ce180b8af89b084972b47a0dbad4019944b876d7668",
-    locked: "deae05d17e4c4da1e2ccaec31fd9332d74e74df53cbc729d15332b4c693accae",
-    review: "a88dab015ae1fb04695046815f8ab734f87d7695870d395ee4f326f9de30410c",
-    revision: "171fea266b2664fbaf8348889176549cd7cb9629e962ae022ecb9c9f9d8ea7ef",
-    Seedance: "42a815885e4b6dfba09d2ecdd667f2964944379ed20474dba45fa9b3cdfe7376",
-    MiniMax: "6a4dede04638a994d653f3bf3195f3e1407fed90468251aa8b8ef2c02951d8dd",
-    Veo: "501dd2d97ecc1727fe1d5432d2e092a1492081694d1065978bc998008fafcd35"
+    design: "8c3656806adec132a6e29948e90bdc11a733db262b1d2ba73cbcd2605b6c36c7",
+    locked: "3a2ddde6eca5b412102b450bd2df22e4cb8e63af6ab2d5d7c1d541447ab9c905",
+    review: "2c0d27913281a5c889cd3a01de0a4d310dbc00345a7ead5b7ebb96ea7d5cd284",
+    revision: "3fa85ab8e4ce335f87c450ae8ba37f2b65840a2d6c883a30735bc5258590fde1",
+    Seedance: "3e264d30a01166dd58ec6ee0e1c80f94edb06be59e10de52f44ada715a6dc6be",
+    MiniMax: "011bfc329b749c7a322223d2607f6f5ef8674610bf98330d8b890053274e5812",
+    Veo: "f367d7ec8c7e65d26dfbb59b014def022405932fc25d25c3d82f417ec5440675"
   };
   for (const optional of [{}, { styleBible: null }, { styleBible: { ...bible, enabled: false } }]) {
     const source = normalizeStorySource({ storyMode: "fullStoryText", storyText: "灯灭了。", ...optional });

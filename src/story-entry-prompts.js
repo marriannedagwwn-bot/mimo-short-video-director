@@ -15,7 +15,7 @@ import {
 import { FULL_STORY_SCHEMA_VERSION, fullStoryCharacterFacts } from "./full-story-contract.js";
 import { extractFixedCharacterName } from "./validation.js";
 import { storyDurationWindow, STORY_DURATION_FALLBACK_SECONDS } from "../public/story-duration.js";
-import { STORY_ENTRY_VARIANT_ID, STORY_MODE_FULL_TEXT } from "../public/story-entry.js";
+import { STORY_ENTRY_VARIANT_ID, STORY_MODE_FULL_TEXT, normalizeStyleBibleAttachment } from "../public/story-entry.js";
 import { isScriptVariant, scriptVariantStoryText } from "../public/reference-rewrite.js";
 import { extractLineContainingExactlyOnce, extractSectionExactlyOnce, replaceExactlyOnce } from "./prompt-anchors.js";
 
@@ -270,9 +270,13 @@ export function storySceneScriptPrompt(input) {
   const fixedName = extractFixedCharacterName(input.creatorProfile?.fixedCharacter);
   const protagonistName = fixedName ? `「${fixedName}」` : "固定角色";
   const target = storyEntryDurationTarget(input);
+  const attachedBible = normalizeStyleBibleAttachment(storySource.styleBible);
   const durationLine = target
     ? `- 本片目标约 ${target} 秒，但时长服从原文：先把原文情节完整演出来，再尽量贴近目标；不得为了凑时长删减、压缩或增补原文情节。原文篇幅明显超出或不足时按原文实际需要排时间轴，并在 uncertainties 里说明。总时长由 sceneScript 各场 timeRange 的跨度之和决定，服务端会据此覆盖 targetDurationSeconds。`
-    : "- 本片不设固定目标时长，时长完全服从原文事件本身：按每场实际发生的动作、反应与对白自然排定每场所需秒数，不为了凑 60 秒压缩或注水。总时长由 sceneScript 各场 timeRange 的跨度之和决定，服务端会据此派生 targetDurationSeconds。";
+    : "- 本片不设固定目标时长，时长完全服从原文事件本身：若原文场头已标有秒数范围（如（0–12 秒）），以此作为节奏基准贴合排定每场秒数，不把轻巧利落的 45–60 秒短剧抻长成 75–90 秒慢动作，也不为了凑 60 秒压缩或注水。总时长由 sceneScript 各场 timeRange 的跨度之和决定，服务端会据此派生 targetDurationSeconds。";
+  const styleRhythmLine = attachedBible
+    ? `\n- 当前剧本挂载了风格圣经《${attachedBible.title}》：拆场排秒数时严格守住该风格的紧凑节奏与干脆收尾，不把一气呵成的喜剧短动作、表情急刹或结尾落点抻成慢动作拖沓长场。`
+    : "";
   return `${STORY_ENTRY_SYSTEM_PROMPT}
 
 ${STORY_SCENE_SCRIPT_MARKER}：把用户提供的完整故事拆成可翻拍的分场剧本。故事已经定稿：只做分场和画面化，不改编、不扩写、不总结，也不提前制作分镜。
@@ -316,7 +320,7 @@ ${lineFromSource("- 在两场或更多场次里出镜的角色必须登记进 ch
 
 分场与时长：
 - 按原文的事件顺序分场：地点或时间明显变化时换场，同一地点连续发生的事放在同一场。至少一场，不设固定场数；不要为了凑场数拆碎或合并原文的关键事件。
-${durationLine}
+${durationLine}${styleRhythmLine}
 - 每个必须看见的动作与反应都要留出能演完的时间，不能用「快速完成」跳过原文写到的过程。
 ${line("- timeRange 使用 mm:ss-mm:ss")}
 

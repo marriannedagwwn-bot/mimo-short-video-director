@@ -197,3 +197,184 @@ test("WorkflowService：从参考视频提炼故事引擎 + 无参考刷选题�
   // 3. 辅助校验
   assert.ok(buildStoryEnginesTopicsSection([normalizeStoryEngineRecord(eng)]).includes("antiCopyGuard"));
 });
+
+test("反温水喜剧红线与 4.0 分镜防拖沓收尾指引生效", async () => {
+  const { PURE_COMEDY_STANDARD } = await import("../src/director-plan-comedy-engines.js");
+  const { directorPlanTopicsPrompt, directorPlanDraftPolishPrompt } = await import("../src/director-plan-prompts.js");
+  const { buildStyleBibleDirectingGuide } = await import("../src/director-plan-style-bibles.js");
+
+  assert.match(PURE_COMEDY_STANDARD, /温水教育片收尾/u);
+  assert.match(PURE_COMEDY_STANDARD, /45–60 秒/u);
+
+  const topicsPrompt = directorPlanTopicsPrompt({
+    creatorContext: { fixedCharacter: "星，幼崽", vertical: "日常轻喜剧" },
+    hasStoryEngines: true
+  });
+  assert.match(topicsPrompt, /反温水妥协与反剧透红线/u);
+  assert.match(topicsPrompt, /45–60 秒/u);
+
+  const polishPrompt = directorPlanDraftPolishPrompt({
+    creatorContext: { fixedCharacter: "星，幼崽", vertical: "日常轻喜剧" },
+    planState: { narrativeMode: "dramatic", confirmed: [], openingPremises: [], lockedDialogue: [] },
+    initialDraft: { title: "测试", storyText: "**1 内 餐厅 日 （0-10 秒）**\n\n星抬头。", estimatedSeconds: 50, dialogueLines: [] }
+  });
+  assert.match(polishPrompt, /温水妥协收尾/u);
+
+  const guide = buildStyleBibleDirectingGuide({ presetId: "comedy-contrast-45ep", title: "45 集高反差轻喜剧圣经（盲评 9.1 分）" });
+  assert.match(guide.storyboardGuide, /最后 1 条 6–10 秒片段内干脆切黑/u);
+  assert.match(guide.shotPromptGuide, /绝不演成慢悠悠闭眼轻叹/u);
+});
+
+test("Q 版个性表情、开心飘花氛围与萌系动作人声在剧本、风格圣经、4.0 分镜与单镜终审全链路保留", async () => {
+  const { directorPlanDraftPrompt, directorPlanDraftPolishPrompt } = await import("../src/director-plan-prompts.js");
+  const { buildStyleBibleDirectingGuide } = await import("../src/director-plan-style-bibles.js");
+  const { storyboardPrompt, shotPrompt, shotPromptFinalReviewPrompt } = await import("../src/storyboard-prompts.js");
+
+  const draftPrompt = directorPlanDraftPrompt({
+    creatorContext: { fixedCharacter: "星，幼崽", vertical: "日常轻喜剧" },
+    planState: { narrativeMode: "dramatic", confirmed: [], openingPremises: [], lockedDialogue: [] }
+  });
+  assert.match(draftPrompt, /O_O/u);
+  assert.match(draftPrompt, /粉红小花/u);
+  assert.match(draftPrompt, /嘿咻嘿咻/u);
+
+  const polishPrompt = directorPlanDraftPolishPrompt({
+    creatorContext: { fixedCharacter: "星，幼崽", vertical: "日常轻喜剧" },
+    planState: { narrativeMode: "dramatic", confirmed: [], openingPremises: [], lockedDialogue: [] },
+    initialDraft: { title: "测试", storyText: "**1 内 餐厅 日 （0-10 秒）**\n\n星抬头。", estimatedSeconds: 50, dialogueLines: [] }
+  });
+  assert.match(polishPrompt, /O_O/u);
+  assert.match(polishPrompt, /背景飘花\/星光/u);
+  assert.match(polishPrompt, /嘿咻嘿咻/u);
+
+  const guide = buildStyleBibleDirectingGuide({ presetId: "comedy-contrast-45ep", title: "45 集高反差轻喜剧圣经（盲评 9.1 分）" });
+  assert.match(guide.storyboardGuide, /粉红小花/u);
+  assert.match(guide.storyboardGuide, /O_O/u);
+  assert.match(guide.storyboardGuide, /嘿咻嘿咻/u);
+  assert.match(guide.shotPromptGuide, /粉红小花/u);
+  assert.match(guide.shotPromptGuide, /O_O/u);
+  assert.match(guide.shotPromptGuide, /嘿咻嘿咻/u);
+
+  const design = storyboardPrompt({ durationWindow: { min: 45, max: 60 }, targetDurationSeconds: 52, targetAspectRatio: "16:9", fullStory: {} });
+  assert.match(design, /O_O 空心白圈眼/u);
+  assert.match(design, /柔和漂浮的粉红小花、暖金星光/u);
+  assert.match(design, /轻快嘿咻嘿咻/u);
+  assert.match(design, /禁止在人物身后硬叠漫画冲击放射线、速度线、集中线/u);
+
+  for (const provider of ["Seedance", "MiniMax", "Veo"]) {
+    const sp = shotPrompt({ durationWindow: { min: 45, max: 60 }, targetDurationSeconds: 52, targetAspectRatio: "16:9", target: { provider } });
+    assert.match(sp, /轻快嘿咻嘿咻/u, provider);
+    if (provider !== "MiniMax") {
+      assert.match(sp, /O_O 空白圆圈眼/u, provider);
+      assert.match(sp, /柔和漂浮的粉红小花/u, provider);
+    }
+  }
+
+  const review = shotPromptFinalReviewPrompt({ shot: { shotId: "A01", beats: [] }, target: { provider: "Seedance" } }, "测试草稿");
+  assert.match(review, /O_O 空白圆圈眼.*粉红小花/u);
+  assert.match(review, /轻快嘿咻嘿咻/u);
+});
+
+test("清理 80 秒锚点、按原文拆场贴合节奏、分镜审阅/修订与单镜瞬发喜剧反应防慢动作", async () => {
+  const { directorPlanTurnPrompt, directorPlanDraftPrompt, directorPlanDraftPolishPrompt, directorPlanTopicsPrompt } = await import("../src/director-plan-prompts.js");
+  const { findStyleBiblePreset } = await import("../src/director-plan-style-bibles.js");
+  const { storySceneScriptPrompt } = await import("../src/story-entry-prompts.js");
+  const { storyboardPrompt, shotPrompt, shotPromptFinalReviewPrompt } = await import("../src/storyboard-prompts.js");
+  const { storyboardReviewPrompt } = await import("../src/storyboard-review.js");
+  const { storyboardRevisionPrompt } = await import("../src/storyboard-revision-prompt.js");
+
+  const turnPrompt = directorPlanTurnPrompt({
+    creatorContext: { fixedCharacter: "星，幼崽", vertical: "日常轻喜剧" },
+    planState: { confirmed: [], delegated: [], openingPremises: [], lockedDialogue: [], openTopics: [], beatPreview: [] },
+    history: [],
+    userInput: { freeText: "来个轻喜剧" }
+  });
+  assert.match(turnPrompt, /45–60 秒/u);
+  assert.doesNotMatch(turnPrompt, /通常 70–100 秒最利落/u);
+
+  const draftPrompt = directorPlanDraftPrompt({
+    creatorContext: { fixedCharacter: "星，幼崽", vertical: "日常轻喜剧" },
+    planState: { narrativeMode: "dramatic", confirmed: [], openingPremises: [], lockedDialogue: [] }
+  });
+  const polishPrompt = directorPlanDraftPolishPrompt({
+    creatorContext: { fixedCharacter: "星，幼崽", vertical: "日常轻喜剧" },
+    planState: { narrativeMode: "dramatic", confirmed: [], openingPremises: [], lockedDialogue: [] },
+    initialDraft: { title: "测试", storyText: "**1 内 餐厅 日 （0-10 秒）**\n\n星抬头。", estimatedSeconds: 50, dialogueLines: [] }
+  });
+  const topicsPrompt = directorPlanTopicsPrompt({
+    creatorContext: { fixedCharacter: "星，幼崽", vertical: "日常轻喜剧" }
+  });
+  for (const p of [draftPrompt, polishPrompt, topicsPrompt]) {
+    assert.match(p, /"estimatedSeconds": 55/u);
+    assert.doesNotMatch(p, /"estimatedSeconds": 80/u);
+  }
+
+  const preset = findStyleBiblePreset("comedy-contrast-45ep");
+  assert.match(preset.content, /45–120 秒/u);
+
+  const sceneScriptPrompt = storySceneScriptPrompt({
+    creatorProfile: { fixedCharacter: "星，幼崽", vertical: "日常轻喜剧", constraints: "" },
+    visualGuardrails: { fixedCharacterBoundary: { characterName: "星", requiredTraits: [], allowedTraits: [], forbiddenTraits: [] }, dialogueRules: [] },
+    storySource: {
+      storyMode: "fullStoryText",
+      storyText: "**1 内 餐厅 日 （0–12 秒）**\n\n星抱紧碗。",
+      styleBible: { presetId: preset.id, title: preset.title, content: preset.content }
+    }
+  });
+  assert.match(sceneScriptPrompt, /若原文场头已标有秒数范围/u);
+  assert.match(sceneScriptPrompt, /当前剧本挂载了风格圣经/u);
+
+  const styledDesign = storyboardPrompt({
+    durationWindow: { min: 45, max: 60 },
+    targetDurationSeconds: 52,
+    targetAspectRatio: "16:9",
+    fullStory: {},
+    styleBible: { presetId: preset.id, title: preset.title, content: preset.content }
+  });
+  assert.match(styledDesign, /以 storyboardGuide 为准，不按慢日常番强行放慢/u);
+  assert.match(styledDesign, /同一喜剧意图下的一气呵成短动作/u);
+
+  const sbReview = storyboardReviewPrompt({
+    input: { styleBible: { presetId: preset.id, title: preset.title, content: preset.content } },
+    plan: {}
+  });
+  assert.match(sbReview, /柔和漂浮粉红小花与暖金星光/u);
+  assert.match(sbReview, /结尾包袱被拆成两段慢动作拖长/u);
+
+  const sbRevision = storyboardRevisionPrompt({
+    input: { styleBible: { presetId: preset.id, title: preset.title, content: preset.content } },
+    plan: {},
+    items: [{ ref: "I1" }],
+    keptContent: []
+  });
+  assert.match(sbRevision, /不把慢动作注水当成有效停留保住/u);
+
+  const sp = shotPrompt({ durationWindow: { min: 45, max: 60 }, targetDurationSeconds: 52, targetAspectRatio: "16:9", target: { provider: "Seedance" } });
+  assert.match(sp, /原地喜剧瞬发反应/u);
+  assert.match(sp, /两颗极小的纯黑实心小圆点（无眼白与彩色虹膜）/u);
+  const spWithChar = shotPrompt(
+    { durationWindow: { min: 45, max: 60 }, targetDurationSeconds: 52, targetAspectRatio: "16:9", target: { provider: "Seedance" } },
+    { referenceRoles: ["character"] }
+  );
+  assert.match(spWithChar, /绝不硬塞「明亮清晰的双眼」覆盖豆豆眼/u);
+  const spH3 = shotPrompt({ durationWindow: { min: 45, max: 60 }, targetDurationSeconds: 52, targetAspectRatio: "16:9", target: { provider: "MiniMax" } });
+  assert.match(spH3, /two tiny solid black dot eyes with no whites or irises/u);
+  const doctor = shotPromptFinalReviewPrompt({ shot: { shotId: "A01", beats: [] }, target: { provider: "Seedance" } }, "测试草稿");
+  assert.match(doctor, /保留其干脆短拍，绝不强行匀秒拉慢/u);
+  assert.match(doctor, /严禁用「明亮清晰的双眼」覆盖/u);
+  assert.match(doctor, /立刻删去矛盾词并改写为纯黑实心小圆点/u);
+  assert.match(doctor, /气泡轻响啵、惊呆喜剧重音噔/u);
+
+  // 喜剧血肉硬标尺与终审加辣检查（含反藏底与幼崽第一碰撞者）
+  assert.match(draftPrompt, /喜剧血肉与笑点密度硬标尺/u);
+  assert.match(draftPrompt, /反藏底铁律：前 3–8 秒荒诞直接拍脸 \+ 幼崽做第一碰撞者/u);
+  assert.match(draftPrompt, /每 15–20 秒必有 1 个独立可见笑点/u);
+  assert.match(draftPrompt, /严禁只在门缝闪 2 秒或把她藏到最后 5 秒当背景板/u);
+  assert.match(polishPrompt, /严禁“无逻辑错就标 passed 放行平庸流水账”/u);
+  assert.match(polishPrompt, /第一碰撞者/u);
+  assert.match(topicsPrompt, /严禁「藏底式寻物\/审案\/猜真凶」骨架/u);
+  assert.match(topicsPrompt, /前 10 秒内就必须炸出第一个带人物反差的笑点/u);
+  assert.match(topicsPrompt, /第一碰撞者/u);
+  assert.match(sp, /全员同步 O_O 拍必须对包括冷面主角在内的每一位角色逐一点名写出/u);
+  assert.match(sp, /气泡轻响啵、惊呆喜剧重音噔/u);
+});

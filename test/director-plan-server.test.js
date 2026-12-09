@@ -1186,7 +1186,7 @@ test("成稿两步终审（Script Doctor）：五维清单校验、锁定台词�
     styleBible: { presetId: "comedy-contrast-45ep", title: BUILTIN_STYLE_BIBLE_PRESETS[0].title }
   });
   assert.match(comedyPrompt, /精修标尺（单核递进处境喜剧）/u);
-  assert.match(comedyPrompt, /把荒诞当真事捅到底（砍掉乌龙泄气或注水嘴炮）/u);
+  assert.match(comedyPrompt, /把荒诞当真事捅到底（砍掉乌龙泄气、注水嘴炮与「拒做→轻劝→乖乖认命照做」的温水妥协收尾）/u);
   assert.match(comedyPrompt, /动作物理因果/u);
   assert.match(comedyPrompt, /带说话口吻的宣誓、呐喊或名台词从静音气泡改回正式台词行.*无声逻辑等式\/图解/u);
   assert.match(comedyPrompt, /交代事项或日常嘱托若生硬得像宣读任务简报.*日常小动作而非空手干站/u);
