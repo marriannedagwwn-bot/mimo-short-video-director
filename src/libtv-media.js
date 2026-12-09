@@ -142,20 +142,80 @@ function execution() {
 }
 export function extractMcpProgressPercent(notification) {
   if (!notification || typeof notification !== "object") return null;
+  if (typeof notification.message === "string") {
+    const match = /(\d{1,3})\s*%/u.exec(notification.message);
+    if (match) {
+      const pct = Number(match[1]);
+      if (Number.isFinite(pct) && pct >= 0 && pct <= 100) return Math.min(99, Math.max(0, pct));
+    }
+  }
   const progress = Number(notification.progress);
   const total = Number(notification.total);
   if (Number.isFinite(total) && total > 0 && Number.isFinite(progress) && progress >= 0) {
     return Math.min(99, Math.max(0, Math.round((progress / total) * 100)));
   }
-  if (Number.isFinite(progress) && progress >= 0) {
-    if (progress > 0 && progress < 1) return Math.min(99, Math.max(1, Math.round(progress * 100)));
-    if (progress <= 100) return Math.min(99, Math.max(0, Math.round(progress)));
-  }
-  if (typeof notification.message === "string") {
-    const match = /(\d{1,2})\s*%/u.exec(notification.message);
-    if (match) return Math.min(99, Math.max(0, Number(match[1])));
+  // MCP `notifications/progress` without `total` uses `progress` >= 1 as an unbounded counter
+  // (e.g. elapsed seconds or poll ticks), not a percentage. Only accept (0, 1) ratios.
+  if (Number.isFinite(progress) && progress > 0 && progress < 1) {
+    return Math.min(99, Math.max(1, Math.round(progress * 100)));
   }
   return null;
+}
+
+export function createLibTvSubmitProgressTracker({ projectId, candidateIndex = 0, candidateCount = 1, onHeartbeat }) {
+  const safeIndex = Math.max(0, Number(candidateIndex) || 0);
+  const safeCount = Math.max(1, Number(candidateCount) || 1);
+  let seenAuthoritativeNode = false;
+  let maxNodePercent = null;
+  let maxMcpPercent = null;
+  let lastSubmitOverall = null;
+  let discoveredNodeId = "";
+  let discoveredRemoteTaskId = "";
+
+  const push = (pct, extra = {}, source = "node") => {
+    if (extra.libTvNodeId) discoveredNodeId = extra.libTvNodeId;
+    if (extra.remoteTaskId) discoveredRemoteTaskId = extra.remoteTaskId;
+    const patch = {
+      libTvProjectId: projectId,
+      progressStage: "generating",
+      ...(discoveredNodeId ? { libTvNodeId: discoveredNodeId } : {}),
+      ...(discoveredRemoteTaskId ? { remoteTaskId: discoveredRemoteTaskId } : {}),
+      ...extra
+    };
+    const isNode = source === "node";
+    if (isNode && pct !== null) {
+      seenAuthoritativeNode = true;
+    }
+    let effectiveCandidatePercent = null;
+    if (isNode && pct !== null && pct > 0) {
+      maxNodePercent = maxNodePercent === null ? pct : Math.max(maxNodePercent, pct);
+      effectiveCandidatePercent = maxNodePercent;
+    } else if (!isNode && !seenAuthoritativeNode && pct !== null && pct > 0) {
+      maxMcpPercent = maxMcpPercent === null ? pct : Math.max(maxMcpPercent, pct);
+      effectiveCandidatePercent = maxMcpPercent;
+    }
+    if (effectiveCandidatePercent !== null) {
+      const overall = Math.min(99, Math.max(1, Math.round(((safeIndex + effectiveCandidatePercent / 100) / safeCount) * 100)));
+      if (overall !== lastSubmitOverall || extra.libTvNodeId || extra.remoteTaskId) {
+        lastSubmitOverall = overall;
+        patch.progressPercent = overall;
+        patch.candidateProgressPercent = effectiveCandidatePercent;
+        patch.progressSource = "provider";
+        onHeartbeat?.(patch);
+      }
+      return;
+    }
+    if (extra.libTvNodeId || extra.remoteTaskId) {
+      onHeartbeat?.(patch);
+    }
+  };
+
+  return {
+    push,
+    getDiscoveredNodeId: () => discoveredNodeId,
+    getDiscoveredRemoteTaskId: () => discoveredRemoteTaskId,
+    getMaxCandidatePercent: () => (seenAuthoritativeNode ? maxNodePercent : (maxNodePercent ?? maxMcpPercent))
+  };
 }
 
 export function extractLibTvProgressPercent(task, nodeData) {
@@ -395,38 +455,18 @@ export async function generateLibTvVideo(request, runId, uploaded = new Map(), a
     let receipt;
     const candidateIndex = Math.max(0, Number(request.parameters.candidateIndex) || 0);
     const candidateCount = Math.max(1, Number(request.parameters.candidateCount) || 1);
-    let maxSubmitPercent = null;
-    let lastSubmitOverall = null;
-    let discoveredNodeId = "";
-    let discoveredRemoteTaskId = "";
-    const pushSubmitProgress = (pct, extra = {}) => {
-      const patch = {
-        libTvProjectId: projectId,
-        progressStage: "generating",
-        ...(discoveredNodeId ? { libTvNodeId: discoveredNodeId } : {}),
-        ...(discoveredRemoteTaskId ? { remoteTaskId: discoveredRemoteTaskId } : {}),
-        ...extra
-      };
-      if (pct !== null && pct > 0) {
-        maxSubmitPercent = maxSubmitPercent === null ? pct : Math.max(maxSubmitPercent, pct);
-        const overall = Math.min(99, Math.max(1, Math.round(((candidateIndex + maxSubmitPercent / 100) / candidateCount) * 100)));
-        if (overall !== lastSubmitOverall || extra.libTvNodeId || extra.remoteTaskId) {
-          lastSubmitOverall = overall;
-          patch.progressPercent = overall;
-          patch.candidateProgressPercent = maxSubmitPercent;
-          patch.progressSource = "provider";
-          void currentDurableTaskContext()?.heartbeat?.(patch, { stallMs: timeoutMs })?.catch?.(() => {});
-        }
-        return;
-      }
-      if (extra.libTvNodeId || extra.remoteTaskId) {
+    const submitProgress = createLibTvSubmitProgressTracker({
+      projectId,
+      candidateIndex,
+      candidateCount,
+      onHeartbeat: (patch) => {
         void currentDurableTaskContext()?.heartbeat?.(patch, { stallMs: timeoutMs })?.catch?.(() => {});
       }
-    };
+    });
 
     // LibTV MCP generate_video(run=true) blocks until the remote generation finishes.
-    // Listen to both MCP notifications/progress AND read_node(args.name) in parallel so live
-    // progress and remoteTaskId/nodeId (for mid-flight cancellation) reach the UI immediately.
+    // Poll read_node(args.name) as the authoritative progress source (matching LibTV's web canvas)
+    // while keeping MCP notifications/progress strictly as a fallback before node progress arrives.
     const watchController = new AbortController();
     const watchSignal = AbortSignal.any([signal, watchController.signal]);
     const watchTask = (async () => {
@@ -440,16 +480,14 @@ export async function generateLibTvVideo(request, runId, uploaded = new Map(), a
             const nextNodeId = String(nodeObj.nodeId || nodeObj.id || "");
             const nextTaskId = String(data?.taskInfo?.taskId || "");
             const extra = {};
-            if (nextNodeId && nextNodeId !== discoveredNodeId) {
-              discoveredNodeId = nextNodeId;
+            if (nextNodeId && nextNodeId !== submitProgress.getDiscoveredNodeId()) {
               extra.libTvNodeId = nextNodeId;
             }
-            if (nextTaskId && !nextTaskId.startsWith("cop_") && nextTaskId !== discoveredRemoteTaskId) {
-              discoveredRemoteTaskId = nextTaskId;
+            if (nextTaskId && !nextTaskId.startsWith("cop_") && nextTaskId !== submitProgress.getDiscoveredRemoteTaskId()) {
               extra.remoteTaskId = nextTaskId;
             }
             const pct = extractLibTvProgressPercent(null, data);
-            pushSubmitProgress(pct, extra);
+            submitProgress.push(pct, extra, "node");
           } catch {
             if (watchSignal.aborted) break;
           }
@@ -462,7 +500,7 @@ export async function generateLibTvVideo(request, runId, uploaded = new Map(), a
       receipt = await call("generate_video", args, {
         onprogress: (notification) => {
           const pct = extractMcpProgressPercent(notification);
-          pushSubmitProgress(pct, pct !== null ? {} : { progressStage: "generating" });
+          submitProgress.push(pct, pct !== null ? {} : { progressStage: "generating" }, "mcp");
         }
       });
     } catch (error) {
@@ -478,7 +516,7 @@ export async function generateLibTvVideo(request, runId, uploaded = new Map(), a
     const response = await readLibTvGeneration(call, projectId, receipt, signal, {
       candidateIndex,
       candidateCount,
-      initialMaxCandidatePercent: maxSubmitPercent
+      initialMaxCandidatePercent: submitProgress.getMaxCandidatePercent()
     });
     await assertCurrent();
     await fs.writeFile(request.outputPath, response.body, { signal });

@@ -365,18 +365,7 @@ const canvasStore = createCanvasStore(productionStateStore, browserWorkspaceStor
 const timelineEditorService = createTimelineEditorService({
   store: productionStateStore,
   workspaces: browserWorkspaceStore,
-  publicDir,
-  getConfig: () => config,
-  resolveTimelineReviewSetting: (modelOverrides = {}) => {
-    const base = stageDefaults.timelineReview || { provider: "Gemini", model: "gemini-4-hydrogen", thinkingLevel: "high", maxCompletionTokens: 32768 };
-    const override = modelOverrides?.timelineReview && typeof modelOverrides.timelineReview === "object"
-      ? modelOverrides.timelineReview
-      : {};
-    const provider = String(override.provider || base.provider || "Gemini").trim();
-    const model = String(override.model || base.model || "gemini-4-hydrogen").trim();
-    const thinkingLevel = String(override.thinkingLevel ?? base.thinkingLevel ?? "").trim();
-    return { provider, model, thinkingLevel, maxCompletionTokens: 32768 };
-  }
+  publicDir
 });
 const handleBrowserWorkspace = createBrowserWorkspaceHandler({ store: browserWorkspaceStore });
 
@@ -3359,13 +3348,13 @@ function buildStageDefaults(config, { mimoClient = null, qwenClient = null } = {
   const provider = resolveDefaultLlmProvider(config);
   // 按阶段换成别家时，上限取那一家自己的阶段配置，不沿用默认供应商这一档（src/stage-token-caps.js）。
   // 同一张阶段表给每家各算一次，只取上限；模型名等其余字段仍只用默认供应商那份。
-  return withTimelineReviewDefault(withDirectorAgentDefault(withReferenceRewriteDefault(withProviderTokenCaps(stageDefaultsFor(provider, config), {
+  return withDirectorAgentDefault(withReferenceRewriteDefault(withProviderTokenCaps(stageDefaultsFor(provider, config), {
     Qwen: stageDefaultsFor("Qwen", config),
     MiMo: stageDefaultsFor("MiMo", config),
     DeepSeek: stageDefaultsFor("DeepSeek", config),
     Claude: stageDefaultsFor("Claude", config),
     Gemini: stageDefaultsFor("Gemini", config)
-  }), provider, config), provider, config), config);
+  }), provider, config), provider, config);
 }
 
 function stageDefaultsFor(provider, config) {
@@ -3460,13 +3449,6 @@ function stageDefaultsFor(provider, config) {
       Math.max(Number(source.maxCompletionTokens) || 0, 32768),
       pickExtra("storyPlannerReview")
     ),
-    // 剪辑 AI 审片（2026-11-29）：画布剪辑器内对完整粗剪成片做时间轴优化诊断，默认 Gemini 4 Hydrogen High。
-    timelineReview: stageSetting(
-      provider,
-      pickModel("timelineReview", source.videoModel || source.model),
-      Math.max(Number(source.maxCompletionTokens) || 0, 32768),
-      pickExtra("timelineReview")
-    ),
     // 参考片仿写（2026-10-24）：这里只为了让每家各算一份上限（Claude 128000、MiMo 131072）；
     // 非 Gemini 默认路由下固定成 Claude Opus 5.5 xhigh；DEFAULT_LLM_PROVIDER=Gemini 时按规划用 Gemini 4 Argon High。
     referenceRewrite: stageSetting(provider, pickModel("referenceRewrite", source.model), source.maxCompletionTokens, pickExtra("referenceRewrite"))
@@ -3513,22 +3495,6 @@ function withDirectorAgentDefault(defaults, defaultProvider = "", config = {}) {
       provider: fallbackProvider,
       model: fallbackModel,
       maxCompletionTokens: capByProvider[fallbackProvider] ?? current.maxCompletionTokens
-    }
-  };
-}
-
-function withTimelineReviewDefault(defaults, config = {}) {
-  const current = defaults.timelineReview || {};
-  const capByProvider = current.maxCompletionTokensByProvider || {};
-  const geminiStage = config.gemini?.stages?.timelineReview || { model: "gemini-4-hydrogen", thinkingLevel: "high" };
-  return {
-    ...defaults,
-    timelineReview: {
-      ...current,
-      provider: "Gemini",
-      model: geminiStage.model || "gemini-4-hydrogen",
-      ...(geminiStage.thinkingLevel ? { thinkingLevel: geminiStage.thinkingLevel } : {}),
-      maxCompletionTokens: capByProvider.Gemini ?? Math.max(Number(current.maxCompletionTokens) || 0, 32768)
     }
   };
 }

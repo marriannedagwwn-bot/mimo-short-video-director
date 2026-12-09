@@ -3258,8 +3258,6 @@ function normalizeStageDefaults(stageDefaults = null, fallback = {}) {
     storyPlanner: { provider, model: "", maxCompletionTokens: 32768 },
     // 剧情终审精修（2026-12-07）：与故事规划初稿解耦，独立路由轻量模型做防穿帮清单终审。
     storyPlannerReview: { ...(stageDefaults?.storyPlanner || { provider, model: "", maxCompletionTokens: 32768 }) },
-    // 剪辑 AI 审片（2026-11-29）：看完整粗剪成片给时间轴优化标注，默认 Gemini 4 Hydrogen High。
-    timelineReview: { provider: "Gemini", model: "gemini-4-hydrogen", thinkingLevel: "high", maxCompletionTokens: 32768 },
     // 参考片仿写（2026-10-24）：不跟随默认供应商，固定 Claude Opus 5.5、effort xhigh（10-23 对照实验唯一复现的配置）。
     // Claude 没配置时就是「选了 Claude 但未配置」，在调模型之前 InputError，不自动换 MiMo。
     referenceRewrite: { ...REFERENCE_REWRITE_DEFAULT_SETTING, maxCompletionTokens: null }
@@ -3354,7 +3352,6 @@ function stageLabel(stage) {
     directorAgent: "导演助手",
     storyPlanner: "故事规划",
     storyPlannerReview: "剧情终审精修",
-    timelineReview: "剪辑 AI 审片",
     referenceRewrite: "主题变体"
   })[stage] || stage;
 }

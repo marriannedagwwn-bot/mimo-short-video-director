@@ -7,21 +7,20 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
   addBgmDuckRange,
-  applyAiIssueToTimeline,
-  applyAllSafeAiIssues,
   applyCanvasShotSync,
   bgmGainAtTime,
   buildInitialTimeline,
   computeBgmPlaybackTime,
-  computeSafeSpeedForSegment,
   computeTimelineLayout,
   deleteClip,
   detectCanvasShotUpdates,
+  duplicateSegmentToFront,
+  inferTimelineSourceResolution,
   invalidateStaleLastExport,
   isLastExportFresh,
   moveClip,
-  projectIssuesOntoClips,
-  setAiIssueStatus,
+  normalizeTimelineExportResolution,
+  resolveTimelineExportSpec,
   setClipSpeed,
   splitClipAtTimelineTime,
   timelineSignature,
@@ -29,21 +28,20 @@ import {
 } from "../public/timeline-editor-model.js";
 import {
   buildFfmpegTimelineArgs,
-  buildTimelineReviewPrompts,
   createTimelineEditorService,
   probeMediaFile,
-  resolveTrustedTimelineMediaPath,
-  validateAndNormalizeTimelineReview
+  resolveTrustedTimelineMediaPath
 } from "../src/timeline-editor-service.js";
 
 const execFileAsync = promisify(execFile);
 
-test("timeline model: auto-collect, trim, split, reorder, speed, and delete guard", () => {
+test("timeline model: auto-collect, trim, split, reorder, speed, hook copy, and delete guard", () => {
   const initial = buildInitialTimeline([
     { shotId: "A01", url: "/generated-videos/p/r/v/a01.mp4", durationSeconds: 8 },
     { shotId: "A02", url: "/generated-videos/p/r/v/a02.mp4", durationSeconds: 10 }
   ]);
   assert.equal(initial.clips.length, 2);
+  assert.equal("review" in initial, false);
   let layout = computeTimelineLayout(initial.clips);
   assert.equal(layout.totalDuration, 18);
   assert.equal(layout.clips[1].timelineStart, 8);
@@ -67,6 +65,12 @@ test("timeline model: auto-collect, trim, split, reorder, speed, and delete guar
   assert.equal(layout.clips[1].effectiveDuration, 4);
   assert.equal(layout.totalDuration, 15);
 
+  // Duplicate segment to front as hook copy
+  const hooked = duplicateSegmentToFront(sped, sped.clips[0].id, { localStart: 0, localEnd: 3 });
+  assert.ok(hooked.createdClipId);
+  assert.equal(hooked.timeline.clips[0].isHookCopy, true);
+  assert.equal(hooked.timeline.clips[0].trimEnd - hooked.timeline.clips[0].trimStart, 3);
+
   // Move last clip to front
   const reordered = moveClip(sped, 2, 0);
   assert.equal(reordered.clips[0].id, splitRes.newClipId);
@@ -79,61 +83,70 @@ test("timeline model: auto-collect, trim, split, reorder, speed, and delete guar
   assert.equal(empty.clips.length, 0);
 });
 
-test("timeline model: one-click adopt for trim, hook, speed, audio, and replace", () => {
-  const base = buildInitialTimeline([
-    { shotId: "A01", url: "/v/a01.mp4", durationSeconds: 8 },
-    { shotId: "A02", url: "/v/a02.mp4", durationSeconds: 10 },
-    { shotId: "A06", url: "/v/a06.mp4", durationSeconds: 10 }
-  ]);
-  base.review = {
-    issues: [
-      { id: "ISS-01", shotId: "A01", clipId: base.clips[0].id, timelineStart: 6, timelineEnd: 8, action: "trim", title: "拖尾", status: "pending" },
-      { id: "ISS-02", shotId: "A02", clipId: base.clips[1].id, timelineStart: 8, timelineEnd: 12, action: "replace", title: "穿帮", status: "pending" },
-      { id: "ISS-03", shotId: "A06", clipId: base.clips[2].id, timelineStart: 18, timelineEnd: 21, action: "hook", title: "鼻尖对视", status: "pending" },
-      { id: "ISS-04", shotId: "A02", clipId: base.clips[1].id, timelineStart: 12, timelineEnd: 18, action: "speed", suggestion: "做1.25x提速", title: "节奏偏慢", status: "pending" },
-      { id: "ISS-05", shotId: "A06", clipId: base.clips[2].id, timelineStart: 20, timelineEnd: 22, action: "audio", title: "定格留白", status: "pending" }
-    ]
-  };
+test("timeline model: export resolution inference and spec resolution (auto / 1080p / 2k / 4k)", () => {
+  assert.equal(normalizeTimelineExportResolution(""), "auto");
+  assert.equal(normalizeTimelineExportResolution("2K"), "2k");
+  assert.equal(normalizeTimelineExportResolution("4K"), "4k");
+  assert.throws(() => normalizeTimelineExportResolution("8k", { strict: true }), /不支持的导出分辨率/);
 
-  // Replace returns jumpToShotId without mutating clips
-  const rep = applyAiIssueToTimeline(base, "ISS-02");
-  assert.equal(rep.applied, false);
-  assert.equal(rep.jumpToShotId, "A02");
+  assert.equal(inferTimelineSourceResolution([{ width: 1280, height: 720 }]), "1080p");
+  assert.equal(inferTimelineSourceResolution([{ width: 1920, height: 1080 }]), "1080p");
+  assert.equal(inferTimelineSourceResolution([{ width: 1920, height: 1080 }, { width: 2560, height: 1440 }]), "2k");
+  assert.equal(inferTimelineSourceResolution([{ width: 1440, height: 2560 }]), "2k");
+  assert.equal(inferTimelineSourceResolution([{ width: 3840, height: 2160 }]), "4k");
 
-  // Trim tail of A01 (6..8s)
-  const trimmed = applyAiIssueToTimeline(base, "ISS-01");
-  assert.equal(trimmed.applied, true);
-  assert.equal(trimmed.timeline.clips[0].trimEnd, 6);
-  assert.equal(trimmed.timeline.review.issues[0].status, "applied");
+  // Auto follows 2K landscape source
+  const auto2k = resolveTimelineExportSpec({
+    resolution: "auto",
+    clips: [{ width: 2560, height: 1440 }],
+    targetAspectRatio: "16:9"
+  });
+  assert.deepEqual(auto2k, {
+    requested: "auto",
+    resolution: "2k",
+    label: "2K",
+    width: 2560,
+    height: 1440,
+    videoBitrate: "20000k"
+  });
 
-  // Hook copies A06 segment to 0s
-  const hooked = applyAiIssueToTimeline(base, "ISS-03");
-  assert.equal(hooked.applied, true);
-  assert.equal(hooked.timeline.clips[0].shotId, "A06");
-  assert.equal(hooked.timeline.clips[0].isHookCopy, true);
-  assert.equal(hooked.timeline.clips[0].trimEnd - hooked.timeline.clips[0].trimStart, 3);
+  // Auto follows 2K portrait source (9:16)
+  const auto2kPortrait = resolveTimelineExportSpec({
+    resolution: "auto",
+    clips: [{ width: 1440, height: 2560 }],
+    targetAspectRatio: "9:16"
+  });
+  assert.deepEqual(auto2kPortrait, {
+    requested: "auto",
+    resolution: "2k",
+    label: "2K",
+    width: 1440,
+    height: 2560,
+    videoBitrate: "20000k"
+  });
 
-  // Speed splits slow sub-segment (12..18s -> 4..10s of A02) and applies 1.25x
-  const sped = applyAiIssueToTimeline(base, "ISS-04");
-  assert.equal(sped.applied, true);
-  const spedPiece = sped.timeline.clips.find((c) => c.speed === 1.25);
-  assert.ok(spedPiece);
-  assert.equal(spedPiece.trimStart, 4);
-  assert.equal(spedPiece.trimEnd, 10);
+  // Explicit 1080p override on 2K source
+  const forced1080 = resolveTimelineExportSpec({
+    resolution: "1080p",
+    clips: [{ width: 2560, height: 1440 }],
+    targetAspectRatio: "16:9"
+  });
+  assert.equal(forced1080.width, 1920);
+  assert.equal(forced1080.height, 1080);
+  assert.equal(forced1080.videoBitrate, "12000k");
 
-  // Audio duck fails cleanly when no BGM, succeeds when BGM exists
-  const noBgm = applyAiIssueToTimeline(base, "ISS-05");
-  assert.equal(noBgm.applied, false);
-
-  const withBgm = { ...base, bgm: { id: "bgm-1", name: "t.mp3", url: "/v/t.mp3", duration: 60, trimStart: 0, trimEnd: 60, volume: 0.4, fadeIn: 0, fadeOut: 0, loop: true, duckRanges: [] } };
-  const ducked = applyAiIssueToTimeline(withBgm, "ISS-05");
-  assert.equal(ducked.applied, true);
-  assert.equal(ducked.timeline.bgm.duckRanges.length, 1);
-  assert.equal(bgmGainAtTime(ducked.timeline.bgm, 21, 28), 0);
-  assert.equal(bgmGainAtTime(ducked.timeline.bgm, 10, 28), 0.4);
+  // Explicit 4K override
+  const forced4k = resolveTimelineExportSpec({
+    resolution: "4k",
+    clips: [{ width: 1920, height: 1080 }],
+    targetAspectRatio: "16:9"
+  });
+  assert.equal(forced4k.width, 3840);
+  assert.equal(forced4k.height, 2160);
+  assert.equal(forced4k.videoBitrate, "35000k");
 });
 
-test("timeline model: non-destructive canvas sync detection and overlay projection", () => {
+test("timeline model: non-destructive canvas sync detection and storyboard-order insertion", () => {
   let tl = buildInitialTimeline([
     { shotId: "A01", url: "/v/a01-v1.mp4", durationSeconds: 8 },
     { shotId: "A02", url: "/v/a02-v1.mp4", durationSeconds: 9 }
@@ -159,45 +172,35 @@ test("timeline model: non-destructive canvas sync detection and overlay projecti
   assert.equal(synced.clips[1].url, "/v/a02-v2.mp4");
   assert.equal(synced.clips[1].sourceDuration, 10);
 
-  // Projecting issues skips ignored and calculates exact leftPct/widthPct
-  const projected = projectIssuesOntoClips(synced.clips, [
-    { id: "I1", shotId: "A01", clipId: synced.clips[0].id, timelineStart: 3, timelineEnd: 6, action: "trim", status: "pending" },
-    { id: "I2", shotId: "A01", clipId: synced.clips[0].id, timelineStart: 0, timelineEnd: 2, action: "hook", status: "ignored" }
+  // Storyboard-order insertion on canvas sync (A06 inserted between A05 and A07)
+  const partial = buildInitialTimeline([
+    { shotId: "A05", url: "/v/a05.mp4", durationSeconds: 11.28 },
+    { shotId: "A07", url: "/v/a07.mp4", durationSeconds: 8.08 }
   ]);
-  const bands = projected.get(synced.clips[0].id);
-  assert.equal(bands.length, 1);
-  assert.equal(bands[0].leftPct, 50);
-  assert.equal(bands[0].widthPct, 50);
-  assert.equal(bands[0].colorName, "red");
+  const inserted = applyCanvasShotSync(partial, ["A06"], [
+    { shotId: "A05", url: "/v/a05.mp4", durationSeconds: 11.28 },
+    { shotId: "A06", url: "/v/a06.mp4", durationSeconds: 10.0 },
+    { shotId: "A07", url: "/v/a07.mp4", durationSeconds: 8.08 }
+  ]);
+  assert.deepEqual(inserted.clips.map((c) => c.shotId), ["A05", "A06", "A07"]);
 });
 
-test("timeline review validator clamps cross-shot boundaries and rejects invalid schemas", () => {
-  const tl = buildInitialTimeline([
-    { shotId: "A01", url: "/v/a01.mp4", durationSeconds: 8 },
-    { shotId: "A02", url: "/v/a02.mp4", durationSeconds: 10 }
-  ]);
-  const prompts = buildTimelineReviewPrompts({ title: "测试片", clips: tl.clips, platforms: ["douyin", "bilibili"] });
-  assert.match(prompts.userPrompt, /A01: 时间轴 0\.00s - 8\.00s/);
-  assert.match(prompts.userPrompt, /抖音、B站/);
-
-  assert.throws(() => validateAndNormalizeTimelineReview({}, tl.clips), /issues/);
-
-  // Cross-boundary issue (6.5 -> 10.0 on A01) gets clamped to A01's [6.5, 8.0]
-  const normalized = validateAndNormalizeTimelineReview({
-    overallScore: 78,
-    hook2sScore: 55,
-    hook5sScore: 65,
-    summary: "不错",
-    issues: [
-      { shotId: "A01", timelineStart: 6.5, timelineEnd: 10.0, action: "trim", severity: "high", title: "拖尾" },
-      { shotId: "A02", timelineStart: 9.0, timelineEnd: 12.0, action: "unknown_action", title: "应过滤" }
-    ]
-  }, tl.clips, { model: "gemini-4-hydrogen", thinkingLevel: "high" });
-
-  assert.equal(normalized.issues.length, 1);
-  assert.equal(normalized.issues[0].timelineStart, 6.5);
-  assert.equal(normalized.issues[0].timelineEnd, 8.0);
-  assert.equal(normalized.issues[0].shotLocalEnd, 8.0);
+test("ffmpeg args include audio micro-fades and lanczos scaling", () => {
+  const { args } = buildFfmpegTimelineArgs({
+    resolvedClips: [
+      { filePath: "/tmp/hook.mp4", trimStart: 0, trimEnd: 2.9, speed: 1, volume: 1, hasAudio: true, isHookCopy: true },
+      { filePath: "/tmp/a01.mp4", trimStart: 0, trimEnd: 8.0, speed: 1.06, volume: 1, hasAudio: true, isHookCopy: false }
+    ],
+    outputPath: "/tmp/out.mp4",
+    targetWidth: 2560,
+    targetHeight: 1440,
+    videoBitrate: "20000k"
+  });
+  const fc = args[args.indexOf("-filter_complex") + 1];
+  assert.match(fc, /scale=2560:1440:force_original_aspect_ratio=decrease:flags=lanczos/);
+  assert.match(fc, /afade=t=in:st=0:d=0\.06,afade=t=out:st=2\.78:d=0\.12/);
+  assert.match(fc, /afade=t=in:st=0:d=0\.06,afade=t=out:st=7\.47:d=0\.08/);
+  assert.equal(args[args.indexOf("-b:v") + 1], "20000k");
 });
 
 test("resolveTrustedTimelineMediaPath blocks traversal, query strings, and symlinks", async () => {
@@ -234,7 +237,7 @@ test("resolveTrustedTimelineMediaPath blocks traversal, query strings, and symli
   }
 });
 
-test("timeline backend service: load/save, upload-bgm, review stitching, and real ffmpeg 1080p export", async () => {
+test("timeline backend service: load/save, upload-bgm, auto 2K export, explicit 1080p export, and review route removed", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "te-e2e-"));
   const publicDir = path.join(root, "public");
   const runDir = path.join(root, "runs", "proj1", "run1");
@@ -244,16 +247,16 @@ test("timeline backend service: load/save, upload-bgm, review stitching, and rea
   await fs.mkdir(runDir, { recursive: true });
 
   try {
-    // Generate two tiny real 2s MP4 clips and a 3s WAV BGM via ffmpeg
-    const clip1Path = path.join(videoRoot, "r1-A01.mp4");
+    // Generate one 2K clip (simulating local Real-ESRGAN 2K upscale) and one 1080p-or-lower clip + WAV BGM
+    const clip1Path = path.join(videoRoot, "r1-A01-2k.mp4");
     const clip2Path = path.join(videoRoot, "r1-A02.mp4");
     const wavPath = path.join(root, "bgm.wav");
     const codec = process.platform === "darwin" ? "h264_videotoolbox" : "libx264";
 
     await execFileAsync("ffmpeg", [
-      "-y", "-f", "lavfi", "-i", "color=c=navy:s=640x360:d=2:r=25",
+      "-y", "-f", "lavfi", "-i", "color=c=navy:s=2560x1440:d=2:r=25",
       "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
-      "-c:v", codec, "-b:v", "800k", "-pix_fmt", "yuv420p", "-c:a", "aac", clip1Path
+      "-c:v", codec, "-b:v", "2000k", "-pix_fmt", "yuv420p", "-c:a", "aac", clip1Path
     ]);
     await execFileAsync("ffmpeg", [
       "-y", "-f", "lavfi", "-i", "color=c=darkgreen:s=640x360:d=2:r=25",
@@ -276,41 +279,21 @@ test("timeline backend service: load/save, upload-bgm, review stitching, and rea
       withRunLock: async (_p, _r, fn) => fn()
     };
 
-    let uploadedVideoSeen = false;
     const service = createTimelineEditorService({
       store: fakeStore,
       workspaces: null,
-      publicDir,
-      getConfig: () => ({ gemini: { enabled: true, apiKey: "test-key" } }),
-      resolveTimelineReviewSetting: () => ({ provider: "Gemini", model: "gemini-4-hydrogen", thinkingLevel: "high" }),
-      geminiClientFactory: () => ({
-        withUploadedFile: async (spec, action) => {
-          const stat = await fs.stat(spec.filePath);
-          assert.ok(stat.size > 1000, "stitched preview MP4 should exist and be non-empty");
-          uploadedVideoSeen = true;
-          return action({ uri: "https://generativelanguage.googleapis.com/v1beta/files/fake", mimeType: "video/mp4" });
-        },
-        generateJson: async ({ prompt }) => {
-          assert.match(prompt, /A01/);
-          assert.match(prompt, /A02/);
-          return {
-            overallScore: 76,
-            hook2sScore: 60,
-            hook5sScore: 70,
-            summary: "节奏不错，建议裁剪尾帧。",
-            platformVerdict: { douyin: "前2秒可加钩子", bilibili: "画风好", xiaohongshu: "治愈" },
-            issues: [
-              { shotId: "A01", timelineStart: 1.0, timelineEnd: 2.0, action: "trim", severity: "medium", title: "A01 尾帧偏长", observation: "蓝色静帧", reason: "偏慢", suggestion: "剪掉后1秒" },
-              { shotId: "A02", timelineStart: 2.0, timelineEnd: 3.5, action: "audio", severity: "high", title: "定格静音", observation: "绿色转折", reason: "喜剧反差", suggestion: "静音留白" }
-            ]
-          };
-        }
-      })
+      publicDir
     });
 
     const ids = { projectId: "proj1", runId: "run1", variantId: "V1", revision: "r1" };
     const initialLoad = await service.request("load", ids);
     assert.equal(initialLoad.timeline, null);
+
+    // Removed AI review route returns 404 TIMELINE_ROUTE_NOT_FOUND
+    await assert.rejects(
+      () => service.request("review", ids),
+      (err) => err?.code === "TIMELINE_ROUTE_NOT_FOUND" && err?.httpStatus === 404
+    );
 
     // Upload BGM
     const wavBase64 = (await fs.readFile(wavPath)).toString("base64");
@@ -323,217 +306,61 @@ test("timeline backend service: load/save, upload-bgm, review stitching, and rea
     assert.ok(bgmRes.bgm.duration >= 2.8);
 
     const tl = buildInitialTimeline([
-      { shotId: "A01", url: `/generated-videos/${ns.join("/")}/r1-A01.mp4`, durationSeconds: 2 },
+      { shotId: "A01", url: `/generated-videos/${ns.join("/")}/r1-A01-2k.mp4`, durationSeconds: 2 },
       { shotId: "A02", url: `/generated-videos/${ns.join("/")}/r1-A02.mp4`, durationSeconds: 2 }
     ]);
     tl.bgm = bgmRes.bgm;
     const ducked = addBgmDuckRange(tl, { start: 1.5, end: 2.5, gain: 0, label: "定格留白" }).timeline;
 
-    // Save + Load round-trip
-    const saved = await service.request("save", { ...ids, timeline: ducked });
+    // Save + Load round-trip (legacy review field is stripped on save/load)
+    const saved = await service.request("save", { ...ids, timeline: { ...ducked, review: { issues: [] } } });
     assert.equal(saved.version, 1);
     const loaded = await service.request("load", ids);
     assert.equal(loaded.timeline.clips.length, 2);
     assert.equal(loaded.timeline.bgm.duckRanges.length, 1);
+    assert.equal("review" in loaded.timeline, false);
 
-    // Probe real durations
+    // Probe real durations & dimensions
     const probed = await service.request("probe", { ...ids, clips: ducked.clips });
     assert.equal(probed.clips.length, 2);
     assert.ok(probed.clips[0].sourceDuration >= 1.9);
+    assert.equal(probed.clips[0].width, 2560);
+    assert.equal(probed.clips[0].height, 1440);
 
-    // AI review stitches preview + validates JSON + saves review
-    const revRes = await service.request("review", { ...ids, clips: ducked.clips, bgm: ducked.bgm });
-    assert.equal(uploadedVideoSeen, true);
-    assert.equal(revRes.review.issues.length, 2);
-    assert.equal(revRes.model, "gemini-4-hydrogen");
-
-    // Export real 1080p MP4 with trimmed clip + speed + BGM + ducking
+    // Invalid resolution explicitly rejected
     const exportClips = setClipSpeed(trimClip(ducked, ducked.clips[0].id, { trimEnd: 1.5 }), ducked.clips[1].id, 1.25).clips;
-    const expRes = await service.request("export", { ...ids, clips: exportClips, bgm: ducked.bgm });
-    assert.equal(expRes.ok, true);
-    assert.equal(expRes.export.width, 1920);
-    assert.equal(expRes.export.height, 1080);
-    // Expected duration: 1.5s + (2.0 / 1.25 = 1.6s) = ~3.1s
-    assert.ok(expRes.export.durationSeconds >= 2.8 && expRes.export.durationSeconds <= 3.5, `unexpected duration ${expRes.export.durationSeconds}`);
+    await assert.rejects(
+      () => service.request("export", { ...ids, clips: exportClips, bgm: ducked.bgm, resolution: "8k" }),
+      (err) => err?.code === "TIMELINE_EXPORT_RESOLUTION_INVALID" && err?.httpStatus === 400
+    );
 
-    const exportedFile = path.join(videoRoot, "timeline-exports", expRes.export.filename);
-    const probedOut = await probeMediaFile(exportedFile);
-    assert.equal(probedOut.hasVideo, true);
-    assert.equal(probedOut.hasAudio, true);
+    // Auto export detects 2K source clip and renders 2560x1440 MP4 (never downsamples 2K to 1080p)
+    const exp2k = await service.request("export", { ...ids, clips: exportClips, bgm: ducked.bgm, resolution: "auto" });
+    assert.equal(exp2k.ok, true);
+    assert.equal(exp2k.export.resolution, "2k");
+    assert.equal(exp2k.export.resolutionLabel, "2K");
+    assert.equal(exp2k.export.width, 2560);
+    assert.equal(exp2k.export.height, 1440);
+    assert.match(exp2k.export.filename, /-2k-/);
+    // Expected duration: 1.5s + (2.0 / 1.25 = 1.6s) = ~3.1s
+    assert.ok(exp2k.export.durationSeconds >= 2.8 && exp2k.export.durationSeconds <= 3.5, `unexpected duration ${exp2k.export.durationSeconds}`);
+
+    const exported2kFile = path.join(videoRoot, "timeline-exports", exp2k.export.filename);
+    const probedOut2k = await probeMediaFile(exported2kFile);
+    assert.equal(probedOut2k.hasVideo, true);
+    assert.equal(probedOut2k.hasAudio, true);
+    assert.equal(probedOut2k.width, 2560);
+    assert.equal(probedOut2k.height, 1440);
+
+    // Explicit 1080p export downscales cleanly to 1920x1080
+    const exp1080 = await service.request("export", { ...ids, clips: exportClips, bgm: ducked.bgm, resolution: "1080p" });
+    assert.equal(exp1080.ok, true);
+    assert.equal(exp1080.export.resolution, "1080p");
+    assert.equal(exp1080.export.width, 1920);
+    assert.equal(exp1080.export.height, 1080);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
-});
-
-test("regression: sequential AI one-click adopts do not drift downstream coordinates or colored bands", () => {
-  const base = buildInitialTimeline([
-    { shotId: "A01", url: "/v/a01.mp4", durationSeconds: 8.08 },
-    { shotId: "A02", url: "/v/a02.mp4", durationSeconds: 9.04 },
-    { shotId: "A03", url: "/v/a03.mp4", durationSeconds: 8.08 },
-    { shotId: "A04", url: "/v/a04.mp4", durationSeconds: 10.0 },
-    { shotId: "A05", url: "/v/a05.mp4", durationSeconds: 11.28 }
-  ]);
-  const review = validateAndNormalizeTimelineReview({
-    overallScore: 68,
-    hook2sScore: 54,
-    hook5sScore: 60,
-    summary: "test",
-    issues: [
-      { shotId: "A01", timelineStart: 6.0, timelineEnd: 8.08, action: "trim", title: "A01拖尾" },
-      { shotId: "A02", timelineStart: 12.6, timelineEnd: 17.12, action: "replace", title: "A02草帽" },
-      { shotId: "A03", timelineStart: 19.5, timelineEnd: 25.2, action: "speed", suggestion: "1.25倍速", title: "A03偏缓" },
-      { shotId: "A05", timelineStart: 39.5, timelineEnd: 42.0, action: "hook", title: "A05木头人定格" },
-      { shotId: "A05", timelineStart: 42.5, timelineEnd: 46.48, action: "trim", title: "A05尾段重复" }
-    ]
-  }, base.clips);
-  let tl = { ...base, review };
-
-  // Apply ISS-01 (trims A01 by -2.08s) -> ISS-03 (A03 speed) -> ISS-04 (A05 hook) -> ISS-05 (A05 trim)
-  tl = applyAiIssueToTimeline(tl, "ISS-01").timeline;
-  tl = applyAiIssueToTimeline(tl, "ISS-03").timeline;
-  tl = applyAiIssueToTimeline(tl, "ISS-04").timeline;
-  tl = applyAiIssueToTimeline(tl, "ISS-05").timeline;
-
-  // A03 1.25x piece must start at exact 2.38s (19.5 - 17.12), NOT drifted 4.46s!
-  const a03Fast = tl.clips.find((c) => c.shotId === "A03" && c.speed === 1.25);
-  assert.ok(a03Fast);
-  assert.equal(a03Fast.trimStart, 2.38);
-  assert.equal(a03Fast.trimEnd, 8.08);
-
-  // A05 hook copy at index 0 must be exact 4.30s..6.80s (39.5 - 35.2), NOT drifted 7.10s..9.60s!
-  assert.equal(tl.clips[0].isHookCopy, true);
-  assert.equal(tl.clips[0].shotId, "A05");
-  assert.equal(tl.clips[0].trimStart, 4.3);
-  assert.equal(tl.clips[0].trimEnd, 6.8);
-
-  // A05 main clip must trim at exact 7.30s (42.5 - 35.2), NOT drifted 7.60s!
-  const a05Main = tl.clips.find((c) => c.shotId === "A05" && !c.isHookCopy);
-  assert.equal(a05Main.trimEnd, 7.3);
-
-  // A02 yellow replace band must stay anchored to A02 (4.52..9.04 = 50%..100%) despite hook prepend and A01 trim!
-  const a02Clip = tl.clips.find((c) => c.shotId === "A02");
-  const bands = projectIssuesOntoClips(tl.clips, tl.review.issues).get(a02Clip.id);
-  assert.equal(bands.length, 1);
-  assert.equal(bands[0].leftPct, 50);
-  assert.equal(bands[0].widthPct, 50);
-});
-
-test("regression: speech-safety guard protects character voice and laughter from AI auto-trim", () => {
-  const base = buildInitialTimeline([
-    { shotId: "A01", url: "/v/a01.mp4", durationSeconds: 8.08 }
-  ]);
-  const a01Id = base.clips[0].id;
-  // Exact probed active audio ranges from real A01 (including uncle dialogue 0-4.22, cries 4.51-5.74, laugh 6.19-7.11, door click 7.71-8.08)
-  const audioActivityByClipId = new Map([
-    [a01Id, {
-      activeRanges: [
-        { start: 0.0, end: 1.38 },
-        { start: 1.68, end: 4.22 },
-        { start: 4.51, end: 5.03 },
-        { start: 5.35, end: 5.74 },
-        { start: 6.19, end: 7.11 },
-        { start: 7.71, end: 8.08 }
-      ]
-    }]
-  ]);
-
-  const review = validateAndNormalizeTimelineReview({
-    overallScore: 68,
-    hook2sScore: 54,
-    hook5sScore: 60,
-    summary: "test",
-    issues: [
-      { shotId: "A01", timelineStart: 0.0, timelineEnd: 3.5, action: "trim", title: "开头铺垫偏慢" },
-      { shotId: "A01", timelineStart: 6.0, timelineEnd: 8.08, action: "trim", title: "进屋转场拖尾偏长" }
-    ]
-  }, base.clips, { audioActivityByClipId });
-
-  // Head trim 0..3.5 overlaps uncle speech (0..1.38) -> locked speechProtected=true and apply refuses to cut!
-  const headIssue = review.issues[0];
-  assert.equal(headIssue.speechProtected, true);
-  assert.match(headIssue.speechGuardNote, /已锁定防一键误裁剪/);
-  const blocked = applyAiIssueToTimeline({ ...base, review }, headIssue.id);
-  assert.equal(blocked.applied, false);
-
-  // Tail trim 6.0..8.08 overlaps uncle laugh (6.19..7.11) -> auto-shifted to 7.26..8.08 so laugh is 100% preserved!
-  const tailIssue = review.issues[1];
-  assert.equal(tailIssue.speechProtected, false);
-  assert.equal(tailIssue.sourceStart, 7.26);
-  assert.equal(tailIssue.sourceEnd, 8.08);
-  assert.match(tailIssue.speechGuardNote, /6\.19s–7\.11s/);
-  const applied = applyAiIssueToTimeline({ ...base, review }, tailIssue.id);
-  assert.equal(applied.applied, true);
-  assert.equal(applied.timeline.clips[0].trimEnd, 7.26);
-});
-
-test("speech-aware speed cap, batch safe apply, storyboard-order sync, and ffmpeg audio micro-fades", () => {
-  // 1. Speech-aware speed cap
-  const speechSpeed = computeSafeSpeedForSegment({
-    suggestedSpeed: 1.25,
-    sourceStart: 0,
-    sourceEnd: 4.3,
-    dialogueRanges: [{ start: 0.4, end: 3.8, label: "大叔台词" }]
-  });
-  assert.equal(speechSpeed.speechCapped, true);
-  assert.equal(speechSpeed.speed, 1.08);
-
-  const silentSpeed = computeSafeSpeedForSegment({
-    suggestedSpeed: 1.22,
-    sourceStart: 3.0,
-    sourceEnd: 8.0,
-    activeAudioRanges: [{ start: 0.2, end: 1.5 }],
-    dialogueRanges: []
-  });
-  assert.equal(silentSpeed.speechCapped, false);
-  assert.equal(silentSpeed.speed, 1.22);
-
-  // 2. Storyboard-order insertion on canvas sync (A06 inserted between A05 and A07)
-  const partial = buildInitialTimeline([
-    { shotId: "A05", url: "/v/a05.mp4", durationSeconds: 11.28 },
-    { shotId: "A07", url: "/v/a07.mp4", durationSeconds: 8.08 }
-  ]);
-  const synced = applyCanvasShotSync(partial, ["A06"], [
-    { shotId: "A05", url: "/v/a05.mp4", durationSeconds: 11.28 },
-    { shotId: "A06", url: "/v/a06.mp4", durationSeconds: 10.0 },
-    { shotId: "A07", url: "/v/a07.mp4", durationSeconds: 8.08 }
-  ]);
-  assert.deepEqual(synced.clips.map((c) => c.shotId), ["A05", "A06", "A07"]);
-
-  // 3. Batch safe apply skips replace / speechProtected / audio-without-BGM, applies safe speed+hook+trim cleanly
-  const review = validateAndNormalizeTimelineReview({
-    overallScore: 70,
-    hook2sScore: 55,
-    hook5sScore: 65,
-    summary: "test",
-    issues: [
-      { shotId: "A05", timelineStart: 0, timelineEnd: 4, action: "speed", suggestion: "提速1.22x", title: "慢动作" },
-      { shotId: "A06", timelineStart: 11.28, timelineEnd: 14.1, action: "hook", title: "A06高光" },
-      { shotId: "A07", timelineStart: 22.0, timelineEnd: 25.0, action: "replace", title: "围裙穿帮" },
-      { shotId: "A07", timelineStart: 26.0, timelineEnd: 28.0, action: "audio", title: "缺少BGM" }
-    ]
-  }, synced.clips, {
-    dialogueByShotId: new Map([["A05", [{ start: 0.4, end: 1.5, label: "阿呜" }]]])
-  });
-  const batch = applyAllSafeAiIssues({ ...synced, review });
-  assert.equal(batch.appliedCount, 2);
-  assert.equal(batch.skippedCount, 2);
-  assert.equal(batch.timeline.clips[0].isHookCopy, true);
-  assert.equal(batch.timeline.clips[0].shotId, "A06");
-  const a05Speed = batch.timeline.clips.find((c) => c.shotId === "A05" && c.speed > 1);
-  assert.ok(a05Speed);
-  assert.equal(a05Speed.speed, 1.08);
-
-  // 4. FFmpeg micro-fades (0.12s out on hook copy, 0.08s out on normal clip)
-  const { args } = buildFfmpegTimelineArgs({
-    resolvedClips: [
-      { filePath: "/tmp/hook.mp4", trimStart: 0, trimEnd: 2.9, speed: 1, volume: 1, hasAudio: true, isHookCopy: true },
-      { filePath: "/tmp/a01.mp4", trimStart: 0, trimEnd: 8.0, speed: 1.06, volume: 1, hasAudio: true, isHookCopy: false }
-    ],
-    outputPath: "/tmp/out.mp4"
-  });
-  const fc = args[args.indexOf("-filter_complex") + 1];
-  assert.match(fc, /afade=t=in:st=0:d=0\.06,afade=t=out:st=2\.78:d=0\.12/);
-  assert.match(fc, /afade=t=in:st=0:d=0\.06,afade=t=out:st=7\.47:d=0\.08/);
 });
 
 test("timeline backend service: upload-video stores and exports uploaded local MP4 clip", async () => {
@@ -566,9 +393,7 @@ test("timeline backend service: upload-video stores and exports uploaded local M
         withRunLock: async (_p, _r, fn) => fn()
       },
       workspaces: null,
-      publicDir,
-      getConfig: () => ({ gemini: { enabled: false } }),
-      resolveTimelineReviewSetting: () => ({ provider: "Gemini", model: "gemini-4-hydrogen", thinkingLevel: "high" })
+      publicDir
     });
 
     const ids = { projectId: "p1", runId: "r1", variantId: "V1", revision: "r1" };
@@ -583,6 +408,8 @@ test("timeline backend service: upload-video stores and exports uploaded local M
       clips: [{ ...up.clip, id: "c1", trimStart: 0, trimEnd: up.clip.sourceDuration, speed: 1, volume: 1, isHookCopy: false }]
     });
     assert.equal(exp.ok, true);
+    assert.equal(exp.export.width, 1920);
+    assert.equal(exp.export.height, 1080);
     assert.ok(exp.export.durationSeconds >= 1.3);
     assert.equal(
       exp.export.timelineSignature,
@@ -593,7 +420,7 @@ test("timeline backend service: upload-video stores and exports uploaded local M
     const baseClip = { ...up.clip, id: "c1", trimStart: 0, trimEnd: up.clip.sourceDuration, speed: 1, volume: 1, isHookCopy: false };
     const savedValid = await service.request("save", {
       ...ids,
-      timeline: { schema: 1, clips: [baseClip], bgm: null, review: null, lastExport: exp.export }
+      timeline: { schema: 1, clips: [baseClip], bgm: null, lastExport: exp.export }
     });
     assert.equal(savedValid.ok, true);
     let loaded = await service.request("load", ids);
@@ -605,7 +432,6 @@ test("timeline backend service: upload-video stores and exports uploaded local M
         schema: 1,
         clips: [{ ...baseClip, trimEnd: Math.max(0.5, Number((up.clip.sourceDuration - 0.3).toFixed(2))) }],
         bgm: null,
-        review: null,
         lastExport: exp.export
       }
     });
@@ -625,20 +451,12 @@ test("timeline model: isLastExportFresh and invalidateStaleLastExport clear last
   const sig = timelineSignature(base.clips, base.bgm);
   const exported = {
     ...base,
-    review: {
-      issues: [{ id: "ISS-1", shotId: "A01", timelineStart: 0, timelineEnd: 2, action: "trim", status: "pending", title: "开头慢" }]
-    },
     lastExport: { url: "/generated-videos/p/r/v/out.mp4", filename: "out.mp4", timelineSignature: sig }
   };
 
   assert.equal(isLastExportFresh(exported), true);
   assert.equal(isLastExportFresh({ ...base, lastExport: { url: "/generated-videos/p/r/v/out.mp4" } }), false);
   assert.equal(isLastExportFresh({ ...base, lastExport: { url: "/generated-videos/p/r/v/out.mp4", timelineSignature: "stale" } }), false);
-
-  // Non-audio/video metadata change (e.g. ignoring an AI issue) preserves fresh lastExport
-  const ignoredOnly = setAiIssueStatus(exported, "ISS-1", "ignored");
-  const afterIgnore = invalidateStaleLastExport(exported, ignoredOnly);
-  assert.equal(afterIgnore.lastExport?.url, "/generated-videos/p/r/v/out.mp4");
 
   // Trim / speed / reset / BGM edit invalidates lastExport
   const afterTrim = invalidateStaleLastExport(exported, trimClip(exported, exported.clips[0].id, { trimStart: 1.0 }));
@@ -725,9 +543,7 @@ test("regression: export on unsaved timeline persists lastExport and returns pro
         withRunLock: async (_p, _r, fn) => fn()
       },
       workspaces: null,
-      publicDir,
-      getConfig: () => ({ gemini: { enabled: false } }),
-      resolveTimelineReviewSetting: () => ({ provider: "Gemini", model: "gemini-4-hydrogen", thinkingLevel: "high" })
+      publicDir
     });
 
     const ids = { projectId: "p1", runId: "r1", variantId: "V1", revision: "r1" };
@@ -757,6 +573,8 @@ test("regression: export on unsaved timeline persists lastExport and returns pro
     assert.equal(exp.ok, true);
     assert.ok(Array.isArray(exp.clips) && exp.clips.length === 1);
     assert.ok(exp.clips[0].sourceDuration < 2.0, "returned clip should carry real probed duration");
+    assert.equal(exp.clips[0].width, 320);
+    assert.equal(exp.clips[0].height, 180);
 
     // Verify lastExport was persisted even though save was never called beforehand
     const loaded = await service.request("load", ids);
@@ -767,7 +585,7 @@ test("regression: export on unsaved timeline persists lastExport and returns pro
   }
 });
 
-test("regression: timeline CSS full-bleed overlay, hidden rules, and frontend interaction invariants", async () => {
+test("regression: timeline CSS full-bleed overlay, hidden rules, AI review removed, and export resolution selector present", async () => {
   const [teCss, scCss, teJs] = await Promise.all([
     fs.readFile(new URL("../public/timeline-editor.css", import.meta.url), "utf8"),
     fs.readFile(new URL("../public/storyboard-canvas.css", import.meta.url), "utf8"),
@@ -786,4 +604,12 @@ test("regression: timeline CSS full-bleed overlay, hidden rules, and frontend in
   assert.match(teJs, /data-te-trim-drag="left"[\s\S]*?draggable="false"|draggable="false"[\s\S]*?data-te-trim-drag="left"/);
   assert.match(teJs, /tracksCanvas\.addEventListener\("dragend"/);
   assert.match(teJs, /container\.addEventListener\("change"/);
+
+  // AI review UI completely removed from timeline editor
+  assert.doesNotMatch(teJs, /data-te-run-review|data-te-model|te-ai-band|triggerAiReview|TIMELINE_AI_ACTIONS/);
+  assert.doesNotMatch(teCss, /\.te-btn-ai|\.te-ai-band|\.te-model-chip|\.te-issue-card/);
+
+  // Export resolution selector present
+  assert.match(teJs, /data-te-export-res/);
+  assert.match(teCss, /\.te-export-select/);
 });

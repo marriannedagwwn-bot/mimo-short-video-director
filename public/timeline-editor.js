@@ -1,11 +1,8 @@
 import {
-  TIMELINE_AI_ACTIONS,
+  TIMELINE_EXPORT_RESOLUTION_CHOICES,
   TIMELINE_MIN_CLIP_DURATION,
-  TIMELINE_PLATFORMS,
   addBgmDuckRange,
   appendShotClip,
-  applyAiIssueToTimeline,
-  applyAllSafeAiIssues,
   applyCanvasShotSync,
   bgmGainAtTime,
   buildInitialTimeline,
@@ -19,32 +16,40 @@ import {
   findClipAtTimelineTime,
   formatShortSec,
   formatTimecode,
+  inferTimelineSourceResolution,
   invalidateStaleLastExport,
   isLastExportFresh,
   moveClip,
-  projectIssuesOntoClips,
+  normalizeTimelineExportResolution,
   removeBgmDuckRange,
-  resolveIssueLiveRange,
+  resolveTimelineExportSpec,
   roundSec,
-  setAiIssueStatus,
   setClipSpeed,
   setClipVolume,
   splitClipAtTimelineTime,
-  timelineSignature,
   trimClip
 } from "./timeline-editor-model.js";
 
-const COLOR_CLASS = {
-  red: "te-color-red",
-  yellow: "te-color-yellow",
-  purple: "te-color-purple",
-  blue: "te-color-blue",
-  green: "te-color-green"
-};
-
-const SEVERITY_LABELS = { high: "高优先", medium: "中优先", low: "微调" };
 const SPEED_PRESETS = [0.75, 1.0, 1.06, 1.08, 1.15, 1.25, 1.5];
 const MAX_HISTORY = 30;
+const EXPORT_RES_STORAGE_KEY = "mimo.timelineExportResolution.v1";
+
+function loadSavedExportResolution() {
+  try {
+    if (typeof localStorage === "undefined") return "auto";
+    return normalizeTimelineExportResolution(localStorage.getItem(EXPORT_RES_STORAGE_KEY));
+  } catch {
+    return "auto";
+  }
+}
+
+function saveExportResolution(value) {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(EXPORT_RES_STORAGE_KEY, normalizeTimelineExportResolution(value));
+    }
+  } catch { /* ignore private mode */ }
+}
 
 // Browser-side filmstrip thumbnail cache (url -> array of dataUrl frames)
 const filmstripCache = new Map();
@@ -193,8 +198,6 @@ export function mountTimelineEditor(container, {
   plan,
   context,
   getAdoptedShots,
-  getReviewModelInfo,
-  openModelSettings,
   jumpToCanvasShot,
   onClose,
   escape: e
@@ -202,19 +205,13 @@ export function mountTimelineEditor(container, {
   let timeline = buildInitialTimeline(getAdoptedShots());
   let undoStack = [];
   let redoStack = [];
-  let leftTab = "media"; // "media" | "ai"
-  let issueFilter = "all";
-  let selectedPlatforms = ["douyin", "bilibili", "xiaohongshu"];
   let selectedClipId = timeline.clips[0]?.id || "";
-  let selectedIssueId = "";
-  let selectedTrack = "video"; // "video" | "bgm" | "issue"
+  let selectedTrack = "video"; // "video" | "bgm"
+  let exportResolution = loadSavedExportResolution();
   let playhead = 0;
   let playing = false;
   let muted = false;
   let pxPerSec = 26;
-  let reviewBusy = false;
-  let reviewElapsed = 0;
-  let reviewTimer = 0;
   let exportBusy = false;
   let saveState = "已就绪";
   let saveTimer = 0;
@@ -237,7 +234,12 @@ export function mountTimelineEditor(container, {
   let activeDragCleanup = null;
   let lastMediaRenderKey = "";
   const probedDurationCache = new Map();
+  const probedDimsCache = new Map();
   let disposed = false;
+
+  const exportResOptionsHtml = TIMELINE_EXPORT_RESOLUTION_CHOICES.map((opt) => (
+    `<option value="${opt.id}" ${opt.id === exportResolution ? "selected" : ""}>${e(opt.label)}</option>`
+  )).join("");
 
   // Build static outer shell once so video/audio elements persist smoothly across re-renders
   container.innerHTML = `
@@ -253,20 +255,16 @@ export function mountTimelineEditor(container, {
         <button type="button" class="te-btn te-btn-ghost" data-te-reset-clips title="还原为未裁剪的画布原顺序（可撤销）">↺ 恢复原片</button>
       </div>
       <div class="te-topbar-right">
-        <button type="button" class="te-model-chip" data-te-model title="切换 AI 审片模型"><span class="te-model-dot"></span><span data-te-model-label></span></button>
-        <button type="button" class="te-btn te-btn-ai" data-te-run-review>✦ AI 全片审片</button>
         <a class="te-export-link" data-te-download hidden download>↓ 下载成片</a>
-        <button type="button" class="te-btn te-btn-primary" data-te-export>导出 1080p MP4</button>
+        <select class="te-export-select" data-te-export-res aria-label="导出分辨率" title="选择导出成片分辨率（自动模式会保留 2K / 4K 超清素材）">${exportResOptionsHtml}</select>
+        <button type="button" class="te-btn te-btn-primary" data-te-export>导出 MP4</button>
         <button type="button" class="te-btn" data-te-close>← 返回画布</button>
       </div>
     </header>
     <div class="te-banner-slot" data-te-banners></div>
     <div class="te-upper">
-      <section class="te-pane te-left" aria-label="素材与 AI 审片">
-        <div class="te-pane-tabs" role="tablist">
-          <button type="button" role="tab" data-te-left-tab="media" aria-selected="true">素材</button>
-          <button type="button" role="tab" data-te-left-tab="ai" aria-selected="false">AI 审片 <span class="te-badge-count" data-te-issue-count hidden>0</span></button>
-        </div>
+      <section class="te-pane te-left" aria-label="素材库">
+        <div class="te-pane-head"><span>素材库</span></div>
         <div class="te-pane-body" data-te-left-body></div>
       </section>
       <section class="te-pane te-player-pane" aria-label="播放器">
@@ -278,7 +276,6 @@ export function mountTimelineEditor(container, {
           <video class="te-video" playsinline preload="auto"></video>
           <audio class="te-bgm-audio" preload="auto"></audio>
           <div class="te-stage-empty" data-te-empty hidden>画布里还没有已采用的镜头视频。<br>请先在分镜画布生成并采用至少 1 条镜头视频。</div>
-          <button type="button" class="te-stage-callout" data-te-callout hidden></button>
         </div>
         <div class="te-transport">
           <div class="te-transport-controls">
@@ -293,7 +290,7 @@ export function mountTimelineEditor(container, {
           </div>
         </div>
       </section>
-      <section class="te-pane te-right" aria-label="属性与建议详情">
+      <section class="te-pane te-right" aria-label="属性检查器">
         <div class="te-inspector-head" data-te-inspector-head>属性检查器</div>
         <div class="te-pane-body" data-te-inspector-body></div>
       </section>
@@ -303,13 +300,6 @@ export function mountTimelineEditor(container, {
         <div class="te-topbar-left">
           <button type="button" class="te-btn" data-te-split>✂ 分割</button>
           <button type="button" class="te-btn te-btn-danger" data-te-delete-clip>删除片段</button>
-        </div>
-        <div class="te-legend" aria-label="AI 标注颜色图例">
-          <span class="te-legend-item"><i class="te-legend-dot" style="background:#ff5d67"></i>删减</span>
-          <span class="te-legend-item"><i class="te-legend-dot" style="background:#f6c445"></i>替换/重抽</span>
-          <span class="te-legend-item"><i class="te-legend-dot" style="background:#b37cff"></i>高光前置</span>
-          <span class="te-legend-item"><i class="te-legend-dot" style="background:#5aa9ff"></i>变速提速</span>
-          <span class="te-legend-item"><i class="te-legend-dot" style="background:#45d48a"></i>音效留白</span>
         </div>
         <div class="te-zoom-group">
           <span>缩放</span>
@@ -467,15 +457,37 @@ export function mountTimelineEditor(container, {
     saveTimer = setTimeout(() => { void saveNow(); }, 550);
   }
 
+  function currentExportSpec() {
+    const clipsWithDims = timeline.clips.map((c) => {
+      const dims = probedDimsCache.get(c.url);
+      return dims ? { ...c, width: dims.width, height: dims.height } : c;
+    });
+    return resolveTimelineExportSpec({
+      resolution: exportResolution,
+      clips: clipsWithDims,
+      targetAspectRatio: plan?.productionStrategy?.targetAspectRatio || ""
+    });
+  }
+
   function applyProbedDurations(probedClips = [], { saveIfChanged = true } = {}) {
     if (!Array.isArray(probedClips) || !probedClips.length) return false;
     const byId = new Map();
     const byUrl = new Map();
+    let dimsUpdated = false;
     for (const item of probedClips) {
       if (!item) continue;
       if (item.url && Number.isFinite(Number(item.sourceDuration)) && Number(item.sourceDuration) > 0) {
         probedDurationCache.set(item.url, Number(item.sourceDuration));
         byUrl.set(item.url, item);
+      }
+      if (item.url && Number(item.width) > 0 && Number(item.height) > 0) {
+        const prevDims = probedDimsCache.get(item.url);
+        const w = Number(item.width);
+        const h = Number(item.height);
+        if (!prevDims || prevDims.width !== w || prevDims.height !== h) {
+          probedDimsCache.set(item.url, { width: w, height: h });
+          dimsUpdated = true;
+        }
       }
       if (item.id) byId.set(item.id, item);
     }
@@ -513,6 +525,9 @@ export function mountTimelineEditor(container, {
       playhead = clamp(playhead, 0, layout.totalDuration);
       if (saveIfChanged) scheduleSave();
     }
+    if (dimsUpdated && !changed) {
+      updateTopbar();
+    }
     return changed;
   }
 
@@ -520,7 +535,7 @@ export function mountTimelineEditor(container, {
     if (disposed || !timeline.clips.length) return;
     const needProbe = force
       ? timeline.clips
-      : timeline.clips.filter((c) => c.url && !probedDurationCache.has(c.url));
+      : timeline.clips.filter((c) => c.url && (!probedDurationCache.has(c.url) || !probedDimsCache.has(c.url)));
     if (!needProbe.length) {
       const cachedList = timeline.clips
         .filter((c) => probedDurationCache.has(c.url))
@@ -589,198 +604,103 @@ export function mountTimelineEditor(container, {
     $("[data-te-redo]").disabled = !redoStack.length;
     container.querySelectorAll("[data-te-split]").forEach((btn) => { btn.disabled = !layout.clips.length; });
     container.querySelectorAll("[data-te-delete-clip]").forEach((btn) => { btn.disabled = !layout.clips.length || !selectedClipId; });
-    $("[data-te-export]").disabled = exportBusy || !layout.clips.length;
-    $("[data-te-export]").textContent = exportBusy ? "正在导出 1080p…" : "导出 1080p MP4";
-    container.querySelectorAll("[data-te-run-review]").forEach((reviewBtn) => {
-      reviewBtn.disabled = reviewBusy || !layout.clips.length;
-      if (reviewBtn.closest(".te-topbar")) {
-        reviewBtn.textContent = reviewBusy ? `AI 审片中 (${reviewElapsed}s)…` : "✦ AI 全片审片";
-      } else {
-        reviewBtn.textContent = reviewBusy
-          ? (timeline.review ? `分析中 (${reviewElapsed}s)…` : `正在观看全片分析 (${reviewElapsed}s)…`)
-          : (timeline.review ? "↻ 重新审片" : "✦ 开始 AI 全片审片");
-      }
-    });
 
-    const modelInfo = getReviewModelInfo();
-    $("[data-te-model-label]").textContent = modelInfo.label || "Gemini 4 Hydrogen · High";
+    const spec = currentExportSpec();
+    const resSelect = $("[data-te-export-res]");
+    if (resSelect) {
+      resSelect.disabled = exportBusy;
+      resSelect.value = exportResolution;
+      const autoOpt = resSelect.querySelector('option[value="auto"]');
+      if (autoOpt) {
+        const hasProbedDims = timeline.clips.some((c) => probedDimsCache.has(c.url));
+        const inferredId = inferTimelineSourceResolution(
+          timeline.clips.map((c) => probedDimsCache.get(c.url)).filter(Boolean)
+        );
+        const inferredLabel = inferredId === "4k" ? "4K" : inferredId === "2k" ? "2K" : "1080P";
+        autoOpt.textContent = hasProbedDims ? `自动（${inferredLabel}）` : "自动（跟随素材）";
+      }
+    }
+
+    const exportBtn = $("[data-te-export]");
+    exportBtn.disabled = exportBusy || !layout.clips.length;
+    exportBtn.textContent = exportBusy ? `正在导出 ${spec.label}…` : `导出 ${spec.label} MP4`;
+    exportBtn.title = `按 ${spec.width}×${spec.height}（${spec.label}）导出成片`;
 
     const dl = $("[data-te-download]");
     if (isLastExportFresh(timeline)) {
+      const exp = timeline.lastExport;
+      const expResLabel = exp.resolutionLabel || (Math.max(Number(exp.width) || 0, Number(exp.height) || 0) > 3000 ? "4K" : Math.max(Number(exp.width) || 0, Number(exp.height) || 0) > 2000 ? "2K" : exp.width ? "1080P" : "");
       dl.hidden = false;
-      dl.href = timeline.lastExport.url;
-      dl.download = timeline.lastExport.filename || "timeline-export.mp4";
-      dl.title = `上次导出：${timeline.lastExport.filename}（${formatShortSec(timeline.lastExport.durationSeconds)}）`;
+      dl.href = exp.url;
+      dl.download = exp.filename || "timeline-export.mp4";
+      dl.textContent = expResLabel ? `↓ 下载 ${expResLabel} 成片` : "↓ 下载成片";
+      const dimText = exp.width && exp.height ? `${exp.width}×${exp.height} · ` : "";
+      dl.title = `上次导出：${exp.filename}（${dimText}${formatShortSec(exp.durationSeconds)}）`;
     } else {
       dl.hidden = true;
       dl.removeAttribute("href");
     }
-
-    const issueBadge = $("[data-te-issue-count]");
-    const pendingCount = (timeline.review?.issues || []).filter((i) => i.status !== "ignored").length;
-    issueBadge.hidden = !pendingCount;
-    issueBadge.textContent = String(pendingCount);
   }
 
   function renderLeftPane() {
-    container.querySelectorAll("[data-te-left-tab]").forEach((btn) => {
-      btn.setAttribute("aria-selected", String(btn.dataset.teLeftTab === leftTab));
-    });
     const body = $("[data-te-left-body]");
-    if (leftTab === "media") {
-      const adopted = getAdoptedShots();
-      const onTimeline = new Set(timeline.clips.map((c) => c.shotId));
-      const bgmSummary = timeline.bgm
-        ? `${timeline.bgm.id}:${timeline.bgm.name}:${timeline.bgm.duration}:${timeline.bgm.volume}:${timeline.bgm.duckRanges.length}`
-        : "none";
-      const mediaKey = `${adopted.map((s) => `${s.shotId}:${s.url}:${probedDurationCache.get(s.url) || s.durationSeconds || ""}:${onTimeline.has(s.shotId)}:${filmstripCache.has(s.url) ? 1 : 0}`).join("|")}#${bgmSummary}`;
-      if (mediaKey === lastMediaRenderKey && body.querySelector(".te-media-grid")) {
-        return;
-      }
-      lastMediaRenderKey = mediaKey;
-
-      const cardsHtml = plan.shotPlan.map((shot) => {
-        const found = adopted.find((s) => s.shotId === shot.shotId);
-        const dur = (found && probedDurationCache.get(found.url)) || found?.durationSeconds || shot.durationSeconds || 5;
-        const cachedThumb = found ? (filmstripCache.get(found.url)?.[0] || "") : "";
-        return `<div class="te-media-card ${found ? "" : "is-missing"}">
-          <div class="te-media-thumb" ${found ? `data-te-jump-shot="${e(shot.shotId)}" data-te-media-thumb-url="${e(found.url)}"` : ""}>
-            ${found
-              ? (cachedThumb
-                ? `<img src="${cachedThumb}" alt="${e(shot.shotId)}">`
-                : `<video src="${e(found.url)}#t=0.1" muted playsinline preload="metadata"></video>`)
-              : `<div style="display:grid;place-items:center;height:100%;font-size:11px;color:#7e878b;">未生成</div>`}
-            <span class="te-media-dur">${formatShortSec(dur)}</span>
-          </div>
-          <div class="te-media-foot">
-            <strong>${e(shot.shotId)}</strong>
-            ${found
-              ? `<button type="button" data-te-append-shot="${e(shot.shotId)}">${onTimeline.has(shot.shotId) ? "+ 再加段" : "+ 加入"}</button>`
-              : `<button type="button" data-te-goto-canvas="${e(shot.shotId)}">去画布</button>`}
-          </div>
-        </div>`;
-      }).join("");
-
-      const bgmHtml = timeline.bgm
-        ? `<div class="te-bgm-box">
-            <div class="te-bgm-loaded">
-              <div class="te-bgm-meta">
-                <strong title="${e(timeline.bgm.name)}">🎵 ${e(timeline.bgm.name)}</strong>
-                <small>${formatShortSec(timeline.bgm.duration)} · 音量 ${Math.round(timeline.bgm.volume * 100)}% · ${timeline.bgm.duckRanges.length} 处静音留白</small>
-              </div>
-              <button type="button" class="te-btn" data-te-select-bgm style="height:26px;padding:0 8px;">调音</button>
-            </div>
-            <div class="te-action-row">
-              <button type="button" class="te-btn" data-te-upload-bgm>更换音乐</button>
-              <button type="button" class="te-btn te-btn-danger" data-te-remove-bgm>移除 BGM</button>
-            </div>
-          </div>`
-        : `<div class="te-bgm-box">
-            <div style="font-size:12px;color:var(--te-muted);">支持上传本地 MP3 / WAV / M4A 作为全局 BGM，导出时自动混音并支持 AI 喜剧定格静音留白。</div>
-            <button type="button" class="te-btn" data-te-upload-bgm>+ 上传本地 BGM</button>
-          </div>`;
-
-      body.innerHTML = `
-        <div class="te-section-head"><span>画布已采用镜头 (${adopted.length}/${plan.shotPlan.length})</span><button type="button" class="te-btn" data-te-upload-video style="height:24px;padding:0 8px;font-size:11px;">+ 导入本地视频</button></div>
-        <div class="te-media-grid">${cardsHtml}</div>
-        <div class="te-section-head"><span>背景音乐 (BGM)</span></div>
-        ${bgmHtml}
-      `;
+    const adopted = getAdoptedShots();
+    const onTimeline = new Set(timeline.clips.map((c) => c.shotId));
+    const bgmSummary = timeline.bgm
+      ? `${timeline.bgm.id}:${timeline.bgm.name}:${timeline.bgm.duration}:${timeline.bgm.volume}:${timeline.bgm.duckRanges.length}`
+      : "none";
+    const mediaKey = `${adopted.map((s) => `${s.shotId}:${s.url}:${probedDurationCache.get(s.url) || s.durationSeconds || ""}:${onTimeline.has(s.shotId)}:${filmstripCache.has(s.url) ? 1 : 0}`).join("|")}#${bgmSummary}`;
+    if (mediaKey === lastMediaRenderKey && body.querySelector(".te-media-grid")) {
       return;
     }
+    lastMediaRenderKey = mediaKey;
 
-    // AI Review tab
-    lastMediaRenderKey = "";
-    const rev = timeline.review;
-    const currentSig = timelineSignature(timeline.clips, timeline.bgm);
-    const isStale = rev && rev.timelineSignature && rev.timelineSignature !== currentSig;
-    const platformHtml = TIMELINE_PLATFORMS.map((p) => {
-      const on = selectedPlatforms.includes(p.id);
-      return `<button type="button" class="te-chip-toggle" data-te-platform="${p.id}" aria-pressed="${on}">${e(p.label)}</button>`;
+    const cardsHtml = plan.shotPlan.map((shot) => {
+      const found = adopted.find((s) => s.shotId === shot.shotId);
+      const dur = (found && probedDurationCache.get(found.url)) || found?.durationSeconds || shot.durationSeconds || 5;
+      const cachedThumb = found ? (filmstripCache.get(found.url)?.[0] || "") : "";
+      return `<div class="te-media-card ${found ? "" : "is-missing"}">
+        <div class="te-media-thumb" ${found ? `data-te-jump-shot="${e(shot.shotId)}" data-te-media-thumb-url="${e(found.url)}"` : ""}>
+          ${found
+            ? (cachedThumb
+              ? `<img src="${cachedThumb}" alt="${e(shot.shotId)}">`
+              : `<video src="${e(found.url)}#t=0.1" muted playsinline preload="metadata"></video>`)
+            : `<div style="display:grid;place-items:center;height:100%;font-size:11px;color:#7e878b;">未生成</div>`}
+          <span class="te-media-dur">${formatShortSec(dur)}</span>
+        </div>
+        <div class="te-media-foot">
+          <strong>${e(shot.shotId)}</strong>
+          ${found
+            ? `<button type="button" data-te-append-shot="${e(shot.shotId)}">${onTimeline.has(shot.shotId) ? "+ 再加段" : "+ 加入"}</button>`
+            : `<button type="button" data-te-goto-canvas="${e(shot.shotId)}">去画布</button>`}
+        </div>
+      </div>`;
     }).join("");
 
-    if (!rev) {
-      body.innerHTML = `
-        <div class="te-section-head"><span>目标发布平台</span></div>
-        <div class="te-platform-row">${platformHtml}</div>
-        <button type="button" class="te-btn te-btn-ai" data-te-run-review style="width:100%;height:34px;margin-bottom:10px;" ${reviewBusy ? "disabled" : ""}>
-          ${reviewBusy ? `正在观看全片分析 (${reviewElapsed}s)…` : "✦ 开始 AI 全片审片"}
-        </button>
-        <div class="te-review-summary">
-          AI 会按当前时间轴把成片拼成预览视频，完整观看音画并按 <strong>抖音 / B 站 / 小红书</strong> 留存标准在时间轴上用 5 种颜色标注可优化片段：
-          <br>• <span style="color:#ff6670">红色</span> 删减拖尾 / 冷场
-          <br>• <span style="color:#f7c948">黄色</span> 穿帮替换 / 回画布重抽
-          <br>• <span style="color:#be8eff">紫色</span> 高光前置做 2 秒钩子
-          <br>• <span style="color:#6ab3ff">蓝色</span> 轻度提速压缩节奏
-          <br>• <span style="color:#52df96">绿色</span> BGM 静音留白 / 喜剧定格
-        </div>
-      `;
-      return;
-    }
-
-    const filtered = (rev.issues || []).filter((item) => issueFilter === "all" || item.action === issueFilter);
-    const filterButtons = [
-      ["all", `全部 (${rev.issues.length})`],
-      ...Object.values(TIMELINE_AI_ACTIONS).map((a) => [
-        a.id,
-        `${a.shortLabel} (${rev.issues.filter((i) => i.action === a.id).length})`
-      ])
-    ].map(([id, label]) => `<button type="button" class="te-filter-btn" data-te-filter="${id}" aria-pressed="${issueFilter === id}">${e(label)}</button>`).join("");
-
-    const verdictLines = TIMELINE_PLATFORMS
-      .filter((p) => rev.platformVerdict?.[p.id])
-      .map((p) => `<div style="margin-top:4px;"><strong>${e(p.label)}：</strong>${e(rev.platformVerdict[p.id])}</div>`)
-      .join("");
-
-    const listHtml = filtered.length
-      ? filtered.map((issue) => {
-        const meta = TIMELINE_AI_ACTIONS[issue.action] || TIMELINE_AI_ACTIONS.trim;
-        const colorCls = COLOR_CLASS[meta.colorName] || "te-color-red";
-        const sel = selectedTrack === "issue" && selectedIssueId === issue.id;
-        const statusCls = issue.status === "applied" ? "is-applied" : issue.status === "ignored" ? "is-ignored" : "";
-        const live = resolveIssueLiveRange(timeline.clips, issue);
-        const startDisp = live ? live.timelineStart : issue.timelineStart;
-        const endDisp = live ? live.timelineEnd : issue.timelineEnd;
-        const guardTag = issue.speechProtected
-          ? `<span class="te-issue-status" style="color:#ffd98a">⚠ 含人声已防误切</span>`
-          : issue.speechGuardNote
-            ? `<span class="te-issue-status" style="color:#7de6b0">🛡 已自动避开人声</span>`
-            : "";
-        return `<button type="button" class="te-issue-card ${colorCls} ${sel ? "is-selected" : ""} ${statusCls}" data-te-select-issue="${e(issue.id)}">
-          <div class="te-issue-top">
-            <span class="te-action-pill">${e(meta.shortLabel)}</span>
-            <span class="te-issue-time">${e(issue.shotId)} · ${formatShortSec(startDisp)}–${formatShortSec(endDisp)}</span>
+    const bgmHtml = timeline.bgm
+      ? `<div class="te-bgm-box">
+          <div class="te-bgm-loaded">
+            <div class="te-bgm-meta">
+              <strong title="${e(timeline.bgm.name)}">🎵 ${e(timeline.bgm.name)}</strong>
+              <small>${formatShortSec(timeline.bgm.duration)} · 音量 ${Math.round(timeline.bgm.volume * 100)}% · ${timeline.bgm.duckRanges.length} 处静音留白</small>
+            </div>
+            <button type="button" class="te-btn" data-te-select-bgm style="height:26px;padding:0 8px;">调音</button>
           </div>
-          <div class="te-issue-title">${e(issue.title)}</div>
-          ${issue.status === "applied" ? `<span class="te-issue-status">✓ 已应用到时间轴</span>` : issue.status === "ignored" ? `<span class="te-issue-status" style="color:var(--te-muted)">已忽略</span>` : guardTag}
-        </button>`;
-      }).join("")
-      : `<div class="te-review-summary">当前筛选条件下没有标注。</div>`;
-
-    const safePendingCount = (rev.issues || []).filter(
-      (i) => i.status === "pending" && i.action !== "replace" && !i.speechProtected && !(i.action === "audio" && !timeline.bgm)
-    ).length;
+          <div class="te-action-row">
+            <button type="button" class="te-btn" data-te-upload-bgm>更换音乐</button>
+            <button type="button" class="te-btn te-btn-danger" data-te-remove-bgm>移除 BGM</button>
+          </div>
+        </div>`
+      : `<div class="te-bgm-box">
+          <div style="font-size:12px;color:var(--te-muted);">支持上传本地 MP3 / WAV / M4A 作为全局 BGM，导出时自动混音并支持喜剧定格静音留白。</div>
+          <button type="button" class="te-btn" data-te-upload-bgm>+ 上传本地 BGM</button>
+        </div>`;
 
     body.innerHTML = `
-      <div class="te-section-head"><span>目标发布平台</span><small>${e(rev.model || "")}</small></div>
-      <div class="te-platform-row">${platformHtml}</div>
-      <div class="te-action-row" style="gap:6px;">
-        <button type="button" class="te-btn te-btn-ai" data-te-run-review style="flex:1;height:32px;" ${reviewBusy ? "disabled" : ""}>
-          ${reviewBusy ? `分析中 (${reviewElapsed}s)…` : "↻ 重新审片"}
-        </button>
-        <button type="button" class="te-btn te-btn-primary" data-te-apply-all-safe style="flex:1;height:32px;" ${safePendingCount ? "" : "disabled"} title="按不可变原片坐标批量采纳所有安全裁剪、人声温和提速与高光前置（跳过重抽与锁定人声项，支持 ⌘Z 撤销）">
-          ✦ 一键采纳安全项 (${safePendingCount})
-        </button>
-      </div>
-      <div class="te-score-grid">
-        <div class="te-score-card"><small>综合</small><strong>${rev.overallScore}</strong></div>
-        <div class="te-score-card"><small>2s 钩子</small><strong>${rev.hook2sScore}</strong></div>
-        <div class="te-score-card"><small>5s 留存</small><strong>${rev.hook5sScore}</strong></div>
-      </div>
-      ${isStale ? `<div class="te-stale-note">时间轴已在审片后修改，部分标注位置可能偏移；完成后可重新审片复核。</div>` : ""}
-      <div class="te-review-summary">${e(rev.summary)}${verdictLines}</div>
-      <div class="te-filter-row">${filterButtons}</div>
-      <div class="te-issue-list">${listHtml}</div>
+      <div class="te-section-head"><span>画布已采用镜头 (${adopted.length}/${plan.shotPlan.length})</span><button type="button" class="te-btn" data-te-upload-video style="height:24px;padding:0 8px;font-size:11px;">+ 导入本地视频</button></div>
+      <div class="te-media-grid">${cardsHtml}</div>
+      <div class="te-section-head"><span>背景音乐 (BGM)</span></div>
+      ${bgmHtml}
     `;
   }
 
@@ -788,57 +708,6 @@ export function mountTimelineEditor(container, {
     const head = $("[data-te-inspector-head]");
     const body = $("[data-te-inspector-body]");
     const layout = computeTimelineLayout(timeline.clips);
-
-    if (selectedTrack === "issue" && selectedIssueId && timeline.review?.issues) {
-      const issue = timeline.review.issues.find((i) => i.id === selectedIssueId);
-      if (issue) {
-        const meta = TIMELINE_AI_ACTIONS[issue.action] || TIMELINE_AI_ACTIONS.trim;
-        const colorCls = COLOR_CLASS[meta.colorName] || "te-color-red";
-        const live = resolveIssueLiveRange(timeline.clips, issue);
-        const startDisp = live ? live.timelineStart : issue.timelineStart;
-        const endDisp = live ? live.timelineEnd : issue.timelineEnd;
-        const ctaText = issue.speechProtected
-          ? "⚠ 含人物人声 · 请试听后手动微调"
-          : issue.action === "replace"
-            ? `回画布重抽 ${issue.shotId}`
-            : issue.action === "speed"
-              ? `一键应用 ${issue.recommendedSpeed || 1.22}x 提速`
-              : meta.ctaLabel;
-        const speechBanner = issue.speechGuardNote
-          ? `<div class="te-detail-box" style="border-color:${issue.speechProtected ? "rgba(246,196,69,0.55)" : "rgba(69,212,138,0.45)"};background:${issue.speechProtected ? "rgba(246,196,69,0.12)" : "rgba(69,212,138,0.1)"};">
-              <h4 style="color:${issue.speechProtected ? "#ffd98a" : "#7de6b0"};">${issue.speechProtected ? "⚠ 人声保护已拦截自动裁剪" : "🛡 人声保护已自动微调区间"}</h4>
-              <p>${e(issue.speechGuardNote)}</p>
-            </div>`
-          : "";
-        head.innerHTML = `<span>AI 剪辑建议 · ${e(issue.id)}</span><button type="button" class="te-btn te-btn-ghost" data-te-back-clip style="height:24px;padding:0 6px;">片段属性</button>`;
-        body.innerHTML = `
-          <div class="${colorCls}">
-            <div style="display:flex;align-items:center;gap:6px;margin-bottom:8px;">
-              <span class="te-action-pill" style="font-size:11px;padding:2px 8px;">${e(meta.label)}</span>
-              <span class="te-save-badge">${e(SEVERITY_LABELS[issue.severity] || issue.severity)}</span>
-              <span class="te-issue-time" style="margin-left:auto;">${e(issue.shotId)} · ${formatShortSec(startDisp)}–${formatShortSec(endDisp)}</span>
-            </div>
-            <h3 style="margin:0 0 10px;font-size:14px;line-height:1.4;">${e(issue.title)}</h3>
-            ${speechBanner}
-            <div class="te-detail-box"><h4>画面 / 声音证据</h4><p>${e(issue.observation || "—")}</p></div>
-            <div class="te-detail-box"><h4>为什么影响完播率</h4><p>${e(issue.reason || "—")}</p></div>
-            <div class="te-detail-box"><h4>可执行建议</h4><p>${e(issue.suggestion || "—")}</p></div>
-            <div class="te-action-stack">
-              <button type="button" class="te-btn ${issue.action === "replace" ? "te-btn-accent" : "te-btn-primary"}" data-te-apply-issue="${e(issue.id)}" style="height:34px;" ${(issue.status === "applied" && issue.action !== "replace") || issue.speechProtected ? "disabled" : ""}>
-                ${issue.status === "applied" && issue.action !== "replace" ? "✓ 已应用" : e(ctaText)}
-              </button>
-              <div class="te-action-row">
-                <button type="button" class="te-btn" data-te-preview-issue="${e(issue.id)}" style="flex:1;">▶ 试看该段</button>
-                <button type="button" class="te-btn te-btn-ghost" data-te-toggle-ignore="${e(issue.id)}" style="flex:1;">
-                  ${issue.status === "ignored" ? "恢复标注" : "忽略此条"}
-                </button>
-              </div>
-            </div>
-          </div>
-        `;
-        return;
-      }
-    }
 
     if (selectedTrack === "bgm" && timeline.bgm) {
       const bgm = timeline.bgm;
@@ -848,7 +717,7 @@ export function mountTimelineEditor(container, {
             <span>🔇 ${formatShortSec(d.start)}–${formatShortSec(d.end)} · ${e(d.label)}</span>
             <button type="button" class="te-btn te-btn-ghost" data-te-del-duck="${e(d.id)}" style="height:22px;padding:0 5px;">×</button>
           </div>`).join("")
-        : `<div style="font-size:11px;color:var(--te-muted);margin-bottom:8px;">暂无静音留白点。可点击下方按钮或采纳 AI 绿色标注一键添加。</div>`;
+        : `<div style="font-size:11px;color:var(--te-muted);margin-bottom:8px;">暂无静音留白点。可点击下方按钮在播放头处添加。</div>`;
 
       body.innerHTML = `
         <div class="te-detail-box"><h4>当前音乐</h4><p>🎵 ${e(bgm.name)}（${formatShortSec(bgm.duration)}）</p></div>
@@ -884,7 +753,7 @@ export function mountTimelineEditor(container, {
     const clip = layout.clips.find((c) => c.id === selectedClipId) || layout.clips[0];
     if (!clip) {
       head.innerHTML = `<span>属性检查器</span>`;
-      body.innerHTML = `<div class="te-review-summary">点击时间轴上的视频片段、BGM 音轨或 AI 彩色标注即可查看和调整属性。</div>`;
+      body.innerHTML = `<div class="te-note-box">点击时间轴上的视频片段或 BGM 音轨即可查看和调整属性。</div>`;
       return;
     }
     selectedClipId = clip.id;
@@ -980,9 +849,6 @@ export function mountTimelineEditor(container, {
       ticks.push(`<div class="te-ruler-tick" style="left:${Math.round(s * pxPerSec)}px">${s}s</div>`);
     }
 
-    // Project AI issues onto clips
-    const issuesByClip = projectIssuesOntoClips(timeline.clips, timeline.review?.issues || []);
-
     const clipsHtml = layout.clips.map((clip, idx) => {
       const leftPx = Math.round(clip.timelineStart * pxPerSec);
       const rightPx = Math.round(clip.timelineEnd * pxPerSec);
@@ -991,17 +857,6 @@ export function mountTimelineEditor(container, {
       const stripHtml = frames.length
         ? `<div class="te-clip-strip" data-te-strip-url="${e(clip.url)}">${frames.map((src) => `<img src="${src}" alt="">`).join("")}</div>`
         : `<div class="te-clip-strip" data-te-strip-url="${e(clip.url)}"></div>`;
-      const bands = (issuesByClip.get(clip.id) || []).map((b) => {
-        const meta = TIMELINE_AI_ACTIONS[b.issue.action] || TIMELINE_AI_ACTIONS.trim;
-        const colorCls = COLOR_CLASS[b.colorName] || "te-color-red";
-        const sel = selectedTrack === "issue" && selectedIssueId === b.issue.id;
-        return `<div class="te-ai-band ${colorCls} ${sel ? "is-selected" : ""} ${b.issue.status === "applied" ? "is-applied" : ""}"
-          data-te-band-issue="${e(b.issue.id)}"
-          style="left:${b.leftPct}%;width:${b.widthPct}%;"
-          title="${e(meta.shortLabel)}：${e(b.issue.title)} (${formatShortSec(b.overlapStart)}–${formatShortSec(b.overlapEnd)})">
-          <span class="te-ai-band-tag">${e(meta.shortLabel)}</span>
-        </div>`;
-      }).join("");
 
       const selected = selectedTrack === "video" && selectedClipId === clip.id;
       return `<div class="te-clip ${selected ? "is-selected" : ""} ${clip.isHookCopy ? "is-hook-copy" : ""}"
@@ -1009,7 +864,6 @@ export function mountTimelineEditor(container, {
         style="left:${leftPx}px;width:${widthPx}px">
         ${stripHtml}
         <span class="te-clip-label">${e(clip.label)} <small>${formatShortSec(clip.effectiveDuration)}${clip.speed !== 1 ? ` · ${clip.speed}x` : ""}</small></span>
-        ${bands}
         <div class="te-trim-handle left" draggable="false" data-te-trim-drag="left" data-te-trim-clip="${e(clip.id)}" title="拖动调整起点"></div>
         <div class="te-trim-handle right" draggable="false" data-te-trim-drag="right" data-te-trim-clip="${e(clip.id)}" title="拖动调整终点"></div>
       </div>`;
@@ -1097,24 +951,6 @@ export function mountTimelineEditor(container, {
     $("[data-te-player-clip]").textContent = hit
       ? `当前片段：${hit.clip.label}（${formatShortSec(hit.clip.effectiveDuration)} · ${hit.clip.speed}x）`
       : "暂无片段";
-
-    // Active AI issue callout over player (uses LIVE resolved coordinates after any earlier edits)
-    const callout = $("[data-te-callout]");
-    const activeIssue = (timeline.review?.issues || []).find((i) => {
-      if (i.status === "ignored") return false;
-      const live = resolveIssueLiveRange(timeline.clips, i);
-      if (!live || live.outOfVisibleTrim) return false;
-      return playhead >= live.timelineStart && playhead <= live.timelineEnd;
-    });
-    if (activeIssue) {
-      const meta = TIMELINE_AI_ACTIONS[activeIssue.action] || TIMELINE_AI_ACTIONS.trim;
-      callout.hidden = false;
-      callout.className = `te-stage-callout ${COLOR_CLASS[meta.colorName] || "te-color-red"}`;
-      callout.dataset.teSelectIssue = activeIssue.id;
-      callout.innerHTML = `<span class="te-action-pill">${e(meta.shortLabel)}</span><span>${e(activeIssue.title)}</span>`;
-    } else {
-      callout.hidden = true;
-    }
   }
 
   function syncMediaToPlayhead(forceSeek = false) {
@@ -1262,69 +1098,26 @@ export function mountTimelineEditor(container, {
     updatePlayheadUi();
   }
 
-  // Run real Gemini AI review
-  async function triggerAiReview() {
-    if (reviewBusy || !timeline.clips.length) return;
-    stopPlayback();
-    reviewBusy = true;
-    reviewElapsed = 0;
-    leftTab = "ai";
-    showToast("正在拼接当前时间轴并交由 Gemini 4 全片审片（约 30–100 秒）…", "info");
-    renderAll();
-    clearInterval(reviewTimer);
-    reviewTimer = setInterval(() => {
-      reviewElapsed += 1;
-      updateTopbar();
-    }, 1000);
-    try {
-      const modelInfo = getReviewModelInfo();
-      const res = await timelineApi("review", {
-        ...basePayload(),
-        clips: timeline.clips,
-        bgm: timeline.bgm,
-        platforms: selectedPlatforms,
-        modelOverrides: modelInfo.overrides || {}
-      });
-      if (disposed) return;
-      if (res.clips?.length) applyProbedDurations(res.clips, { saveIfChanged: false });
-      timeline = { ...cloneTimeline(timeline), review: res.review };
-      const firstIssue = res.review?.issues?.[0];
-      if (firstIssue) {
-        selectedIssueId = firstIssue.id;
-        selectedTrack = "issue";
-        seekTo(firstIssue.timelineStart);
-      }
-      saveState = "已保存";
-      dirtyForSave = false;
-      showToast(`AI 审片完成（${res.model} · ${res.elapsedSec}s），共标出 ${res.review?.issues?.length || 0} 处可优化时间段。`, "ok");
-    } catch (err) {
-      if (disposed) return;
-      showToast(`AI 审片失败：${err.message}`, "error");
-    } finally {
-      clearInterval(reviewTimer);
-      reviewBusy = false;
-      if (!disposed) renderAll();
-    }
-  }
-
   async function triggerExport() {
     if (exportBusy || !timeline.clips.length) return;
     stopPlayback();
     exportBusy = true;
-    showToast("正在通过 FFmpeg 渲染 1080p MP4 成片…", "info");
+    const spec = currentExportSpec();
+    showToast(`正在通过 FFmpeg 渲染 ${spec.label}（${spec.width}×${spec.height}）MP4 成片…`, "info");
     updateTopbar();
     try {
       const res = await timelineApi("export", {
         ...basePayload(),
         clips: timeline.clips,
-        bgm: timeline.bgm
+        bgm: timeline.bgm,
+        resolution: exportResolution
       });
       if (disposed) return;
       if (res.clips?.length) applyProbedDurations(res.clips, { saveIfChanged: false });
       timeline = { ...cloneTimeline(timeline), lastExport: res.export };
       saveState = "已保存";
       dirtyForSave = false;
-      showToast(`导出完成：${res.export.filename}（${formatShortSec(res.export.durationSeconds)} · ${(res.export.sizeBytes / 1024 / 1024).toFixed(1)} MB）`, "ok");
+      showToast(`导出完成：${res.export.filename}（${res.export.width}×${res.export.height} · ${formatShortSec(res.export.durationSeconds)} · ${(res.export.sizeBytes / 1024 / 1024).toFixed(1)} MB）`, "ok");
     } catch (err) {
       if (disposed) return;
       showToast(`导出失败：${err.message}`, "error");
@@ -1336,7 +1129,7 @@ export function mountTimelineEditor(container, {
 
   // Event delegation
   container.addEventListener("click", async (ev) => {
-    const btn = ev.target.closest("button,[data-te-band-issue],[data-te-clip-id],[data-te-select-bgm],[data-te-jump-shot]");
+    const btn = ev.target.closest("button,[data-te-clip-id],[data-te-select-bgm],[data-te-jump-shot]");
     if (!btn) return;
     const d = btn.dataset;
 
@@ -1346,17 +1139,13 @@ export function mountTimelineEditor(container, {
     if ("teResetClips" in d) {
       stopPlayback();
       const fresh = buildInitialTimeline(getAdoptedShots());
-      // Preserve probed source durations where URLs match, keep BGM & reset review issue applied flags to pending
+      // Preserve probed source durations where URLs match and keep BGM
       const durMap = new Map(timeline.clips.map((c) => [c.url, c.sourceDuration]));
       fresh.clips = fresh.clips.map((c) => {
         const dSec = durMap.get(c.url);
         return dSec ? { ...c, sourceDuration: dSec, trimStart: 0, trimEnd: dSec } : c;
       });
       fresh.bgm = timeline.bgm ? cloneTimeline(timeline).bgm : null;
-      if (timeline.review) {
-        fresh.review = structuredClone(timeline.review);
-        fresh.review.issues = (fresh.review.issues || []).map((iss) => ({ ...iss, status: "pending" }));
-      }
       fresh.lastExport = null;
       selectedClipId = fresh.clips[0]?.id || "";
       selectedTrack = "video";
@@ -1366,8 +1155,6 @@ export function mountTimelineEditor(container, {
       showToast("已恢复为画布未裁剪原片顺序（可随时 ⌘Z 撤销）。", "ok");
       return;
     }
-    if ("teModel" in d) return openModelSettings?.();
-    if ("teRunReview" in d) return void triggerAiReview();
     if ("teExport" in d) return void triggerExport();
     if ("teDismissToast" in d) return showToast("");
 
@@ -1385,19 +1172,6 @@ export function mountTimelineEditor(container, {
       renderBanners();
       return;
     }
-
-    if ("teLeftTab" in d) { leftTab = d.teLeftTab; renderLeftPane(); return; }
-    if ("tePlatform" in d) {
-      const id = d.tePlatform;
-      if (selectedPlatforms.includes(id)) {
-        if (selectedPlatforms.length > 1) selectedPlatforms = selectedPlatforms.filter((p) => p !== id);
-      } else {
-        selectedPlatforms = [...selectedPlatforms, id];
-      }
-      renderLeftPane();
-      return;
-    }
-    if ("teFilter" in d) { issueFilter = d.teFilter; renderLeftPane(); return; }
 
     if ("tePlay" in d) { playing ? stopPlayback() : startPlayback(); return; }
     if ("teJumpStart" in d) { seekTo(0); return; }
@@ -1472,17 +1246,6 @@ export function mountTimelineEditor(container, {
       return;
     }
 
-    if ("teApplyAllSafe" in d) {
-      stopPlayback();
-      const res = applyAllSafeAiIssues(timeline);
-      if (!res.appliedCount) {
-        return showToast("当前没有可一键应用的安全建议（穿帮重抽或含人声锁定项需手动处理）。", "info");
-      }
-      pushMutation(res.timeline);
-      showToast(`已一键采纳 ${res.appliedCount} 条安全优化${res.skippedCount ? `（跳过 ${res.skippedCount} 条需重抽/人声保护项）` : ""}，可随时 ⌘Z 撤销。`, "ok");
-      return;
-    }
-
     if ("teRemoveBgm" in d) {
       const next = cloneTimeline(timeline);
       next.bgm = null;
@@ -1512,60 +1275,6 @@ export function mountTimelineEditor(container, {
 
     if ("teDelDuck" in d) {
       pushMutation(removeBgmDuckRange(timeline, d.teDelDuck));
-      return;
-    }
-
-    if ("teBandIssue" in d || "teSelectIssue" in d) {
-      const id = d.teBandIssue || d.teSelectIssue;
-      const issue = (timeline.review?.issues || []).find((i) => i.id === id);
-      if (!issue) return;
-      selectedIssueId = issue.id;
-      selectedTrack = "issue";
-      leftTab = "ai";
-      const live = resolveIssueLiveRange(timeline.clips, issue);
-      seekTo(live ? live.timelineStart : issue.timelineStart);
-      renderLeftPane();
-      renderInspector();
-      renderTimelineTracks();
-      return;
-    }
-
-    if ("teBackClip" in d) {
-      selectedTrack = "video";
-      renderInspector();
-      renderTimelineTracks();
-      return;
-    }
-
-    if ("tePreviewIssue" in d) {
-      const issue = (timeline.review?.issues || []).find((i) => i.id === d.tePreviewIssue);
-      if (!issue) return;
-      const live = resolveIssueLiveRange(timeline.clips, issue);
-      seekTo(live ? live.timelineStart : issue.timelineStart);
-      startPlayback();
-      return;
-    }
-
-    if ("teToggleIgnore" in d) {
-      const issue = (timeline.review?.issues || []).find((i) => i.id === d.teToggleIgnore);
-      if (!issue) return;
-      const nextStatus = issue.status === "ignored" ? "pending" : "ignored";
-      pushMutation(setAiIssueStatus(timeline, issue.id, nextStatus));
-      return;
-    }
-
-    if ("teApplyIssue" in d) {
-      const outcome = applyAiIssueToTimeline(timeline, d.teApplyIssue);
-      if (outcome.jumpToShotId) {
-        stopPlayback();
-        showToast(outcome.message, "info");
-        jumpToCanvasShot?.(outcome.jumpToShotId);
-        return;
-      }
-      if (!outcome.applied) return showToast(outcome.message, "error");
-      if (outcome.selectedClipId) selectedClipId = outcome.selectedClipId;
-      pushMutation(outcome.timeline);
-      showToast(outcome.message, "ok");
       return;
     }
 
@@ -1697,10 +1406,16 @@ export function mountTimelineEditor(container, {
     }
   });
 
-  // Inspector commit (change) — commits number fields, checkboxes, and range slider releases cleanly
+  // Inspector commit (change) — commits number fields, checkboxes, select controls, and range slider releases cleanly
   container.addEventListener("change", (ev) => {
     const el = ev.target;
     const d = el.dataset;
+    if ("teExportRes" in d) {
+      exportResolution = normalizeTimelineExportResolution(el.value);
+      saveExportResolution(exportResolution);
+      updateTopbar();
+      return;
+    }
     if ("teTrimStart" in d || "teTrimEnd" in d || "teClipVol" in d || "teBgmVol" in d) {
       commitLiveInspectorMutation();
       return;
@@ -1775,6 +1490,12 @@ export function mountTimelineEditor(container, {
       const dataUrl = await readFileAsDataUrl(file);
       const res = await timelineApi("upload-video", { ...basePayload(), filename: file.name, dataUrl });
       if (disposed) return;
+      if (res.clip?.url && Number(res.clip.width) > 0 && Number(res.clip.height) > 0) {
+        probedDimsCache.set(res.clip.url, { width: Number(res.clip.width), height: Number(res.clip.height) });
+      }
+      if (res.clip?.url && Number(res.clip.sourceDuration) > 0) {
+        probedDurationCache.set(res.clip.url, Number(res.clip.sourceDuration));
+      }
       const { timeline: next, createdClipId } = appendShotClip(timeline, {
         shotId: res.clip.shotId,
         url: res.clip.url,
@@ -1990,6 +1711,13 @@ export function mountTimelineEditor(container, {
   videoEl.addEventListener("loadedmetadata", () => {
     if (videoEl.videoWidth) {
       $("[data-te-player-dims]").textContent = `${videoEl.videoWidth}×${videoEl.videoHeight}`;
+      if (activeClipUrl && videoEl.videoHeight) {
+        const prev = probedDimsCache.get(activeClipUrl);
+        if (!prev || prev.width !== videoEl.videoWidth || prev.height !== videoEl.videoHeight) {
+          probedDimsCache.set(activeClipUrl, { width: videoEl.videoWidth, height: videoEl.videoHeight });
+          updateTopbar();
+        }
+      }
     }
     if (pendingVideoSeek !== null) {
       const target = pendingVideoSeek;
@@ -2076,15 +1804,11 @@ export function mountTimelineEditor(container, {
       if (dirtyForSave) void saveNow();
       container.hidden = true;
     },
-    refreshModelInfo() {
-      updateTopbar();
-    },
     dispose() {
       disposed = true;
       activeDragCleanup?.();
       stopPlayback();
       clearTimeout(saveTimer);
-      clearInterval(reviewTimer);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("pagehide", onPageHide);
     }

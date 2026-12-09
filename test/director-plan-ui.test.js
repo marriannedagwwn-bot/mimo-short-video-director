@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import { loadAppUi } from "./helpers/app-ui-harness.js";
 import { computeDraftDiffModel, parseDraftScriptSections, renderDraftDiffHtml, renderDraftScriptHtml } from "../public/director-plan-draft-canvas.js";
 import { normalizeDirectorPlanDraftInput } from "../public/director-plan-state.js";
+import { summarizeDirectorPlanSheetTrigger } from "../public/director-plan-ui.js";
 
 // 故事规划助手（2026-11-29）UI 集成验证：
 // 1. 顶栏与分镜画布去掉重复的「导演助手」按钮，改由右下角悬浮气泡打开居中大弹窗；
@@ -961,4 +962,103 @@ test("成稿画布与划词引用：分场解析、初稿/精修对比 Diff、�
   await app.requestDirectorPlanDraftNow({ draftFormat: "sceneScript", revisionInstruction: inlineInstruction });
   assert.equal(app.directorPlan.draftQuotes.length, 0);
   assert.equal(app.directorPlan.draftViewMode, "read");
+});
+
+test("小屏响应规范：顶栏更多菜单/策划单抽屉入口与成稿吸底送拍条协同同步", async () => {
+  const html = await fs.readFile(new URL("../public/index.html", import.meta.url), "utf8");
+  for (const id of [
+    "directorAgentModal",
+    "directorPlanMobileSheetBtn",
+    "directorPlanMobileSheetLabel",
+    "directorPlanMoreWrap",
+    "directorPlanMoreBtn",
+    "directorPlanMoreMenu",
+    "directorPlanSheetBackdrop"
+  ]) {
+    assert.match(html, new RegExp(`id="${id}"`, "u"), `index.html 缺少小屏挂载点 #${id}`);
+  }
+
+  assert.deepEqual(
+    summarizeDirectorPlanSheetTrigger({ planState: { confirmed: [], openTopics: [] }, draft: null }),
+    { label: "策划单 0/3", tone: "idle", hasDraft: false }
+  );
+  assert.deepEqual(
+    summarizeDirectorPlanSheetTrigger({
+      planState: { confirmed: [{ id: "c1" }, { id: "c2" }], openTopics: ["节奏", "反转"] },
+      draft: null
+    }),
+    { label: "策划单 2/4", tone: "progress", hasDraft: false }
+  );
+  assert.deepEqual(
+    summarizeDirectorPlanSheetTrigger({
+      planState: { confirmed: [{ id: "c1" }], openTopics: [] },
+      draft: { title: "已有成稿", storyText: "正文" }
+    }),
+    { label: "查看成稿", tone: "ready", hasDraft: true }
+  );
+
+  const stub = stubFetch({
+    "/api/director-agent/plan/draft": () => ({
+      ok: true,
+      result: {
+        draft: {
+          title: "阳台绷带奇案",
+          storyText: "第 1 场 内 阳台 0-10秒\n刃站在晾衣架前皱眉。\n银狼：「别看了，我真没拿。」",
+          estimatedSeconds: 45,
+          dialogueLines: [{ speaker: "银狼", line: "别看了，我真没拿。" }],
+          aiFilledDetails: ["补齐阳台阳光细节"],
+          notes: [],
+          suggestedFixedCharacter: "刃（冷面剑客）",
+          suggestedVertical: "星铁反差轻喜剧",
+          finalReview: {
+            summary: "五维检查全部通过",
+            revisedCount: 0,
+            auditItems: [
+              { dimension: "人设与口癖", status: "passed", finding: "", action: "" },
+              { dimension: "空间防穿帮", status: "passed", finding: "", action: "" }
+            ]
+          }
+        }
+      },
+      usage: { calls: 1, promptTokens: 100, completionTokens: 120, totalTokens: 220 }
+    })
+  });
+  const app = await loadAppUi({ fetch: stub.fetch, confirm: () => true });
+  app.browserWorkspaceForTest.adopt({ id: "ws-mobile-ui", generation: 1 });
+  app.setSourceLoadingForTest(false);
+  app.setDirectorAgentStartedForTest(true);
+  app.elements.fixedCharacter.value = "刃（冷面剑客）";
+  app.elements.vertical.value = "星铁反差轻喜剧";
+  app.directorPlan.adoptTopicToPlan({
+    title: "阳台绷带奇案",
+    tagline: "白绷带莫名失踪，刃顺藤摸瓜找到银狼",
+    openingHook: "晾衣架空了",
+    coreConflict: "审问嫌疑人",
+    endingTwist: "银狼拿掌机换绷带",
+    cast: ["刃", "银狼"],
+    estimatedSeconds: 45,
+    narrativeMode: "dramatic"
+  });
+
+  // 规划态未进成稿，modal 不带 is-in-draft，策划单胶囊显示已拍板进度
+  app.renderDirectorPlan();
+  assert.equal(app.elements.directorAgentModal.classList.contains("is-in-draft"), false);
+  assert.match(app.elements.directorPlanMobileSheetLabel.textContent, /^策划单 \d+\/\d+$/u);
+
+  // 生成成稿进入成稿审阅态：modal 标上 is-in-draft，渲染吸底条、SLATE 抽屉与纸张内紧凑工具
+  await app.requestDirectorPlanDraftNow({ draftFormat: "sceneScript" });
+  assert.equal(app.elements.directorAgentModal.classList.contains("is-in-draft"), true);
+  const draftHtml = app.elements.directorPlanDraftView.innerHTML;
+  assert.match(draftHtml, /dp-draft-sticky-bar/u);
+  assert.match(draftHtml, /data-dp-toggle-draft-sheet/u);
+  assert.match(draftHtml, /排雷 0\/2 · 台词 1/u);
+  assert.match(draftHtml, /dp-sticky-cta" data-dp-adopt="start"/u);
+  assert.match(draftHtml, /data-dp-close-draft-sheet/u);
+  assert.match(draftHtml, /dp-paper-mobile-tools/u);
+
+  // 切回规划态：is-in-draft 移除，策划单入口切为「查看成稿」
+  app.directorPlan.setViewMode("plan");
+  app.renderDirectorPlan();
+  assert.equal(app.elements.directorAgentModal.classList.contains("is-in-draft"), false);
+  assert.equal(app.elements.directorPlanMobileSheetLabel.textContent, "查看成稿");
 });

@@ -56,8 +56,7 @@ export const GEMINI_4_STAGE_DEFAULTS = Object.freeze({
   animationPlan: Object.freeze({ model: "gemini-4-neon", thinkingLevel: "high" }),
   storyboardEditorial: Object.freeze({ model: "gemini-4-hydrogen", thinkingLevel: "high" }),
   shotVideoPrompt: Object.freeze({ model: "gemini-4-hydrogen", thinkingLevel: "medium" }),
-  shotVideoPromptReview: Object.freeze({ model: "gemini-4-hydrogen", thinkingLevel: "medium" }),
-  timelineReview: Object.freeze({ model: "gemini-4-hydrogen", thinkingLevel: "high" })
+  shotVideoPromptReview: Object.freeze({ model: "gemini-4-hydrogen", thinkingLevel: "medium" })
 });
 
 const THINKING_LEVEL_LABELS = Object.freeze({

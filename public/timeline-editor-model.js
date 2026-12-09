@@ -6,51 +6,58 @@ export const TIMELINE_MIN_CLIP_DURATION = 0.25;
 export const TIMELINE_MIN_SPEED = 0.5;
 export const TIMELINE_MAX_SPEED = 2.0;
 
-export const TIMELINE_AI_ACTIONS = Object.freeze({
-  trim: Object.freeze({
-    id: "trim",
-    label: "删减 / 裁剪",
-    shortLabel: "删减",
-    colorName: "red",
-    ctaLabel: "一键裁剪该段"
-  }),
-  replace: Object.freeze({
-    id: "replace",
-    label: "替换 / 重抽",
-    shortLabel: "替换",
-    colorName: "yellow",
-    ctaLabel: "回画布重抽"
-  }),
-  hook: Object.freeze({
-    id: "hook",
-    label: "高光前置",
-    shortLabel: "高光前置",
-    colorName: "purple",
-    ctaLabel: "一键复制到片头"
-  }),
-  speed: Object.freeze({
-    id: "speed",
-    label: "提速压缩",
-    shortLabel: "变速",
-    colorName: "blue",
-    ctaLabel: "一键应用 1.25x 提速"
-  }),
-  audio: Object.freeze({
-    id: "audio",
-    label: "音效 / 留白",
-    shortLabel: "音效留白",
-    colorName: "green",
-    ctaLabel: "一键添加 BGM 静音留白"
-  })
+export const TIMELINE_EXPORT_RESOLUTION_SPECS = Object.freeze({
+  "1080p": Object.freeze({ id: "1080p", label: "1080P", longEdge: 1920, shortEdge: 1080, videoBitrate: "12000k" }),
+  "2k": Object.freeze({ id: "2k", label: "2K", longEdge: 2560, shortEdge: 1440, videoBitrate: "20000k" }),
+  "4k": Object.freeze({ id: "4k", label: "4K", longEdge: 3840, shortEdge: 2160, videoBitrate: "35000k" })
 });
 
-export const TIMELINE_AI_ACTION_IDS = Object.freeze(Object.keys(TIMELINE_AI_ACTIONS));
-export const TIMELINE_AI_SEVERITIES = Object.freeze(["high", "medium", "low"]);
-export const TIMELINE_PLATFORMS = Object.freeze([
-  { id: "douyin", label: "抖音" },
-  { id: "bilibili", label: "B 站" },
-  { id: "xiaohongshu", label: "小红书" }
+export const TIMELINE_EXPORT_RESOLUTION_CHOICES = Object.freeze([
+  Object.freeze({ id: "auto", label: "自动（跟随素材）" }),
+  TIMELINE_EXPORT_RESOLUTION_SPECS["1080p"],
+  TIMELINE_EXPORT_RESOLUTION_SPECS["2k"],
+  TIMELINE_EXPORT_RESOLUTION_SPECS["4k"]
 ]);
+
+export function normalizeTimelineExportResolution(raw = "auto", { strict = false } = {}) {
+  const text = String(raw ?? "").trim().toLowerCase();
+  if (!text || text === "auto") return "auto";
+  if (Object.hasOwn(TIMELINE_EXPORT_RESOLUTION_SPECS, text)) return text;
+  if (strict) {
+    throw new RangeError(`不支持的导出分辨率：${raw}（仅支持 auto / 1080p / 2k / 4k）`);
+  }
+  return "auto";
+}
+
+export function inferTimelineSourceResolution(clips = []) {
+  let maxLongEdge = 0;
+  for (const clip of clips || []) {
+    const w = Number(clip?.width) || 0;
+    const h = Number(clip?.height) || 0;
+    const longEdge = Math.max(w, h);
+    if (longEdge > maxLongEdge) maxLongEdge = longEdge;
+  }
+  if (maxLongEdge > 3000) return "4k";
+  if (maxLongEdge > 2000) return "2k";
+  return "1080p";
+}
+
+export function resolveTimelineExportSpec({ resolution = "auto", clips = [], targetAspectRatio = "" } = {}) {
+  const requested = normalizeTimelineExportResolution(resolution, { strict: true });
+  const resolvedId = requested === "auto" ? inferTimelineSourceResolution(clips) : requested;
+  const spec = TIMELINE_EXPORT_RESOLUTION_SPECS[resolvedId];
+  const aspect = String(targetAspectRatio || "").trim();
+  const firstWithDims = (clips || []).find((c) => Number(c?.width) > 0 && Number(c?.height) > 0) || {};
+  const portrait = aspect === "9:16" || (aspect !== "16:9" && Number(firstWithDims.height) > Number(firstWithDims.width));
+  return {
+    requested,
+    resolution: spec.id,
+    label: spec.label,
+    width: portrait ? spec.shortEdge : spec.longEdge,
+    height: portrait ? spec.longEdge : spec.shortEdge,
+    videoBitrate: spec.videoBitrate
+  };
+}
 
 export function roundSec(value) {
   const num = Number(value);
@@ -185,7 +192,6 @@ export function buildInitialTimeline(adoptedShots = []) {
     schema: TIMELINE_SCHEMA_VERSION,
     clips,
     bgm: null,
-    review: null,
     lastExport: null
   };
 }
@@ -195,7 +201,6 @@ export function cloneTimeline(timeline) {
     schema: TIMELINE_SCHEMA_VERSION,
     clips: Array.isArray(timeline?.clips) ? timeline.clips.map((c, i) => normalizeClip(c, i)) : [],
     bgm: normalizeBgm(timeline?.bgm),
-    review: timeline?.review ? structuredClone(timeline.review) : null,
     lastExport: timeline?.lastExport ? structuredClone(timeline.lastExport) : null
   });
 }
@@ -494,200 +499,9 @@ export function duplicateSegmentToFront(timeline, sourceClipId, { localStart, lo
   return { timeline: next, createdClipId };
 }
 
-// Resolve an issue's authoritative source-media coordinates [sourceStart, sourceEnd]
-// so earlier trims, speed changes, or hook insertions NEVER drift downstream AI issues.
-export function resolveIssueSourceRange(issue, fallbackClip = null) {
-  if (!issue) return null;
-  if (Number.isFinite(Number(issue.sourceStart)) && Number.isFinite(Number(issue.sourceEnd)) && Number(issue.sourceEnd) > Number(issue.sourceStart)) {
-    return { sourceStart: roundSec(issue.sourceStart), sourceEnd: roundSec(issue.sourceEnd) };
-  }
-  if (Number.isFinite(Number(issue.shotLocalStart)) && Number.isFinite(Number(issue.shotLocalEnd)) && Number(issue.shotLocalEnd) > Number(issue.shotLocalStart)) {
-    return { sourceStart: roundSec(issue.shotLocalStart), sourceEnd: roundSec(issue.shotLocalEnd) };
-  }
-  if (fallbackClip && Number.isFinite(Number(issue.timelineStart)) && Number.isFinite(Number(issue.timelineEnd))) {
-    const start = clamp(roundSec(fallbackClip.trimStart + Math.max(0, Number(issue.timelineStart) - fallbackClip.timelineStart) * fallbackClip.speed), 0, fallbackClip.sourceDuration);
-    const end = clamp(roundSec(fallbackClip.trimStart + Math.max(0, Number(issue.timelineEnd) - fallbackClip.timelineStart) * fallbackClip.speed), start, fallbackClip.sourceDuration);
-    if (end > start) return { sourceStart: start, sourceEnd: end };
-  }
-  return null;
-}
-
-// Map an AI issue onto its LIVE current clip and timelineStart..timelineEnd after any prior edits.
-export function resolveIssueLiveRange(clips = [], issue) {
-  if (!issue) return null;
-  const layout = computeTimelineLayout(clips);
-  const candidates = layout.clips.filter((c) => {
-    if (issue.clipId && c.id === issue.clipId) return true;
-    return c.shotId === issue.shotId && !c.isHookCopy;
-  });
-  const ordered = [
-    ...candidates.filter((c) => c.id === issue.clipId),
-    ...candidates.filter((c) => c.id !== issue.clipId)
-  ];
-  const src = resolveIssueSourceRange(issue, ordered[0] || null);
-  if (src) {
-    for (const clip of ordered) {
-      const ovStart = Math.max(clip.trimStart, src.sourceStart);
-      const ovEnd = Math.min(clip.trimEnd, src.sourceEnd);
-      if (ovEnd - ovStart >= 0.05) {
-        const timelineStart = roundSec(clip.timelineStart + (ovStart - clip.trimStart) / clip.speed);
-        const timelineEnd = roundSec(clip.timelineStart + (ovEnd - clip.trimStart) / clip.speed);
-        return {
-          clip,
-          sourceStart: roundSec(ovStart),
-          sourceEnd: roundSec(ovEnd),
-          timelineStart,
-          timelineEnd
-        };
-      }
-    }
-  }
-  // Fallback when clip was already trimmed away or only global timeline coords exist
-  const fallbackClip = ordered[0] || layout.clips.find((c) => c.shotId === issue.shotId) || null;
-  return {
-    clip: fallbackClip,
-    sourceStart: src?.sourceStart ?? 0,
-    sourceEnd: src?.sourceEnd ?? 0,
-    timelineStart: roundSec(fallbackClip ? clamp(issue.timelineStart, fallbackClip.timelineStart, fallbackClip.timelineEnd) : issue.timelineStart),
-    timelineEnd: roundSec(fallbackClip ? clamp(issue.timelineEnd, fallbackClip.timelineStart, fallbackClip.timelineEnd) : issue.timelineEnd),
-    outOfVisibleTrim: Boolean(src && ordered.length > 0)
-  };
-}
-
-// Deterministic speech-safety guard for AI "trim" issues:
-// Ensures automated trimming NEVER slices through character dialogue, vocalizations, or laughter.
-export function guardTrimRangeAgainstAudio({
-  sourceStart,
-  sourceEnd,
-  clipTrimStart,
-  clipTrimEnd,
-  activeAudioRanges = [],
-  dialogueRanges = [],
-  breathPadSec = 0.15
-}) {
-  const start = roundSec(sourceStart);
-  const end = roundSec(sourceEnd);
-  const minSafeTrim = 0.45;
-  const tol = 0.35;
-
-  // Build protected intervals:
-  // 1. All storyboard dialogue/vocalization intervals
-  // 2. All detected audio bursts >= 0.40s (speech/laughter), excluding a tiny <=0.45s door/ambient click right at clipTrimEnd
-  const protectedIntervals = [];
-  for (const d of dialogueRanges || []) {
-    const s = roundSec(d?.start);
-    const e = roundSec(d?.end);
-    if (e > s) protectedIntervals.push({ start: s, end: e, label: d.label || "台词" });
-  }
-  for (const a of activeAudioRanges || []) {
-    const s = roundSec(a?.start);
-    const e = roundSec(a?.end);
-    const dur = e - s;
-    const isTinyEndClick = Math.abs(e - clipTrimEnd) <= 0.15 && dur <= 0.45;
-    if (dur >= 0.4 && !isTinyEndClick) {
-      protectedIntervals.push({ start: s, end: e, label: "人声/有声段" });
-    }
-  }
-
-  const overlapping = protectedIntervals
-    .filter((b) => (b.end + breathPadSec) > start && (b.start - breathPadSec) < end)
-    .sort((a, b) => a.start - b.start);
-
-  if (!overlapping.length) {
-    return { sourceStart: start, sourceEnd: end, adjusted: false, speechProtected: false, speechGuardNote: "" };
-  }
-
-  const atStart = start - clipTrimStart <= tol;
-  const atEnd = clipTrimEnd - end <= tol;
-  const descRange = (b) => `${b.start.toFixed(2)}s–${b.end.toFixed(2)}s`;
-
-  if (atEnd && !atStart) {
-    const lastVoice = overlapping[overlapping.length - 1];
-    const safeStart = roundSec(lastVoice.end + breathPadSec);
-    if (end - safeStart >= minSafeTrim) {
-      return {
-        sourceStart: safeStart,
-        sourceEnd: end,
-        adjusted: true,
-        speechProtected: false,
-        speechGuardNote: `已自动避开有声/人声区间（${descRange(lastVoice)}），裁剪起点已后移至 ${safeStart.toFixed(2)}s。`
-      };
-    }
-    return {
-      sourceStart: start,
-      sourceEnd: end,
-      adjusted: false,
-      speechProtected: true,
-      speechGuardNote: `该裁剪区间包含人物说话/人声（${descRange(lastVoice)}），已锁定防一键误裁剪，请先试听后再手动微调。`
-    };
-  }
-
-  if (atStart && !atEnd) {
-    const firstVoice = overlapping[0];
-    const safeEnd = roundSec(firstVoice.start - breathPadSec);
-    if (safeEnd - start >= minSafeTrim) {
-      return {
-        sourceStart: start,
-        sourceEnd: safeEnd,
-        adjusted: true,
-        speechProtected: false,
-        speechGuardNote: `已自动避开有声/人声区间（${descRange(firstVoice)}），裁剪终点已提前至 ${safeEnd.toFixed(2)}s。`
-      };
-    }
-    return {
-      sourceStart: start,
-      sourceEnd: end,
-      adjusted: false,
-      speechProtected: true,
-      speechGuardNote: `该裁剪区间包含人物说话/人声（${descRange(firstVoice)}），已锁定防一键误裁剪，请先试听后再手动微调。`
-    };
-  }
-
-  // Middle cut or whole-clip trim overlapping speech: refuse blind auto-trim
-  const firstVoice = overlapping[0];
-  return {
-    sourceStart: start,
-    sourceEnd: end,
-    adjusted: false,
-    speechProtected: true,
-    speechGuardNote: `该裁剪区间包含人物说话/人声（${descRange(firstVoice)}），已锁定防一键误裁剪，请先试听后再手动微调。`
-  };
-}
-
-// Cap AI speed-up recommendations based on whether the segment contains dialogue/active speech.
-// Speech/dialogue keeps a warm natural 1.04x-1.08x; silent/action segments can use 1.10x-1.30x.
-export function computeSafeSpeedForSegment({
-  suggestedSpeed = null,
-  sourceStart = 0,
-  sourceEnd = 0,
-  activeAudioRanges = [],
-  dialogueRanges = [],
-  breathPadSec = 0.1
-}) {
-  const s = roundSec(sourceStart);
-  const e = roundSec(sourceEnd);
-  const hasDialogue = (dialogueRanges || []).some((d) => roundSec(d?.end) + breathPadSec > s && roundSec(d?.start) - breathPadSec < e);
-  const hasVoiceBurst = (activeAudioRanges || []).some((a) => {
-    const as = roundSec(a?.start);
-    const ae = roundSec(a?.end);
-    return (ae - as) >= 0.4 && (ae + breathPadSec) > s && (as - breathPadSec) < e;
-  });
-  const parsed = Number(suggestedSpeed);
-  if (hasDialogue || hasVoiceBurst) {
-    const safeSpeed = Number.isFinite(parsed) && parsed > 1.01
-      ? clamp(roundSec(parsed), 1.04, 1.08)
-      : 1.06;
-    return { speed: safeSpeed, speechCapped: true };
-  }
-  const fastSpeed = Number.isFinite(parsed) && parsed > 1.01
-    ? clamp(roundSec(parsed), 1.1, 1.3)
-    : 1.22;
-  return { speed: fastSpeed, speechCapped: false };
-}
-
 export function addBgmDuckRange(timeline, { start, end, gain = 0, label = "定格静音留白" }) {
   const next = cloneTimeline(timeline);
-  if (!next.bgm) return { timeline: next, added: false, reason: "请先在左侧「素材」区上传 BGM 音轨，再添加静音留白点。" };
+  if (!next.bgm) return { timeline: next, added: false, reason: "请先在左侧「素材库」区上传 BGM 音轨，再添加静音留白点。" };
   const safeStart = Math.max(0, roundSec(start));
   const safeEnd = Math.max(roundSec(safeStart + 0.3), roundSec(end));
   const id = `duck-${Date.now().toString(36)}-${(next.bgm.duckRanges.length + 1)}`;
@@ -707,264 +521,4 @@ export function removeBgmDuckRange(timeline, duckId) {
   if (!next.bgm) return next;
   next.bgm.duckRanges = next.bgm.duckRanges.filter((d) => d.id !== duckId);
   return next;
-}
-
-// One-click adopt for AI review annotations on the timeline.
-export function applyAiIssueToTimeline(timeline, issueId) {
-  const next = cloneTimeline(timeline);
-  const issues = next.review?.issues || [];
-  const issue = issues.find((item) => item.id === issueId);
-  if (!issue) return { timeline: next, applied: false, message: "未找到对应 AI 建议。" };
-
-  if (issue.action === "replace") {
-    return {
-      timeline: next,
-      applied: false,
-      jumpToShotId: issue.shotId,
-      message: `已定位到画布中的 ${issue.shotId}，重抽并采用新样片后返回剪辑即可一键同步。`
-    };
-  }
-
-  const live = resolveIssueLiveRange(next.clips, issue);
-  const targetClip = live?.clip || null;
-
-  if (!targetClip && issue.action !== "audio") {
-    return { timeline: next, applied: false, message: `时间轴上已找不到对应镜头 ${issue.shotId}。` };
-  }
-
-  if (issue.action === "hook") {
-    const src = resolveIssueSourceRange(issue, targetClip);
-    if (!src) return { timeline: next, applied: false, message: "无法解析该高光片段的时间范围。" };
-    const hookStart = clamp(src.sourceStart, 0, Math.max(0, targetClip.sourceDuration - TIMELINE_MIN_CLIP_DURATION));
-    const hookEnd = clamp(Math.min(src.sourceEnd, hookStart + 3.5), Math.min(targetClip.sourceDuration, roundSec(hookStart + TIMELINE_MIN_CLIP_DURATION)), targetClip.sourceDuration);
-    const { timeline: updated, createdClipId } = duplicateSegmentToFront(next, targetClip.id, {
-      sourceStart: hookStart,
-      sourceEnd: hookEnd,
-      label: `${targetClip.shotId} · 钩子前置`
-    });
-    markIssueStatus(updated, issueId, "applied");
-    return {
-      timeline: updated,
-      applied: true,
-      selectedClipId: createdClipId,
-      message: `已将 ${targetClip.shotId} 高光（原片 ${formatShortSec(hookStart)}–${formatShortSec(hookEnd)}，共 ${roundSec(hookEnd - hookStart)}s）复制放到片头 0 秒处。`
-    };
-  }
-
-  if (issue.action === "trim") {
-    if (issue.speechProtected) {
-      return {
-        timeline: next,
-        applied: false,
-        message: issue.speechGuardNote || `该片段包含人物说话/人声，已锁定防一键误裁剪，请先试听后手动微调。`
-      };
-    }
-    const idx = next.clips.findIndex((c) => c.id === targetClip.id);
-    const clip = next.clips[idx];
-    const src = resolveIssueSourceRange(issue, targetClip);
-    if (!src) return { timeline: next, applied: false, message: "无法解析该裁剪区间。" };
-    const cutStartSrc = clamp(roundSec(src.sourceStart), clip.trimStart, clip.trimEnd);
-    const cutEndSrc = clamp(roundSec(src.sourceEnd), cutStartSrc, clip.trimEnd);
-    if (cutEndSrc - cutStartSrc < 0.15) {
-      return { timeline: next, applied: false, message: `${targetClip.shotId} 对应冗余区间已被裁剪，无需重复操作。` };
-    }
-    const tol = 0.35;
-    const atStart = cutStartSrc - clip.trimStart <= tol;
-    const atEnd = clip.trimEnd - cutEndSrc <= tol;
-
-    if (atStart && atEnd) {
-      // Whole clip marked redundant -> remove if >1 clips remain, else refuse
-      if (next.clips.length > 1) {
-        next.clips.splice(idx, 1);
-      } else {
-        return { timeline: next, applied: false, message: "时间轴只剩最后一个镜头，无法整段删除。" };
-      }
-    } else if (atStart) {
-      next.clips[idx] = normalizeClip({ ...clip, trimStart: Math.min(cutEndSrc, roundSec(clip.trimEnd - TIMELINE_MIN_CLIP_DURATION)) }, idx);
-    } else if (atEnd) {
-      next.clips[idx] = normalizeClip({ ...clip, trimEnd: Math.max(cutStartSrc, roundSec(clip.trimStart + TIMELINE_MIN_CLIP_DURATION)) }, idx);
-    } else {
-      // Cut out a middle section cleanly by splitting into before + after clips
-      const beforeDur = cutStartSrc - clip.trimStart;
-      const afterDur = clip.trimEnd - cutEndSrc;
-      if (beforeDur < TIMELINE_MIN_CLIP_DURATION && afterDur < TIMELINE_MIN_CLIP_DURATION) {
-        return { timeline: next, applied: false, message: "裁剪后剩余片段过短，请手动微调起止点。" };
-      }
-      const pieces = [];
-      if (beforeDur >= TIMELINE_MIN_CLIP_DURATION) {
-        pieces.push(normalizeClip({ ...clip, trimEnd: cutStartSrc }, idx));
-      }
-      if (afterDur >= TIMELINE_MIN_CLIP_DURATION) {
-        pieces.push(normalizeClip({
-          ...clip,
-          id: pieces.length ? makeUniqueClipId(next.clips, `clip-${clip.shotId}`) : clip.id,
-          label: pieces.length ? `${clip.shotId} · 后段` : clip.label,
-          trimStart: cutEndSrc
-        }, idx + pieces.length));
-      }
-      next.clips.splice(idx, 1, ...pieces);
-    }
-    markIssueStatus(next, issueId, "applied");
-    return {
-      timeline: next,
-      applied: true,
-      message: `已裁剪 ${targetClip.shotId} 冗余片段（原片 ${formatShortSec(cutStartSrc)}–${formatShortSec(cutEndSrc)}）。${issue.speechGuardNote ? " " + issue.speechGuardNote : ""}`
-    };
-  }
-
-  if (issue.action === "speed") {
-    const suggestedMatch = String(issue.suggestion || "").match(/(1\.\d{1,2})\s*[xX倍]/);
-    const parsedFromText = suggestedMatch ? clamp(roundSec(Number(suggestedMatch[1])), 1.04, 1.6) : 1.22;
-    const explicit = Number(issue.recommendedSpeed);
-    const targetSpeed = Number.isFinite(explicit) && explicit >= 1.02
-      ? clamp(roundSec(explicit), 1.04, 1.6)
-      : parsedFromText;
-    const idx = next.clips.findIndex((c) => c.id === targetClip.id);
-    const clip = next.clips[idx];
-    const src = resolveIssueSourceRange(issue, targetClip);
-    if (!src) return { timeline: next, applied: false, message: "无法解析该变速区间。" };
-    const segStartSrc = clamp(roundSec(src.sourceStart), clip.trimStart, clip.trimEnd);
-    const segEndSrc = clamp(roundSec(src.sourceEnd), segStartSrc, clip.trimEnd);
-    const coversWhole = (segStartSrc - clip.trimStart <= 0.4) && (clip.trimEnd - segEndSrc <= 0.4);
-
-    if (coversWhole || segEndSrc - segStartSrc < 0.8) {
-      next.clips[idx] = normalizeClip({ ...clip, speed: targetSpeed }, idx);
-    } else {
-      // Split out the exact slow sub-segment and speed only that segment!
-      const pieces = [];
-      if (segStartSrc - clip.trimStart >= TIMELINE_MIN_CLIP_DURATION) {
-        pieces.push(normalizeClip({ ...clip, trimEnd: segStartSrc }, idx));
-      }
-      pieces.push(normalizeClip({
-        ...clip,
-        id: pieces.length ? makeUniqueClipId(next.clips, `clip-${clip.shotId}`) : clip.id,
-        label: `${clip.shotId} · ${targetSpeed}x`,
-        trimStart: segStartSrc,
-        trimEnd: segEndSrc,
-        speed: targetSpeed
-      }, idx + pieces.length));
-      if (clip.trimEnd - segEndSrc >= TIMELINE_MIN_CLIP_DURATION) {
-        pieces.push(normalizeClip({
-          ...clip,
-          id: makeUniqueClipId([...next.clips, ...pieces], `clip-${clip.shotId}`),
-          label: `${clip.shotId} · 后段`,
-          trimStart: segEndSrc
-        }, idx + pieces.length));
-      }
-      next.clips.splice(idx, 1, ...pieces);
-    }
-    markIssueStatus(next, issueId, "applied");
-    return {
-      timeline: next,
-      applied: true,
-      message: `已对 ${targetClip.shotId} 原片 ${formatShortSec(segStartSrc)}–${formatShortSec(segEndSrc)} 应用 ${targetSpeed}x 提速。`
-    };
-  }
-
-  if (issue.action === "audio") {
-    const startSec = live ? live.timelineStart : issue.timelineStart;
-    const endSec = live ? live.timelineEnd : issue.timelineEnd;
-    const res = addBgmDuckRange(next, {
-      start: startSec,
-      end: endSec,
-      gain: 0,
-      label: issue.title || "定格静音留白"
-    });
-    if (!res.added) return { timeline: next, applied: false, message: res.reason };
-    markIssueStatus(res.timeline, issueId, "applied");
-    return {
-      timeline: res.timeline,
-      applied: true,
-      message: `已在 ${formatShortSec(startSec)}–${formatShortSec(endSec)} 添加 BGM 静音留白点。`
-    };
-  }
-
-  return { timeline: next, applied: false, message: "暂不支持该类型自动应用。" };
-}
-
-export function setAiIssueStatus(timeline, issueId, status) {
-  const next = cloneTimeline(timeline);
-  markIssueStatus(next, issueId, status);
-  return next;
-}
-
-export function applyAllSafeAiIssues(timeline) {
-  let current = cloneTimeline(timeline);
-  const issues = current.review?.issues || [];
-  let appliedCount = 0;
-  let skippedCount = 0;
-
-  for (const issue of issues) {
-    if (!issue || issue.status !== "pending") continue;
-    if (issue.action === "replace" || issue.speechProtected || (issue.action === "audio" && !current.bgm)) {
-      skippedCount += 1;
-      continue;
-    }
-    const res = applyAiIssueToTimeline(current, issue.id);
-    if (res.applied) {
-      current = res.timeline;
-      appliedCount += 1;
-    } else {
-      skippedCount += 1;
-    }
-  }
-  return { timeline: current, appliedCount, skippedCount };
-}
-
-function markIssueStatus(timeline, issueId, status) {
-  if (!timeline?.review?.issues) return;
-  const target = timeline.review.issues.find((item) => item.id === issueId);
-  if (target) target.status = status;
-}
-
-// Compute where an AI issue sits inside each clip in percentage terms for rendering color bands.
-// Uses immutable source-video coordinates so earlier trims or hook copies NEVER drift downstream bands!
-export function projectIssuesOntoClips(clips = [], issues = []) {
-  const layout = computeTimelineLayout(clips);
-  const byClipId = new Map(layout.clips.map((c) => [c.id, []]));
-  for (const issue of issues || []) {
-    if (!issue || issue.status === "ignored") continue;
-    const src = resolveIssueSourceRange(issue, null);
-    for (const clip of layout.clips) {
-      if (clip.isHookCopy && issue.clipId !== clip.id) continue;
-      if (issue.shotId && clip.shotId !== issue.shotId && issue.clipId !== clip.id) continue;
-
-      if (src) {
-        const srcLen = Math.max(TIMELINE_MIN_CLIP_DURATION, clip.trimEnd - clip.trimStart);
-        const ovStart = Math.max(clip.trimStart, src.sourceStart);
-        const ovEnd = Math.min(clip.trimEnd, src.sourceEnd);
-        if (ovEnd - ovStart <= 0.05) continue;
-        const leftPct = clamp(((ovStart - clip.trimStart) / srcLen) * 100, 0, 100);
-        const widthPct = clamp(((ovEnd - ovStart) / srcLen) * 100, 1, 100 - leftPct);
-        const liveStart = roundSec(clip.timelineStart + (ovStart - clip.trimStart) / clip.speed);
-        const liveEnd = roundSec(clip.timelineStart + (ovEnd - clip.trimStart) / clip.speed);
-        byClipId.get(clip.id).push({
-          issue,
-          overlapStart: liveStart,
-          overlapEnd: liveEnd,
-          leftPct: Math.round(leftPct * 100) / 100,
-          widthPct: Math.round(widthPct * 100) / 100,
-          colorName: TIMELINE_AI_ACTIONS[issue.action]?.colorName || "red"
-        });
-      } else {
-        const start = Number(issue.timelineStart);
-        const end = Number(issue.timelineEnd);
-        if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
-        const overlapStart = Math.max(clip.timelineStart, start);
-        const overlapEnd = Math.min(clip.timelineEnd, end);
-        if (overlapEnd - overlapStart <= 0.05) continue;
-        const leftPct = clamp(((overlapStart - clip.timelineStart) / clip.effectiveDuration) * 100, 0, 100);
-        const widthPct = clamp(((overlapEnd - overlapStart) / clip.effectiveDuration) * 100, 1, 100 - leftPct);
-        byClipId.get(clip.id).push({
-          issue,
-          overlapStart: roundSec(overlapStart),
-          overlapEnd: roundSec(overlapEnd),
-          leftPct: Math.round(leftPct * 100) / 100,
-          widthPct: Math.round(widthPct * 100) / 100,
-          colorName: TIMELINE_AI_ACTIONS[issue.action]?.colorName || "red"
-        });
-      }
-    }
-  }
-  return byClipId;
 }

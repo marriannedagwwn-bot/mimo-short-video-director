@@ -719,12 +719,29 @@ test("LibTV 真实进度提取与轮询心跳：优先解析 read_node.taskInfo.
   assert.equal(extractLibTvProgressPercent({ progress: 0.42 }, null), 42);
   assert.equal(extractLibTvProgressPercent({ outcome: "" }, { taskInfo: { taskId: "t1" } }), null);
 
-  // 1b. MCP notifications/progress 提取校验
+  // 1b. MCP notifications/progress 提取校验：无 total 的整数计数（如计时秒数 96）严禁误判为百分比
   assert.equal(extractMcpProgressPercent({ progress: 3, total: 100 }), 3);
   assert.equal(extractMcpProgressPercent({ progress: 1, total: 4 }), 25);
   assert.equal(extractMcpProgressPercent({ progress: 0.36 }), 36);
   assert.equal(extractMcpProgressPercent({ message: "生成中 18%..." }), 18);
+  assert.equal(extractMcpProgressPercent({ progress: 96, message: "生成中 20%..." }), 20);
+  assert.equal(extractMcpProgressPercent({ progress: 96 }), null);
+  assert.equal(extractMcpProgressPercent({ progress: 100 }), null);
   assert.equal(extractMcpProgressPercent({}), null);
+
+  // 1c. 提交期双源分轨：权威 read_node 进度覆盖并屏蔽虚高的 MCP 兜底进度，避免网页 20% 时本地卡在 96%
+  const { createLibTvSubmitProgressTracker } = await import("../src/libtv-media.js");
+  const submitBeats = [];
+  const tracker = createLibTvSubmitProgressTracker({
+    projectId: "proj-sync",
+    onHeartbeat: (patch) => submitBeats.push(patch)
+  });
+  tracker.push(96, {}, "mcp"); // 先到一条虚高 MCP 兜底进度
+  tracker.push(20, { libTvNodeId: "v-1", remoteTaskId: "t-1" }, "node"); // read_node 返回真实 20%
+  tracker.push(98, {}, "mcp"); // 后续 MCP 再推高也不得覆盖权威节点进度
+  tracker.push(35, {}, "node"); // read_node 推进到 35%
+  assert.deepEqual(submitBeats.map(b => b.progressPercent), [96, 20, 35]);
+  assert.equal(tracker.getMaxCandidatePercent(), 35);
 
   // 2. 轮询实测：task_status 未返回百分比时读取 read_node.taskInfo.progressPercent 并通过心跳上报
   const heartbeats = [];

@@ -572,7 +572,7 @@
 
   <!-- 导演助手大弹窗（2026-11-29 / 2026-12-06）：「故事规划」三栏共创（历史规划 + 对话 + 实时策划单，会话持久化于服务端 SQLite），保留「局部改稿」（一句话修改）。 -->
   <div class="modal-backdrop director-agent-backdrop hidden" id="directorAgentPanel" aria-hidden="true">
-    <div class="modal-card director-agent-modal" role="dialog" aria-modal="true" aria-labelledby="directorAgentTitle">
+    <div class="modal-card director-agent-modal" id="directorAgentModal" role="dialog" aria-modal="true" aria-labelledby="directorAgentTitle">
       <span class="da-glow da-glow-tr" aria-hidden="true"></span>
       <span class="da-glow da-glow-bl" aria-hidden="true"></span>
       <div class="director-agent-modal-head">
@@ -593,12 +593,26 @@
             <button type="button" class="director-agent-tab is-active" data-director-tab="plan" role="tab" aria-selected="true">故事规划</button>
             <button type="button" class="director-agent-tab" data-director-tab="edit" role="tab" aria-selected="false">局部改稿</button>
           </div>
+          <button type="button" class="dp-mobile-sheet-trigger" id="directorPlanMobileSheetBtn" aria-controls="directorPlanSheet" aria-expanded="false">
+            <span class="dp-mobile-sheet-dot" aria-hidden="true"></span>
+            <span class="dp-mobile-sheet-label" id="directorPlanMobileSheetLabel">策划单 0/3</span>
+            <span class="dp-mobile-sheet-chev" aria-hidden="true">⌃</span>
+          </button>
         </div>
+        <div class="dp-head-mobile-break" aria-hidden="true"></div>
         <div class="director-agent-modal-tools">
-          <label class="dp-series-picker" id="directorPlanSeriesLabel">系列 <select id="directorPlanSeries" aria-label="故事系列"><option>默认系列</option></select></label>
+          <label class="dp-series-picker" id="directorPlanSeriesLabel"><span class="dp-series-label">系列</span> <select id="directorPlanSeries" aria-label="故事系列"><option>默认系列</option></select></label>
           <button class="outline-button" id="directorPlanLibraryBtn" type="button" aria-expanded="false">资料库</button>
           <button class="outline-button" id="directorPlanCopy" type="button">复制策划</button>
           <button class="outline-button" id="directorPlanReset" type="button">新建规划</button>
+          <div class="dp-more-menu-wrap" id="directorPlanMoreWrap">
+            <button class="icon-button dp-more-menu-btn" id="directorPlanMoreBtn" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="更多操作" title="更多操作">···</button>
+            <div class="dp-more-menu hidden" id="directorPlanMoreMenu" role="menu">
+              <button type="button" class="dp-more-menu-item" data-dp-more-action="copy" role="menuitem">复制策划</button>
+              <button type="button" class="dp-more-menu-item" data-dp-more-action="reset" role="menuitem">新建规划</button>
+              <button type="button" class="dp-more-menu-item dp-more-only-draft" data-dp-more-action="edit-tab" role="menuitem">切换到局部改稿</button>
+            </div>
+          </div>
           <button class="icon-button" id="closeDirectorAgent" type="button" aria-label="关闭导演助手">×</button>
         </div>
       </div>
@@ -677,6 +691,7 @@
               </form>
             </div>
           </div>
+          <div class="dp-sheet-backdrop hidden" id="directorPlanSheetBackdrop" data-dp-close-sheet aria-hidden="true"></div>
           <aside class="dp-sheet-col" id="directorPlanSheet" aria-label="实时策划单"></aside>
         </div>
         <div class="dp-draft-view hidden" id="directorPlanDraftView"></div>

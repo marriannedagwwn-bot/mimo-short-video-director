@@ -147,6 +147,7 @@ import {
   renderDirectorPlanMessages,
   renderDirectorPlanSheet,
   renderDirectorPlanUniverseBar,
+  summarizeDirectorPlanSheetTrigger,
   extractDisplayFixedName
 } from "./director-plan-ui.js";
 import { createDraftSelectionPopoverController } from "./director-plan-draft-canvas.js";
@@ -341,10 +342,17 @@ const elements = {
   directorControls: $("#directorControls"), directorStartArrow: $("#directorStartArrow"),
   terminateDirector: $("#terminateDirector"), pauseDirector: $("#pauseDirector"), directorControlHint: $("#directorControlHint"),
   openModelSettings: $("#openModelSettings"), modelSettingsModal: $("#modelSettingsModal"), closeModelSettings: $("#closeModelSettings"),
-  directorAgentPanel: $("#directorAgentPanel"), directorAgentToggle: $("#directorAgentToggle"), closeDirectorAgent: $("#closeDirectorAgent"),
+  directorAgentPanel: $("#directorAgentPanel"), directorAgentModal: $("#directorAgentModal"),
+  directorAgentToggle: $("#directorAgentToggle"), closeDirectorAgent: $("#closeDirectorAgent"),
   directorPlanPane: $("#directorPlanPane"), directorEditPane: $("#directorEditPane"),
   directorPlanUniverseBar: $("#directorPlanUniverseBar"), directorPlanBody: $("#directorPlanBody"),
   directorPlanMessages: $("#directorPlanMessages"), directorPlanSheet: $("#directorPlanSheet"),
+  directorPlanSheetBackdrop: $("#directorPlanSheetBackdrop"),
+  directorPlanMobileSheetBtn: $("#directorPlanMobileSheetBtn"),
+  directorPlanMobileSheetLabel: $("#directorPlanMobileSheetLabel"),
+  directorPlanMoreWrap: $("#directorPlanMoreWrap"),
+  directorPlanMoreBtn: $("#directorPlanMoreBtn"),
+  directorPlanMoreMenu: $("#directorPlanMoreMenu"),
   directorPlanDraftView: $("#directorPlanDraftView"), directorPlanComposer: $("#directorPlanComposer"),
   directorPlanAttachments: $("#directorPlanAttachments"), directorPlanMediaStatus: $("#directorPlanMediaStatus"),
   directorPlanInput: $("#directorPlanInput"), directorPlanSend: $("#directorPlanSend"),
@@ -475,8 +483,6 @@ const MODEL_STAGE_DEFS = [
   { key: "storyPlanner", label: "故事规划", hint: "导演助手里的渐进式故事策划与完整成稿", capability: "文本模型", capabilityKind: "text", optional: true },
   // 剧情终审精修（2026-12-07）：与故事规划初稿解耦，独立路由轻量模型做防穿帮清单终审。
   { key: "storyPlannerReview", label: "剧情终审精修", hint: "导演台剧本初稿后的 5 维防穿帮终审与润色", capability: "文本模型", capabilityKind: "text", optional: true },
-  // 剪辑 AI 审片（2026-11-29）：画布剪辑器里看完整粗剪成片给时间轴标注，默认 Gemini 4 Hydrogen High。
-  { key: "timelineReview", label: "剪辑 AI 审片", hint: "画布剪辑器里观看全片并在时间轴上标出可优化片段", capability: "视频模型", capabilityKind: "vision", providers: ["Gemini"], optional: true },
   // 导演助手（2026-10-09）：理解对话栏里打的字，只提议下一步；每次调用都关闭思考。用户点对话栏才调用。
   { key: "directorAgent", label: "导演助手", hint: "理解对话栏里打的字，只提议下一步（思考关闭）", capability: "文本模型", capabilityKind: "text", optional: true },
   // 主题变体是 AI 导演的第六步，供应商选项与服务端共用 REFERENCE_REWRITE_PROVIDERS。
@@ -618,6 +624,9 @@ let directorPlanMediaSignature = "";
 let directorPlanReadingFiles = false;
 let directorPlanRenderedDraftRef = null;
 let directorPlanSelectionPopover = null;
+let directorPlanMobileSheetOpen = false;
+let directorPlanDraftSheetOpen = false;
+let directorPlanMoreMenuOpen = false;
 // 一句话修改（2026-10-11）：修改稿只放在页面内存里，不进任何浏览器存储，刷新即丢（已经花的那次调用不退）。
 // 同一时间只有一份：{ id, status: "writing" | "ready" | "failed", target, variantId, shotId, artifactId,
 // runId, baseRevision, instruction, result, error, usage, adopting }。
@@ -1034,7 +1043,12 @@ function bindEvents() {
     else if (event.key === "Escape" && !storyboardCanvas && !elements.shotVideoModal.classList.contains("hidden")) closeShotVideoGenerator();
     else if (event.key === "Escape" && !elements.characterImageModal.classList.contains("hidden")) closeCharacterImageGenerator();
     else if (event.key === "Escape" && !elements.locationImageModal.classList.contains("hidden")) closeLocationImageGenerator();
-    else if (event.key === "Escape" && !elements.directorAgentPanel.classList.contains("hidden")) setDirectorAgentOpen(false);
+    else if (event.key === "Escape" && !elements.directorAgentPanel.classList.contains("hidden")) {
+      if (directorPlanMoreMenuOpen) setDirectorPlanMoreMenuOpen(false);
+      else if (directorPlanDraftSheetOpen) setDirectorPlanDraftSheetOpen(false);
+      else if (directorPlanMobileSheetOpen) setDirectorPlanMobileSheetOpen(false);
+      else setDirectorAgentOpen(false);
+    }
   });
   elements.characterImageRole.addEventListener("change", () => {
     state.characterImageGeneration.selectedIndex = Number(elements.characterImageRole.value) || 0;
@@ -4977,18 +4991,7 @@ function renderStoryboardCanvasPage(data, variantId) {
         return current?.outputUrl
           ? { shotId: shot.shotId, url: current.outputUrl, durationSeconds: shot.durationSeconds || 5 }
           : null;
-      }).filter(Boolean),
-      getReviewModelInfo: () => {
-        const eff = effectiveStageSetting("timelineReview");
-        const model = eff.model || "gemini-4-hydrogen";
-        const level = eff.thinkingLevel ? ` · ${geminiThinkingLevelLabel(eff.thinkingLevel)}` : "";
-        const label = `${modelDisplayLabel(eff.provider || "Gemini", model)}${level}`;
-        return {
-          label,
-          overrides: state.modelOverrides?.timelineReview ? { timelineReview: state.modelOverrides.timelineReview } : {}
-        };
-      },
-      openModelSettings: () => elements.openModelSettings.click()
+      }).filter(Boolean)
     },
     select: (id, locate) => openShotVideoGenerator(id, { passive: true, locate }),
     getOverrides: id => {
@@ -6248,11 +6251,60 @@ function handleShotVideoCountChange() {
 function rememberCanvasDraft() {
   const g = state.shotVideoGeneration;
   if (!g.promptKey || !g.open) return;
+  const existing = canvasDrafts.get(g.promptKey);
+  const artifactText = state.shotVideoPrompts?.[storyboardPromptArtifactId(canvasView.variantId, g.shotId)]?.videoPrompt;
+  const currentText = elements.shotVideoPromptPreview.value;
+  const signedText = existing?.signedText && currentText !== artifactText && existing.signedText !== artifactText
+    ? existing.signedText
+    : artifactText;
   canvasDrafts.set(g.promptKey, {
-    shotId:g.shotId, text: elements.shotVideoPromptPreview.value, signedText: state.shotVideoPrompts?.[storyboardPromptArtifactId(canvasView.variantId,g.shotId)]?.videoPrompt,
-    count:g.count, outputAspectRatio:g.outputAspectRatio, resolutions:g.canvasResolutions, referenceAssets: g.referenceAssets,
+    shotId: g.shotId, text: currentText, signedText,
+    count: g.count, outputAspectRatio: g.outputAspectRatio, resolutions: g.canvasResolutions, referenceAssets: g.referenceAssets,
     dialogueDriveAudio: g.dialogueDriveAudio, ttsLineOverrides: g.ttsLineOverrides
   });
+}
+
+function commitRegeneratedCanvasPrompt(context, key, artifact, { overwriteManual = false } = {}) {
+  const shotId = context?.shot?.shotId;
+  const nextText = String(artifact?.videoPrompt || "");
+  if (!shotId || !nextText) return;
+  syncShotPromptReviewFromArtifact(context, artifact, { force: true });
+  if (!storyboardCanvas) return;
+  const existing = canvasDrafts.get(key);
+  const hasManualEdit = Boolean(existing?.text && existing.text !== existing.signedText);
+  if (!overwriteManual && hasManualEdit) return;
+  const baseDraft = existing || {
+    shotId,
+    count: Number(canvasView?.videoParameters?.count) || 1,
+    outputAspectRatio: canvasView?.videoParameters?.outputAspectRatio,
+    resolutions: { ...(canvasView?.videoParameters?.resolutions || {}) },
+    referenceAssets: [],
+    dialogueDriveAudio: null,
+    ttsLineOverrides: {}
+  };
+  canvasDrafts.set(key, { ...baseDraft, shotId, text: nextText, signedText: nextText });
+  if (overwriteManual) {
+    const regeneratedProvider = (() => { try { return JSON.parse(key)?.target?.provider || ""; } catch { return ""; } })();
+    for (const [draftKey, draftValue] of canvasDrafts.entries()) {
+      if (draftKey === key || draftValue?.shotId !== shotId) continue;
+      const draftProvider = (() => { try { return JSON.parse(draftKey)?.target?.provider || ""; } catch { return ""; } })();
+      if (!regeneratedProvider || !draftProvider || draftProvider === regeneratedProvider) {
+        canvasDrafts.set(draftKey, { ...draftValue, text: nextText, signedText: nextText });
+      }
+    }
+  }
+  const primaryTextNode = canvasView?.nodes?.get?.(JSON.stringify([shotId, "text", null]));
+  if (primaryTextNode) primaryTextNode.text = nextText;
+  if (state.shotVideoGeneration.open && state.shotVideoGeneration.shotId === shotId) {
+    const liveContext = shotFrameContext(shotId);
+    if (liveContext && currentStoryboardPromptKey(liveContext) === key) {
+      elements.shotVideoPromptPreview.value = nextText;
+      state.shotVideoGeneration.promptKey = key;
+      syncCanvasGenerateButton();
+      storyboardCanvas?.syncPromptReader?.();
+    }
+  }
+  markCanvasChanged();
 }
 
 async function openShotVideoGenerator(shotId, { passive = false, locate = true, preserveSelection = false } = {}) {
@@ -6574,6 +6626,7 @@ async function requestStoryboardShotPrompt(context, regenerate = false) {
     assertInputsCurrent();
     const entry = run.latestArtifacts?.[artifactId];
     if (entry?.lineage?.status !== "current" || (entry.content?.referenceImagesDigest || "") !== digest) throw new Error("本镜提示词已失效，请重新生成。");
+    commitRegeneratedCanvasPrompt(context, key, entry.content, { overwriteManual: Boolean(regenerate) });
     return entry.content;
   })();
   storyboardPromptRequests.set(key, pending);
@@ -9424,7 +9477,7 @@ let modelSettingsGroupFilter = "all";
 const MODEL_STAGE_GROUPS = [
   { id: "analyze", label: "拆解与改写", title: "01 · 参考片拆解与改写", keys: ["analysis", "reconstruction", "brief", "visualGuardrails", "referenceRewrite"] },
   { id: "story", label: "剧情与分镜", title: "02 · 剧情与分镜制作", keys: ["fullStory", "animationPlan", "storyboardEditorial", "shotVideoPrompt", "shotVideoPromptReview", "characterReference", "variants"] },
-  { id: "assist", label: "助手与质检", title: "03 · 助手与质量检查", keys: ["directorAgent", "storyPlanner", "storyPlannerReview", "timelineReview", "oneSentenceEdit", "storyCandidateReview", "storyCandidateRevision", "storyQualityReview", "storyQualityRepair"] }
+  { id: "assist", label: "助手与质检", title: "03 · 助手与质量检查", keys: ["directorAgent", "storyPlanner", "storyPlannerReview", "oneSentenceEdit", "storyCandidateReview", "storyCandidateRevision", "storyQualityReview", "storyQualityRepair"] }
 ];
 
 function modelStageGroupFor(key) {
@@ -10083,7 +10136,6 @@ function applyModelOverrides(next) {
   updateModelStateLabel();
   updateModelActionLabels();
   elements.storyModelName.textContent = modelDisplayLabel(state.storyProvider, state.storyModel);
-  storyboardCanvas?.refreshTimelineModel?.();
 }
 
 async function resetSingleModelStage(stageKey) {
@@ -11672,6 +11724,37 @@ function renderDirectorAgent(progress = directorAgentProgressNow()) {
   });
 }
 
+function setDirectorPlanMoreMenuOpen(open) {
+  directorPlanMoreMenuOpen = Boolean(open);
+  elements.directorPlanMoreMenu?.classList.toggle("hidden", !directorPlanMoreMenuOpen);
+  elements.directorPlanMoreBtn?.setAttribute("aria-expanded", directorPlanMoreMenuOpen ? "true" : "false");
+}
+
+function setDirectorPlanMobileSheetOpen(open) {
+  directorPlanMobileSheetOpen = Boolean(open);
+  elements.directorPlanSheet?.classList.toggle("is-mobile-open", directorPlanMobileSheetOpen);
+  elements.directorPlanSheetBackdrop?.classList.toggle("hidden", !directorPlanMobileSheetOpen);
+  elements.directorPlanMobileSheetBtn?.setAttribute("aria-expanded", directorPlanMobileSheetOpen ? "true" : "false");
+  if (directorPlanMobileSheetOpen) setDirectorPlanMoreMenuOpen(false);
+}
+
+function setDirectorPlanDraftSheetOpen(open) {
+  directorPlanDraftSheetOpen = Boolean(open);
+  const sideEl = elements.directorPlanDraftView?.querySelector?.(".dp-draft-side");
+  const backdropEl = elements.directorPlanDraftView?.querySelector?.(".dp-sheet-backdrop");
+  const triggerEl = elements.directorPlanDraftView?.querySelector?.("[data-dp-toggle-draft-sheet]");
+  sideEl?.classList.toggle("is-mobile-open", directorPlanDraftSheetOpen);
+  backdropEl?.classList.toggle("hidden", !directorPlanDraftSheetOpen);
+  triggerEl?.setAttribute("aria-expanded", directorPlanDraftSheetOpen ? "true" : "false");
+  if (directorPlanDraftSheetOpen) setDirectorPlanMoreMenuOpen(false);
+}
+
+function closeDirectorPlanMobileOverlays() {
+  setDirectorPlanMoreMenuOpen(false);
+  setDirectorPlanMobileSheetOpen(false);
+  setDirectorPlanDraftSheetOpen(false);
+}
+
 // 展开状态不保存：长期存储只能放创作宇宙那七项设置。
 function setDirectorAgentOpen(open) {
   elements.directorAgentPanel.classList.toggle("hidden", !open);
@@ -11684,25 +11767,34 @@ function setDirectorAgentOpen(open) {
     renderDirectorAgentTabUi();
     renderDirectorPlan();
   } else {
+    closeDirectorPlanMobileOverlays();
     planLibraryUi.closeDrawer();
   }
 }
 
 function setDirectorAgentTab(tab) {
   directorAgentTab = tab === "edit" ? "edit" : "plan";
+  closeDirectorPlanMobileOverlays();
   renderDirectorAgentTabUi();
 }
 
 function renderDirectorAgentTabUi() {
   const isPlan = directorAgentTab !== "edit";
+  elements.directorAgentModal?.classList.toggle("is-edit-tab", !isPlan);
+  if (!isPlan) elements.directorAgentModal?.classList.remove("is-in-draft");
   elements.directorPlanPane?.classList.toggle("hidden", !isPlan);
   elements.directorEditPane?.classList.toggle("hidden", isPlan);
   elements.directorPlanReset?.classList.toggle("hidden", !isPlan);
   elements.directorPlanCopy?.classList.toggle("hidden", !isPlan);
+  elements.directorPlanMoreWrap?.classList.toggle("hidden", !isPlan);
+  elements.directorPlanMobileSheetBtn?.classList.toggle("hidden", !isPlan);
   $("#directorPlanHistoryToggle")?.classList.toggle("hidden", !isPlan);
   $("#directorPlanSeriesLabel")?.classList.toggle("hidden", !isPlan);
   $("#directorPlanLibraryBtn")?.classList.toggle("hidden", !isPlan);
-  if (!isPlan) planLibraryUi.closeDrawer();
+  if (!isPlan) {
+    closeDirectorPlanMobileOverlays();
+    planLibraryUi.closeDrawer();
+  }
   for (const button of elements.directorAgentPanel.querySelectorAll?.("[data-director-tab]") || []) {
     const active = button.dataset.directorTab === (isPlan ? "plan" : "edit");
     button.classList.toggle("is-active", active);
@@ -11793,18 +11885,37 @@ function renderDirectorPlan({ forceDraftRender = false } = {}) {
   planLibraryUi.draw(Boolean(directorPlan.pendingKind) || directorPlanReadingFiles || planHistoryUi.busy);
   planHistoryUi.draw(Boolean(directorPlan.pendingKind) || directorPlanReadingFiles || planLibraryUi.busy);
   if (elements.directorPlanReset) elements.directorPlanReset.disabled = busy;
+  const moreResetBtn = elements.directorPlanMoreMenu?.querySelector?.('[data-dp-more-action="reset"]');
+  if (moreResetBtn) moreResetBtn.disabled = busy;
   const inDraft = directorPlan.viewMode === "draft" && Boolean(directorPlan.draft);
+  if (directorAgentTab !== "edit") {
+    elements.directorAgentModal?.classList.toggle("is-in-draft", inDraft);
+  }
   elements.directorPlanBody?.classList.toggle("hidden", inDraft);
   elements.directorPlanDraftView?.classList.toggle("hidden", !inDraft);
+  if (elements.directorPlanMobileSheetBtn && directorAgentTab !== "edit") {
+    const triggerInfo = summarizeDirectorPlanSheetTrigger(directorPlan);
+    if (elements.directorPlanMobileSheetLabel) {
+      elements.directorPlanMobileSheetLabel.textContent = triggerInfo.label;
+    }
+    elements.directorPlanMobileSheetBtn.classList.toggle("is-ready", triggerInfo.tone === "ready");
+    elements.directorPlanMobileSheetBtn.classList.toggle("is-progress", triggerInfo.tone === "progress");
+    elements.directorPlanMobileSheetBtn.dataset.dpMobileTriggerDraft = triggerInfo.hasDraft ? "1" : "0";
+  }
 
   if (inDraft) {
+    if (directorPlanMobileSheetOpen) setDirectorPlanMobileSheetOpen(false);
     if (forceDraftRender || directorPlanRenderedDraftRef !== directorPlan.draft) {
       directorPlanSelectionPopover?.hide();
       directorPlanRenderedDraftRef = directorPlan.draft;
-      renderDirectorPlanDraftView(elements.directorPlanDraftView, directorPlan, creatorContext);
+      renderDirectorPlanDraftView(elements.directorPlanDraftView, directorPlan, creatorContext, {
+        draftSheetOpen: directorPlanDraftSheetOpen
+      });
     }
     return;
   }
+
+  if (directorPlanDraftSheetOpen) directorPlanDraftSheetOpen = false;
 
   directorPlanSelectionPopover?.hide();
   directorPlanRenderedDraftRef = null;
@@ -11929,10 +12040,14 @@ function updateDirectorPlanDraftInPlace() {
     protagonistSpan.classList.toggle("is-warn", !fixedName || !hasProtagonist);
   }
   const busy = directorPlan.pendingKind === "draft";
-  const fillBtn = elements.directorPlanDraftView.querySelector('[data-dp-adopt="fill"]');
-  if (fillBtn) fillBtn.disabled = !normalized || overLimit || busy;
-  const startBtn = elements.directorPlanDraftView.querySelector('[data-dp-adopt="start"]');
-  if (startBtn) startBtn.disabled = !normalized || overLimit || busy || !effectiveChar || !effectiveVertical;
+  const fillDisabled = !normalized || overLimit || busy;
+  for (const fillBtn of elements.directorPlanDraftView.querySelectorAll?.('[data-dp-adopt="fill"]') || []) {
+    fillBtn.disabled = fillDisabled;
+  }
+  const startDisabled = !normalized || overLimit || busy || !effectiveChar || !effectiveVertical;
+  for (const startBtn of elements.directorPlanDraftView.querySelectorAll?.('[data-dp-adopt="start"]') || []) {
+    startBtn.disabled = startDisabled;
+  }
 }
 
 function refreshDirectorPlanDraftQuotesInPlace() {
@@ -12081,8 +12196,20 @@ function bindDirectorAgentEvents() {
   elements.closeDirectorAgent.addEventListener("click", () => setDirectorAgentOpen(false));
   elements.directorAgentPanel.addEventListener("click", (event) => {
     if (event.target === elements.directorAgentPanel) return setDirectorAgentOpen(false);
+    if (directorPlanMoreMenuOpen && !event.target.closest?.("#directorPlanMoreWrap")) {
+      setDirectorPlanMoreMenuOpen(false);
+    }
     const tabBtn = event.target.closest?.("[data-director-tab]");
     if (tabBtn) return setDirectorAgentTab(tabBtn.dataset.directorTab);
+    const moreActionBtn = event.target.closest?.("[data-dp-more-action]");
+    if (moreActionBtn) {
+      const action = moreActionBtn.dataset.dpMoreAction;
+      setDirectorPlanMoreMenuOpen(false);
+      if (action === "copy") elements.directorPlanCopy?.click?.();
+      else if (action === "reset") elements.directorPlanReset?.click?.();
+      else if (action === "edit-tab") setDirectorAgentTab("edit");
+      return;
+    }
     const target = event.target.closest?.("[data-agent-confirm], [data-agent-dismiss], [data-agent-chip], [data-agent-quick], [data-agent-stop-pending]");
     if (!target) return;
     if ("agentStopPending" in target.dataset) return void stopDirectorAgentPending();
@@ -12092,7 +12219,23 @@ function bindDirectorAgentEvents() {
     if (target.dataset.agentQuick) return directorAgentQuick(target.dataset.agentQuick);
   });
 
+  elements.directorPlanMoreBtn?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    setDirectorPlanMoreMenuOpen(!directorPlanMoreMenuOpen);
+  });
+
+  elements.directorPlanMobileSheetBtn?.addEventListener("click", () => {
+    if (elements.directorPlanMobileSheetBtn?.dataset?.dpMobileTriggerDraft === "1" && directorPlan.draft) {
+      directorPlan.setViewMode("draft");
+      renderDirectorPlan({ forceDraftRender: true });
+      return;
+    }
+    setDirectorPlanMobileSheetOpen(!directorPlanMobileSheetOpen);
+  });
+
   elements.directorPlanReset?.addEventListener("click", () => {
+    setDirectorPlanMobileSheetOpen(false);
+    setDirectorPlanDraftSheetOpen(false);
     if (canResetDirectorPlan("确定离开当前未保存内容并新建一份故事规划吗？")) void planHistoryUi.startNewSession();
   });
 
@@ -12131,9 +12274,19 @@ function bindDirectorAgentEvents() {
       + "[data-dp-remove-opening], [data-dp-remove-dialogue], [data-dp-draft], "
       + "[data-dp-view], [data-dp-draft-version], [data-dp-draft-view-diff], [data-dp-draft-mode], "
       + "[data-dp-side-tab], [data-dp-copy-draft], [data-dp-quote-scene], [data-dp-quote-dialogue], [data-dp-remove-quote], "
-      + "[data-dp-toggle-final-review], [data-dp-stop-pending], [data-dp-revise-draft], [data-dp-adopt]"
+      + "[data-dp-toggle-final-review], [data-dp-stop-pending], [data-dp-revise-draft], [data-dp-adopt], "
+      + "[data-dp-close-sheet], [data-dp-toggle-draft-sheet], [data-dp-close-draft-sheet]"
     );
     if (!target) return;
+    if ("dpCloseSheet" in target.dataset) {
+      return setDirectorPlanMobileSheetOpen(false);
+    }
+    if ("dpToggleDraftSheet" in target.dataset) {
+      return setDirectorPlanDraftSheetOpen(!directorPlanDraftSheetOpen);
+    }
+    if ("dpCloseDraftSheet" in target.dataset) {
+      return setDirectorPlanDraftSheetOpen(false);
+    }
     if ("dpStopPending" in target.dataset) {
       return void stopDirectorPlanPending();
     }
@@ -12193,6 +12346,7 @@ function bindDirectorAgentEvents() {
       return void sendDirectorPlanTurn({ freeText, useActiveAnswers: true });
     }
     if (target.dataset.dpRevise !== undefined) {
+      setDirectorPlanMobileSheetOpen(false);
       if (elements.directorPlanInput) {
         elements.directorPlanInput.value = `把「${target.dataset.dpRevise}」改成：`;
         elements.directorPlanInput.focus();
@@ -12220,9 +12374,11 @@ function bindDirectorAgentEvents() {
       return renderDirectorPlan();
     }
     if (target.dataset.dpDraft) {
+      setDirectorPlanMobileSheetOpen(false);
       return void requestDirectorPlanDraftNow({ draftFormat: target.dataset.dpDraft });
     }
     if (target.dataset.dpView) {
+      closeDirectorPlanMobileOverlays();
       directorPlan.setViewMode(target.dataset.dpView);
       return renderDirectorPlan({ forceDraftRender: true });
     }
@@ -12236,6 +12392,7 @@ function bindDirectorAgentEvents() {
     }
     if ("dpDraftViewDiff" in target.dataset) {
       if (directorPlan.pendingKind) return;
+      if (directorPlanDraftSheetOpen) setDirectorPlanDraftSheetOpen(false);
       if (directorPlan.setDraftViewMode("diff")) {
         renderDirectorPlan({ forceDraftRender: true });
       }
@@ -12291,6 +12448,7 @@ function bindDirectorAgentEvents() {
     }
     if (target.dataset.dpQuoteDialogue !== undefined) {
       if (directorPlan.pendingKind) return;
+      if (directorPlanDraftSheetOpen) setDirectorPlanDraftSheetOpen(false);
       addDirectorPlanDraftQuoteAndFocus({
         text: target.dataset.dpQuoteDialogue || "",
         scene: "台词",
@@ -12314,6 +12472,7 @@ function bindDirectorAgentEvents() {
       return void submitDirectorPlanDraftRevision();
     }
     if (target.dataset.dpAdopt) {
+      setDirectorPlanDraftSheetOpen(false);
       return void adoptDirectorPlanDraft({ autoStart: target.dataset.dpAdopt === "start" });
     }
   });
@@ -12610,6 +12769,14 @@ async function adoptDirectorPlanDraft({ autoStart = false } = {}) {
   state.storyMode = STORY_MODE_FULL_TEXT;
   state.storyDraftStyleBible = styleBible;
   elements.storySourceText.value = normalized;
+  const draftSeconds = Number(draft.estimatedSeconds);
+  const currentTarget = state.storyDurationTarget !== STORY_DURATION_SOURCE ? Number(state.storyDurationTarget) : null;
+  const currentWindow = currentTarget ? storyDurationWindow(currentTarget) : null;
+  if (currentWindow && Number.isFinite(draftSeconds) && draftSeconds > 0
+    && (draftSeconds < currentWindow.min || draftSeconds > currentWindow.max)) {
+    state.storyDurationTarget = STORY_DURATION_SOURCE;
+    if (elements.storyDurationTarget) elements.storyDurationTarget.value = STORY_DURATION_SOURCE;
+  }
   applyEntryModeUi();
   if (await invalidateIfStorySourceChanged() === false) {
     state.storyMode = previousStoryMode;

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
 import { canvasDefaultNodes, comparisonSamples, formatVideoBytes, parseShotPromptBlocks, previousShotVideos, runningBadgeText, storyboardCanvasHtml, videoAttributeItems } from "../public/storyboard-canvas.js";
 import { mountMaterialNodes } from "../public/storyboard-material-nodes.js";
 import { loadAppUi, uiFixture, uiTask } from "./helpers/app-ui-harness.js";
@@ -970,15 +971,166 @@ test("视频节点顶部展示模型、分辨率与文件大小，删除样片�
   });
   // 不再有旧的「样片 N 条」胶囊按钮
   assert.doesNotMatch(html, /data-sc-takes(?:\s|>)|class="sc-takes"/);
-  // 主视频节点顶部展示属性信息
-  assert.match(html, /class="sc-video-attrs"[^>]*data-sc-video-url="\/v1\.mp4"[^>]*>.*本地 AI 超清（动漫）.*2K · 2560×1440.*12\.4 MB/);
-  // 生成中的节点顶部也展示目标模型与分辨率
-  assert.match(html, /LibTV · Seedance 2\.0.*1080p/);
-  // 第一镜下方依次排开未采纳样片和历史版本节点，含采用/换回/不可换回状态及属性信息
+  // 主视频节点属性信息收进画面内部（.sc-cover > .sc-frame-hud），不再占 .sc-video-head 额外空间
+  assert.match(html, /<span class="sc-cover">[\s\S]*?<span class="sc-frame-hud"><span class="sc-video-attrs"[^>]*data-sc-video-url="\/v1\.mp4"[^>]*>.*本地 AI 超清（动漫）.*2K · 2560×1440.*12\.4 MB/);
+  // 生成中的节点画面内也展示目标模型与分辨率
+  assert.match(html, /<span class="sc-cover">[\s\S]*?LibTV · Seedance 2\.0.*1080p/);
+  // 第一镜下方依次排开未采纳样片和历史版本节点，属性信息与采用/换回/不可换回按钮均内嵌于 .sc-history-card 画面顶部 HUD 中
   assert.match(html, /data-sc-history-stack="A01"/);
-  assert.match(html, /data-sc-history-node="0"[\s\S]*data-sc-adopt-node="0"[^>]*>采用此版<\/button>[\s\S]*720p · 1280×720[\s\S]*2\.5 MB/);
-  assert.match(html, /data-sc-history-node="shot-r2"[\s\S]*data-sc-adopt-node="shot-r2"[^>]*>换回此版<\/button>[\s\S]*1080p · 1920×1080[\s\S]*6\.2 MB/);
-  assert.match(html, /data-sc-history-node="shot-r1"[\s\S]*disabled title="上一镜已变化">不可换回<\/button>/);
+  assert.match(html, /data-sc-history-node="0"[\s\S]*class="sc-history-card"[\s\S]*class="sc-frame-hud is-history"[\s\S]*720p · 1280×720[\s\S]*2\.5 MB[\s\S]*data-sc-adopt-node="0"[^>]*>采用此版<\/button>/);
+  assert.match(html, /data-sc-history-node="shot-r2"[\s\S]*class="sc-history-card"[\s\S]*class="sc-frame-hud is-history"[\s\S]*1080p · 1920×1080[\s\S]*6\.2 MB[\s\S]*data-sc-adopt-node="shot-r2"[^>]*>换回此版<\/button>/);
+  assert.match(html, /data-sc-history-node="shot-r1"[\s\S]*class="sc-history-card"[\s\S]*disabled title="上一镜已变化">不可换回<\/button>/);
   // 第二镜生成中时，下方保留已保存的上一版视频节点
-  assert.match(html, /data-sc-history-stack="A02"[\s\S]*上一版 · 已保存[\s\S]*当前已保存[\s\S]*4\.1 MB/);
+  assert.match(html, /data-sc-history-stack="A02"[\s\S]*上一版 · 已保存[\s\S]*4\.1 MB[\s\S]*当前已保存/);
+});
+
+test("抽帧与插入尾帧默认不抢占焦点、不弹出图片编辑器，并仍正常放置与连线", async () => {
+  const prevDoc = globalThis.document;
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancelRaf = globalThis.cancelAnimationFrame;
+  const makeNode = (tag = "div") => {
+    const el = {
+      tagName: tag.toUpperCase(),
+      dataset: {},
+      style: { setProperty(k, v) { this[k] = v; } },
+      children: [],
+      hidden: false,
+      innerHTML: "",
+      classList: {
+        _set: new Set(),
+        toggle(name, force) { force ? this._set.add(name) : this._set.delete(name); },
+        add(name) { this._set.add(name); },
+        remove(name) { this._set.delete(name); },
+        contains(name) { return this._set.has(name); }
+      },
+      append(child) { this.children.push(child); child.parentNode = this; },
+      remove() {
+        if (!this.parentNode) return;
+        const i = this.parentNode.children.indexOf(this);
+        if (i >= 0) this.parentNode.children.splice(i, 1);
+      },
+      insertAdjacentHTML(_where, html) { this.innerHTML += html; },
+      querySelector() { return { firstElementChild: { setAttribute() {} }, setAttribute() {}, style: {}, dataset: {}, value: "", focus() {} }; },
+      querySelectorAll() { return []; },
+      addEventListener() {},
+      removeEventListener() {},
+      setAttribute() {},
+      matches() { return false; },
+      focus() {},
+      getBoundingClientRect() { return { left: 0, top: 0, width: 400, height: 300 }; },
+      offsetWidth: 160,
+      offsetHeight: 90,
+      clientWidth: 1200,
+      clientHeight: 800
+    };
+    return el;
+  };
+  globalThis.document = {
+    createElement: tag => makeNode(tag),
+    createElementNS: (_ns, tag) => makeNode(tag)
+  };
+  globalThis.requestAnimationFrame = () => 1;
+  globalThis.cancelAnimationFrame = () => {};
+  try {
+    const viewport = makeNode("div");
+    const layer = makeNode("div");
+    const panel = makeNode("section");
+    panel.hidden = true;
+    const menu = makeNode("div");
+    menu.hidden = true;
+    const inputLines = makeNode("svg");
+    const pickNotice = makeNode("div");
+    const addBtn = makeNode("button");
+    const root = {
+      addEventListener() {},
+      querySelector(sel) {
+        return ({
+          ".sc-viewport": viewport,
+          ".sc-materials": layer,
+          ".sc-material-editor": panel,
+          ".sc-add-menu": menu,
+          ".sc-input-lines": inputLines,
+          ".sc-pick-notice": pickNotice,
+          "[data-sc-add]": addBtn
+        })[sel] || null;
+      }
+    };
+    const plan = {
+      shotPlan: [
+        { shotId: "A03", beats: [{ startSeconds: 0, endSeconds: 4, framing: "中景", visibleAction: "A03 动作", dialogue: [] }] }
+      ]
+    };
+    const view = { shotId: "A03", materialId: null, deselected: false, x: 120, y: 80, scale: 0.75, nodes: new Map(), offsets: new Map() };
+    let inputsChangedCount = 0;
+    const material = mountMaterialNodes({
+      root,
+      plan,
+      view,
+      position: () => ({ x: 0, y: 0, width: 200, height: 120 }),
+      sourceOrigin: () => ({ x: 0, y: 0, height: 120 }),
+      references: () => [{ type: "角色", name: "刃", image: "data:image/png;base64,AA==" }],
+      settingsChanged: () => {},
+      escape,
+      selectShot: id => { view.shotId = id; },
+      resizeLane: () => {},
+      layoutChanged: () => {},
+      redrawGraph: () => {},
+      mediaResized: () => {},
+      selectionChanged: () => {},
+      inputsChanged: () => { inputsChangedCount += 1; },
+      shotLocked: () => false,
+      nodeLocked: () => false,
+      readImage: async () => ({}),
+      basePrompt: { running: () => false, read: () => undefined, write: () => {}, draft: async () => "" },
+      imageTools: {
+        choices: [{ type: "角色", name: "刃", image: "data:image/png;base64,AA==" }],
+        parameters: () => ({ count: 1, size: "", outputAspectRatio: "", supported: true, summary: ["16:9", "默认", "1 张"], groups: [] }),
+        prompt: () => "角色提示词",
+        modelButtonContent: () => "LibTV",
+        chooseModel: () => {},
+        task: () => null,
+        generate: async () => []
+      }
+    });
+
+    // 1. 模拟插入上一镜尾帧（connectToShot: true）
+    const tailNode = material.addImages("A03", [{
+      source: "upload",
+      mediaType: "image",
+      name: "A02-尾帧.png",
+      dataUrl: "data:image/png;base64,BB==",
+      tailFrameSource: { shotId: "A02", revision: "r1", selectedIndex: 0 }
+    }], { x: 0, y: 0, width: 200, height: 120 }, 1, { connectToShot: true });
+
+    assert.ok(tailNode && material.nodes.has(tailNode.id));
+    assert.equal(tailNode.targets.has("A03"), true);
+    assert.equal(view.materialId, null, "插入尾帧不应自动切到新图片节点");
+    assert.equal(view.shotId, "A03", "应保持当前选中的镜头");
+    assert.equal(panel.hidden, true, "不应自动弹出图片编辑面板");
+    assert.equal(inputsChangedCount, 1);
+
+    // 2. 模拟抽帧（connectToShot: false）
+    const frameNode = material.addImages("A03", [{
+      source: "upload",
+      mediaType: "image",
+      name: "A03-2.50s.png",
+      dataUrl: "data:image/png;base64,CC=="
+    }], { x: 0, y: 0, width: 200, height: 120 }, 1);
+
+    assert.ok(frameNode && material.nodes.has(frameNode.id));
+    assert.equal(frameNode.targets.size, 0);
+    assert.equal(view.materialId, null, "抽帧不应自动切到新图片节点");
+    assert.equal(panel.hidden, true, "抽帧不应自动弹出图片编辑面板");
+    assert.equal(view.x, 120);
+    assert.equal(view.y, 80);
+    assert.equal(view.scale, 0.75);
+
+    const toolbarSrc = await fs.readFile(new URL("../public/storyboard-media-toolbar.js", import.meta.url), "utf8");
+    assert.match(toolbarSrc, /function add\(item,assets,cols,\{focusNode = false, select = false\} = \{\}\)/);
+    material.dispose();
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.requestAnimationFrame = prevRaf;
+    globalThis.cancelAnimationFrame = prevCancelRaf;
+  }
 });

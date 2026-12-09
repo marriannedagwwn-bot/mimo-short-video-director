@@ -367,12 +367,14 @@ function card(shot, active, item, e, readiness = null, { formatVideoModel, getMe
   const attrsHtml = current
     ? videoAttributesHtml(attrsItems, e, current.outputUrl)
     : (attrsItems.length ? videoAttributesHtml(attrsItems, e) : "");
+  const hudHtml = attrsHtml
+    ? `<span class="sc-frame-hud"${attrsItems.length ? "" : " hidden"}>${attrsHtml}</span>`
+    : "";
   return `<div class="sc-node-preview"><button class="sc-shot" type="button" data-sc-shot="${e(shot.shotId)}" aria-pressed="${active}" aria-busy="${loading}"${loading ? ' aria-description="正在生成视频"' : ""} title="${e(title)}">
       <span class="sc-video-head">
         <span class="sc-video-label"><i class="sc-shot-dot is-${kind}" aria-hidden="true"></i><strong>${e(shot.shotId)}</strong>${shortCaption ? `<span class="sc-video-title">${e(shortCaption)}</span>` : ""}${durationBadge}${stateLabel && !loading ? " · " + stateLabel : ""}</span>
-        ${attrsHtml}
       </span>
-      <span class="sc-cover">${cover}</span>
+      <span class="sc-cover">${cover}${hudHtml}</span>
     </button>${loading ? `<button type="button" class="sc-cancel-task" data-sc-cancel-shot="${e(shot.shotId)}">取消任务</button>` : ""}${errorFootHtml}${active && current ? shotPlayerControls() : ""}</div>`;
 }
 
@@ -545,14 +547,14 @@ function historyNodesHtml(shotId, item, history, e, { formatVideoModel, getMeasu
           : `<button type="button" class="sc-history-adopt" data-sc-adopt-node="${e(v.key)}" data-sc-adopt-shot="${e(shotId)}">${v.revision ? "换回此版" : "采用此版"}</button>`;
     return `<div class="sc-history-node" data-sc-history-node="${e(v.key)}" data-sc-history-shot="${e(shotId)}" data-sc-history-url="${e(clean)}">
       <div class="sc-history-head">
-        <div class="sc-history-head-top">
-          <span class="sc-history-label"><strong>${e(v.label)}</strong>${timeText ? `<span class="sc-history-time">${e(timeText)}</span>` : ""}</span>
-          ${actionHtml}
-        </div>
-        ${videoAttributesHtml(attrs, e, v.url)}
+        <span class="sc-history-label"><strong>${e(v.label)}</strong>${timeText ? `<span class="sc-history-time">${e(timeText)}</span>` : ""}</span>
       </div>
       <div class="sc-history-card" data-sc-history-play="${e(v.key)}" data-sc-history-shot="${e(shotId)}" role="button" tabindex="0" aria-label="播放 ${e(shotId)} ${e(v.label)}">
         <span class="sc-cover">${clip(e(v.url) + "#t=0.1", 'muted tabindex="-1" aria-hidden="true"')}</span>
+        <div class="sc-frame-hud is-history">
+          ${videoAttributesHtml(attrs, e, v.url)}
+          <div class="sc-frame-hud-actions">${actionHtml}</div>
+        </div>
         <span class="sc-history-play-hint" aria-hidden="true"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="m7 4 12 8-12 8z"/></svg></span>
       </div>
     </div>`;
@@ -665,6 +667,8 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
       const body = items.map(it => `<span class="sc-video-attr is-${it.kind}">${e(it.text)}</span>`).join("");
       if (el.innerHTML !== body) el.innerHTML = body;
       el.hidden = !items.length;
+      const hud = el.closest(".sc-frame-hud");
+      if (hud && !hud.classList.contains("is-history")) hud.hidden = !items.length;
     }
     mediaToolbar?.dock();
   }
@@ -1456,8 +1460,6 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
           plan,
           context: timelineEditor.context,
           getAdoptedShots: timelineEditor.getAdoptedShots,
-          getReviewModelInfo: timelineEditor.getReviewModelInfo,
-          openModelSettings: timelineEditor.openModelSettings,
           jumpToCanvasShot: (shotId) => {
             setTimelineOpen(false);
             if (shotId && columns.has(shotId)) select(shotId, true);
@@ -1620,7 +1622,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
   });
   root.addEventListener("click", ev => {
     if (ev.target.closest("#shotVideoPromptReader")) enterPromptEdit();
-    if (ev.target.closest(".sc-player")) return;
+    if (ev.target.closest(".sc-player,.sc-history-adopt,.sc-history-saved-tag")) return;
     const histCard = ev.target.closest("[data-sc-history-play]");
     if (histCard) {
       const nodeEl = histCard.closest("[data-sc-history-node]");
@@ -1875,7 +1877,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
   const editorResize = new ResizeObserver(()=>{dockVideo();material.dock();});
   editorResize.observe(editor);editorResize.observe(material.panel);
 
-  return {root, showShot, inspector, center, setTimelineOpen, syncPromptReader, flashPromptReviewDone, enterPromptEdit, togglePromptEdit, refreshTimelineModel: () => timelineInstance?.refreshModelInfo(), dispose: () => {stopReviewScanTimer(); if (reviewFlashTimer) clearTimeout(reviewFlashTimer); particleWaves.dispose(); timelineInstance?.dispose(); mediaToolbar?.dispose?.(); setPreview(null); endLayoutPreview(false); observer.disconnect(); editorResize.disconnect(); navigation.dispose(); nodeDrop?.dispose(); material.dispose(); window.removeEventListener("keyup",spaceUp);window.removeEventListener("blur",spaceUp);}, refreshImageParameters: material.refreshParameters, refreshMaterials: material.render, refreshJobs: material.refreshJobs, imagePending:material.imagePending,
+  return {root, showShot, inspector, center, setTimelineOpen, syncPromptReader, flashPromptReviewDone, enterPromptEdit, togglePromptEdit, dispose: () => {stopReviewScanTimer(); if (reviewFlashTimer) clearTimeout(reviewFlashTimer); particleWaves.dispose(); timelineInstance?.dispose(); mediaToolbar?.dispose?.(); setPreview(null); endLayoutPreview(false); observer.disconnect(); editorResize.disconnect(); navigation.dispose(); nodeDrop?.dispose(); material.dispose(); window.removeEventListener("keyup",spaceUp);window.removeEventListener("blur",spaceUp);}, refreshImageParameters: material.refreshParameters, refreshMaterials: material.render, refreshJobs: material.refreshJobs, imagePending:material.imagePending,
     insertShotImage(id, asset) { return material.addImages(id, [asset], position(id), 1, {connectToShot:true}); },
     syncEmptySlots(seedSlots = []) {
       const filled = material.syncEmptySlots(seedSlots);

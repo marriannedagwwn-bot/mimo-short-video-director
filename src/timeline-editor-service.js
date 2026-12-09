@@ -7,21 +7,16 @@ import { ProductionStateError } from "./production-lineage.js";
 import { replaceFile } from "./atomic-file.js";
 import { renderSubtitleCopy } from "./canvas-subtitles.js";
 import { normalizeUpscaleOptions, renderUpscaledVideo } from "./canvas-upscale.js";
-import { GeminiClient } from "./gemini-client.js";
 import {
-  TIMELINE_AI_ACTION_IDS,
-  TIMELINE_AI_SEVERITIES,
   TIMELINE_MIN_CLIP_DURATION,
   TIMELINE_MIN_SPEED,
   TIMELINE_MAX_SPEED,
   TIMELINE_SCHEMA_VERSION,
   clamp,
-  computeSafeSpeedForSegment,
-  computeTimelineLayout,
-  guardTrimRangeAgainstAudio,
   isLastExportFresh,
   normalizeBgm,
   normalizeClip,
+  resolveTimelineExportSpec,
   roundSec,
   timelineSignature
 } from "../public/timeline-editor-model.js";
@@ -31,7 +26,7 @@ const SEGMENT_RE = /^[a-z0-9_-][a-z0-9._-]{0,159}$/i;
 const MAX_BGM_BYTES = 25 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
 const MAX_CLIPS = 64;
-const FFMPEG_TIMEOUT_MS = 180_000;
+const FFMPEG_TIMEOUT_MS = 360_000;
 const FFPROBE_TIMEOUT_MS = 20_000;
 
 const AUDIO_MIME_EXT = Object.freeze({
@@ -51,12 +46,6 @@ const VIDEO_MIME_EXT = Object.freeze({
   "video/mp4": ".mp4",
   "video/quicktime": ".mov",
   "video/webm": ".webm"
-});
-
-const PLATFORM_LABELS = Object.freeze({
-  douyin: "抖音",
-  bilibili: "B站",
-  xiaohongshu: "小红书"
 });
 
 function fail(message, status = 400, code = `TIMELINE_${status}`) {
@@ -168,302 +157,13 @@ export async function resolveTrustedTimelineMediaPath({ url, videoOutputRoot, vi
   return realFile;
 }
 
-export async function detectAudioActivityRegions(filePath, duration = 0) {
-  const safeDur = Math.max(0, roundSec(duration));
-  try {
-    const { stderr } = await execFileAsync("ffmpeg", [
-      "-i", filePath,
-      "-af", "silencedetect=n=-30dB:d=0.25",
-      "-f", "null", "-"
-    ], { timeout: FFPROBE_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 });
-
-    const silences = [];
-    let curStart = null;
-    for (const line of String(stderr || "").split(/\r?\n/)) {
-      const ms = line.match(/silence_start:\s*([\d.]+)/);
-      if (ms) {
-        curStart = roundSec(Number(ms[1]));
-        continue;
-      }
-      const me = line.match(/silence_end:\s*([\d.]+)/);
-      if (me && curStart !== null) {
-        const end = roundSec(Number(me[1]));
-        if (end > curStart) silences.push({ start: curStart, end });
-        curStart = null;
-      }
-    }
-    if (curStart !== null && safeDur > curStart) {
-      silences.push({ start: curStart, end: safeDur });
-    }
-
-    const activeRanges = [];
-    let pos = 0;
-    for (const sil of silences) {
-      if (sil.start - pos > 0.08) {
-        activeRanges.push({ start: roundSec(pos), end: roundSec(sil.start) });
-      }
-      pos = sil.end;
-    }
-    if (safeDur - pos > 0.08) {
-      activeRanges.push({ start: roundSec(pos), end: safeDur });
-    }
-    return { activeRanges, silenceRanges: silences };
-  } catch {
-    return { activeRanges: [], silenceRanges: [] };
-  }
-}
-
-export function extractShotDialogueMap(plan = null) {
-  const byShot = new Map();
-  for (const shot of plan?.shotPlan || []) {
-    if (!shot?.shotId) continue;
-    const entries = [];
-    for (const beat of shot.beats || []) {
-      const text = String(beat?.dialogue || beat?.spokenLine || "").trim();
-      if (!text || /^(?:无|无台词|无对白|none)$/i.test(text)) continue;
-      const start = Number(beat.startSeconds);
-      const end = Number(beat.endSeconds);
-      if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
-        entries.push({ start: roundSec(start), end: roundSec(end), label: text.slice(0, 36) });
-      }
-    }
-    if (entries.length) byShot.set(shot.shotId, entries);
-  }
-  return byShot;
-}
-
-export function buildTimelineReviewPrompts({
-  title,
-  premise,
-  clips,
-  platforms = ["douyin", "bilibili", "xiaohongshu"],
-  hasBgm = false,
-  audioActivityByClipId = new Map(),
-  dialogueByShotId = new Map()
-}) {
-  const layout = computeTimelineLayout(clips);
-  const platformNames = (platforms.length ? platforms : ["douyin", "bilibili", "xiaohongshu"])
-    .map((id) => PLATFORM_LABELS[id] || id)
-    .join("、");
-  const mappingLines = layout.clips.map((clip, idx) => {
-    const audioInfo = audioActivityByClipId.get(clip.id);
-    const activeVisible = (audioInfo?.activeRanges || [])
-      .filter((r) => r.end > clip.trimStart && r.start < clip.trimEnd && (r.end - r.start) >= 0.35)
-      .map((r) => {
-        const ts = roundSec(clip.timelineStart + Math.max(0, r.start - clip.trimStart) / clip.speed);
-        const te = roundSec(clip.timelineStart + Math.max(0, Math.min(r.end, clip.trimEnd) - clip.trimStart) / clip.speed);
-        return `${ts.toFixed(2)}-${te.toFixed(2)}s`;
-      });
-    const dialogues = (dialogueByShotId.get(clip.shotId) || [])
-      .map((d) => `${d.start}-${d.end}s「${d.label}」`);
-    const extras = [];
-    if (activeVisible.length) extras.push(`检测到有声/人声区间：${activeVisible.join("、")}`);
-    if (dialogues.length) extras.push(`分镜台词：${dialogues.join("；")}`);
-    const extraText = extras.length ? `\n    ${extras.join(" | ")}` : "";
-    return `- [${idx + 1}] ${clip.shotId}${clip.isHookCopy ? "（片头钩子复制段）" : ""}: 时间轴 ${clip.timelineStart.toFixed(2)}s - ${clip.timelineEnd.toFixed(2)}s（片段有效时长 ${clip.effectiveDuration.toFixed(2)}s，原片区间 ${clip.trimStart.toFixed(2)}s-${clip.trimEnd.toFixed(2)}s，倍速 ${clip.speed}x）${extraText}`;
-  }).join("\n");
-
-  const systemPrompt = [
-    "你是一位资深的短视频剪辑总监与完播率诊断专家，熟悉抖音、B站、小红书三个平台的 2 秒留存、5 秒钩子、叙事节奏、音画连贯性与 AI 生成动画常见的穿帮/节奏拖沓问题。",
-    "请认真完整观看并聆听整条视频（包含画面细节、人物服饰道具连贯性、镜头动作、配音台词、人物笑声/拟声叫声、静音空拍、笑点与情绪高潮），只基于你在视频中真实看到和听到的内容给出精准到时间轴秒数的剪辑标注。",
-    "硬性底线（人声保护）：action 为 \"trim\"（删减/裁剪）的区间绝对禁止覆盖任何人物说话、对白、拟声叫声（如阿呜/鲸鲸）或人物笑声！trim 只能切掉纯静默空拍或无台词的环境音拖尾，并且必须在人物说话/笑声彻底结束后留出至少 0.20 秒气口缓冲；如果一个镜头节奏偏慢但里面有人在说话，必须优先使用 \"speed\"（且含对白/人声段倍速严格控制在 1.06x-1.08x，保持人声自然温柔不发尖；只有纯静音或无台词动作段才用 1.20x-1.25x）或 \"hook\"（前置高光），绝不能用 trim 切掉人声。",
-    "所有时间点必须严格对齐下方提供的分镜时间轴映射表，每条标注的 timelineStart 和 timelineEnd 必须严格落在对应 shotId 所在的单个片段区间内，禁止跨片段越界，禁止臆造视频中不存在的画面或台词。",
-    "只输出严格合法的 JSON，不要输出 Markdown 代码块或其他多余文字。"
-  ].join("\n");
-
-  const userPrompt = [
-    `请对这条 ${layout.totalDuration.toFixed(2)} 秒的完整粗剪成片进行全片剪辑诊断，目标发布平台：${platformNames}。`,
-    title ? `作品名称：《${title}》` : "",
-    premise ? `剧情简介：${premise}` : "",
-    `当前音轨状态：${hasBgm ? "已铺设背景音乐（BGM）" : "暂无背景音乐（纯原声/配音）"}`,
-    "",
-    `分镜时间轴映射与音轨检测（整条成片由以下 ${layout.clips.length} 个片段顺序拼接）：`,
-    mappingLines,
-    "",
-    "请重点排查以下 5 类会在时间轴上直接高亮标注的问题（每条标注对应一种剪辑动作 action）：",
-    '1. "trim"（红色-删减/裁剪）：仅限纯静默空拍、人物说完且笑声完全结束 0.2s 之后的无信息量拖尾；绝对禁止切到人物说话、叫声或笑声！',
-    '2. "replace"（黄色-替换/重抽）：画面穿帮、人物服饰/道具突然消失或变形、动作逻辑断裂、需要回画布重抽或遮盖的片段。',
-    '3. "hook"（紫色-高光前置）：全片最具反差萌/冲突张力/喜剧爆发力的 2-4 秒高光片段，适合复制放到片头 0 秒作为黄金钩子。',
-    '4. "speed"（蓝色-变速提速）：节奏偏慢的片段——有人物说话/台词的镜头只能用 1.06x-1.08x 轻微提速，纯无台词动作镜头可用 1.20x-1.25x。',
-    '5. "audio"（绿色-音效/BGM 节拍）：特别适合做 BGM 突然静音留白（喜剧定格）、加提示音/重音转场、或对白听感需要处理的节点。',
-    "",
-    "输出严格遵循以下 JSON 结构（issues 数量控制在 5-12 条最精准、最具实操价值的标注，按 timelineStart 升序排列）：",
-    JSON.stringify({
-      overallScore: 72,
-      hook2sScore: 52,
-      hook5sScore: 62,
-      summary: "2-3 句全片剪辑总评",
-      platformVerdict: {
-        douyin: "针对抖音的一句话判断与核心建议",
-        bilibili: "针对 B 站的一句话判断与核心建议",
-        xiaohongshu: "针对小红书的一句话判断与核心建议"
-      },
-      issues: [
-        {
-          id: "ISS-01",
-          shotId: layout.clips[0]?.shotId || "A01",
-          timelineStart: 0.0,
-          timelineEnd: 2.5,
-          shotLocalStart: 0.0,
-          shotLocalEnd: 2.5,
-          action: "trim",
-          severity: "high",
-          category: "pacing",
-          title: "≤16字简短标题",
-          observation: "你在视频画面和音频里真实看到的细节证据",
-          reason: "为什么影响完播率或观感",
-          suggestion: "具体可执行的剪辑修改建议"
-        }
-      ]
-    }, null, 2)
-  ].filter(Boolean).join("\n");
-
-  return { systemPrompt, userPrompt, layout };
-}
-
-export function validateAndNormalizeTimelineReview(raw, clips, meta = {}) {
-  if (!raw || typeof raw !== "object" || !Array.isArray(raw.issues)) {
-    fail("AI 审片返回结构无效（缺少 issues 数组）。", 502, "TIMELINE_REVIEW_SCHEMA_INVALID");
-  }
-  const layout = computeTimelineLayout(clips);
-  const validShotIds = new Set(layout.clips.map((c) => c.shotId));
-  const audioActivityByClipId = meta.audioActivityByClipId instanceof Map ? meta.audioActivityByClipId : new Map();
-  const dialogueByShotId = meta.dialogueByShotId instanceof Map ? meta.dialogueByShotId : new Map();
-  const normalizedIssues = [];
-
-  for (let i = 0; i < raw.issues.length; i += 1) {
-    const item = raw.issues[i];
-    if (!item || typeof item !== "object") continue;
-    const action = String(item.action || "").trim().toLowerCase();
-    if (!TIMELINE_AI_ACTION_IDS.includes(action)) continue;
-
-    const rawStart = Number(item.timelineStart);
-    const rawEnd = Number(item.timelineEnd);
-    if (!Number.isFinite(rawStart) || !Number.isFinite(rawEnd) || rawEnd <= rawStart) continue;
-
-    // Resolve authoritative clip by shotId overlap first, falling back to timeline midpoint overlap
-    const mid = (rawStart + rawEnd) / 2;
-    const requestedShotId = String(item.shotId || "").trim();
-    const matchedClip = (validShotIds.has(requestedShotId)
-      ? layout.clips.find((c) => c.shotId === requestedShotId && rawStart < c.timelineEnd && rawEnd > c.timelineStart)
-      : null)
-      || layout.clips.find((c) => mid >= c.timelineStart && mid <= c.timelineEnd)
-      || (validShotIds.has(requestedShotId) ? layout.clips.find((c) => c.shotId === requestedShotId) : null);
-
-    if (!matchedClip) continue;
-
-    // Clamp deterministically inside the matched clip's timeline bounds so one-click adopt can never cut into an adjacent clip
-    let clampedStart = clamp(roundSec(rawStart), matchedClip.timelineStart, Math.max(matchedClip.timelineStart, roundSec(matchedClip.timelineEnd - TIMELINE_MIN_CLIP_DURATION)));
-    let clampedEnd = clamp(roundSec(rawEnd), Math.min(matchedClip.timelineEnd, roundSec(clampedStart + TIMELINE_MIN_CLIP_DURATION)), matchedClip.timelineEnd);
-    if (clampedEnd - clampedStart < 0.15) continue;
-
-    // Derive immutable source-media coordinates [sourceStart, sourceEnd]
-    let sourceStart = clamp(roundSec(matchedClip.trimStart + (clampedStart - matchedClip.timelineStart) * matchedClip.speed), matchedClip.trimStart, matchedClip.trimEnd);
-    let sourceEnd = clamp(roundSec(matchedClip.trimStart + (clampedEnd - matchedClip.timelineStart) * matchedClip.speed), sourceStart, matchedClip.trimEnd);
-
-    // Deterministic speech-safety guard for "trim" & "speed" actions
-    let speechProtected = false;
-    let speechGuardNote = "";
-    let recommendedSpeed;
-    if (action === "trim") {
-      const audioInfo = audioActivityByClipId.get(matchedClip.id);
-      const dialogueRanges = dialogueByShotId.get(matchedClip.shotId) || [];
-      const guarded = guardTrimRangeAgainstAudio({
-        sourceStart,
-        sourceEnd,
-        clipTrimStart: matchedClip.trimStart,
-        clipTrimEnd: matchedClip.trimEnd,
-        activeAudioRanges: audioInfo?.activeRanges || [],
-        dialogueRanges
-      });
-      sourceStart = guarded.sourceStart;
-      sourceEnd = guarded.sourceEnd;
-      speechProtected = guarded.speechProtected;
-      speechGuardNote = guarded.speechGuardNote;
-      if (guarded.adjusted) {
-        clampedStart = roundSec(matchedClip.timelineStart + (sourceStart - matchedClip.trimStart) / matchedClip.speed);
-        clampedEnd = roundSec(matchedClip.timelineStart + (sourceEnd - matchedClip.trimStart) / matchedClip.speed);
-      }
-    } else if (action === "speed") {
-      const audioInfo = audioActivityByClipId.get(matchedClip.id);
-      const dialogueRanges = dialogueByShotId.get(matchedClip.shotId) || [];
-      const textSpeedMatch = String(item.suggestion || "").match(/(1\.\d{1,2})\s*[xX倍]/);
-      const safe = computeSafeSpeedForSegment({
-        suggestedSpeed: textSpeedMatch ? Number(textSpeedMatch[1]) : null,
-        sourceStart,
-        sourceEnd,
-        activeAudioRanges: audioInfo?.activeRanges || [],
-        dialogueRanges
-      });
-      recommendedSpeed = safe.speed;
-      if (safe.speechCapped) {
-        speechGuardNote = "该段包含人物说话，提速已自动限制在 1.06x–1.08x 以保持人声自然。";
-      }
-    }
-
-    const shotLocalStart = roundSec(clampedStart - matchedClip.timelineStart);
-    const shotLocalEnd = roundSec(clampedEnd - matchedClip.timelineStart);
-    const severity = TIMELINE_AI_SEVERITIES.includes(String(item.severity || "").toLowerCase())
-      ? String(item.severity).toLowerCase()
-      : "medium";
-
-    normalizedIssues.push({
-      id: `ISS-${String(normalizedIssues.length + 1).padStart(2, "0")}`,
-      shotId: matchedClip.shotId,
-      clipId: matchedClip.id,
-      timelineStart: clampedStart,
-      timelineEnd: clampedEnd,
-      shotLocalStart,
-      shotLocalEnd,
-      sourceStart,
-      sourceEnd,
-      speechProtected,
-      ...(recommendedSpeed !== undefined ? { recommendedSpeed } : {}),
-      ...(speechGuardNote ? { speechGuardNote } : {}),
-      action,
-      severity,
-      category: String(item.category || action).trim().slice(0, 32),
-      title: String(item.title || "建议优化片段").trim().slice(0, 48),
-      observation: String(item.observation || "").trim().slice(0, 400),
-      reason: String(item.reason || "").trim().slice(0, 400),
-      suggestion: String(item.suggestion || "").trim().slice(0, 400),
-      status: "pending"
-    });
-  }
-
-  if (!normalizedIssues.length) {
-    fail("AI 审片未返回任何落在当前时间轴区间内的有效标注。", 502, "TIMELINE_REVIEW_EMPTY");
-  }
-
-  normalizedIssues.sort((a, b) => a.timelineStart - b.timelineStart || a.timelineEnd - b.timelineEnd);
-
-  const verdicts = raw.platformVerdict && typeof raw.platformVerdict === "object" ? raw.platformVerdict : {};
-  return {
-    reviewedAt: new Date().toISOString(),
-    timelineSignature: meta.timelineSignature || "",
-    model: String(meta.model || ""),
-    thinkingLevel: String(meta.thinkingLevel || ""),
-    platforms: Array.isArray(meta.platforms) && meta.platforms.length ? meta.platforms : ["douyin", "bilibili", "xiaohongshu"],
-    overallScore: Math.round(clamp(Number(raw.overallScore) || 70, 0, 100)),
-    hook2sScore: Math.round(clamp(Number(raw.hook2sScore) || 55, 0, 100)),
-    hook5sScore: Math.round(clamp(Number(raw.hook5sScore) || 60, 0, 100)),
-    summary: String(raw.summary || "").trim().slice(0, 600),
-    platformVerdict: {
-      douyin: String(verdicts.douyin || "").trim().slice(0, 240),
-      bilibili: String(verdicts.bilibili || "").trim().slice(0, 240),
-      xiaohongshu: String(verdicts.xiaohongshu || "").trim().slice(0, 240)
-    },
-    issues: normalizedIssues
-  };
-}
-
 export function buildFfmpegTimelineArgs({
   resolvedClips,
   resolvedBgm = null,
   outputPath,
   targetWidth = 1920,
   targetHeight = 1080,
-  videoBitrate = "8000k",
+  videoBitrate = "12000k",
   audioBitrate = "192k",
   videoCodec = "h264_videotoolbox"
 }) {
@@ -489,7 +189,7 @@ export function buildFfmpegTimelineArgs({
     const aLabel = `a${i}`;
     const vPts = speed === 1 ? "PTS-STARTPTS" : `(PTS-STARTPTS)/${speed}`;
     filterParts.push(
-      `[${i}:v]trim=start=${start}:end=${end},setpts=${vPts},fps=25,scale=${targetWidth}:${targetHeight}:force_original_aspect_ratio=decrease,pad=${targetWidth}:${targetHeight}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,format=yuv420p[${vLabel}]`
+      `[${i}:v]trim=start=${start}:end=${end},setpts=${vPts},fps=25,scale=${targetWidth}:${targetHeight}:force_original_aspect_ratio=decrease:flags=lanczos,pad=${targetWidth}:${targetHeight}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,format=yuv420p[${vLabel}]`
     );
 
     if (item.hasAudio) {
@@ -611,7 +311,6 @@ function validateTimelinePayload(timeline) {
   }
   const clips = timeline.clips.map((c, idx) => normalizeClip(c, idx));
   const bgm = normalizeBgm(timeline.bgm);
-  const review = timeline.review && typeof timeline.review === "object" ? timeline.review : null;
   const rawLastExport = timeline.lastExport && typeof timeline.lastExport === "object" ? timeline.lastExport : null;
   const lastExport = rawLastExport && isLastExportFresh({ clips, bgm, lastExport: rawLastExport })
     ? rawLastExport
@@ -620,7 +319,6 @@ function validateTimelinePayload(timeline) {
     schema: TIMELINE_SCHEMA_VERSION,
     clips,
     bgm,
-    review,
     lastExport
   };
 }
@@ -628,10 +326,7 @@ function validateTimelinePayload(timeline) {
 export function createTimelineEditorService({
   store,
   workspaces,
-  publicDir,
-  getConfig,
-  resolveTimelineReviewSetting,
-  geminiClientFactory
+  publicDir
 }) {
   async function resolveContext(input = {}) {
     const { projectId, runId, variantId, revision } = input;
@@ -730,23 +425,30 @@ export function createTimelineEditorService({
     };
   }
 
-  function pickTargetDimensions(plan, resolvedClips, maxHeight = 1080) {
-    const aspect = String(plan?.productionStrategy?.targetAspectRatio || "").trim();
-    const first = resolvedClips[0] || {};
-    const portrait = aspect === "9:16" || (first.height > first.width && first.width > 0);
-    if (maxHeight <= 720) {
-      return portrait ? { width: 720, height: 1280 } : { width: 1280, height: 720 };
+  function pickExportSpec(plan, resolvedClips, requestedResolution = "auto") {
+    try {
+      return resolveTimelineExportSpec({
+        resolution: requestedResolution,
+        clips: resolvedClips,
+        targetAspectRatio: plan?.productionStrategy?.targetAspectRatio || ""
+      });
+    } catch (error) {
+      fail(error?.message || "不支持的导出分辨率，请选择自动、1080P、2K 或 4K。", 400, "TIMELINE_EXPORT_RESOLUTION_INVALID");
     }
-    return portrait ? { width: 1080, height: 1920 } : { width: 1920, height: 1080 };
   }
 
   async function load(input) {
     const ctx = await resolveContext(input);
     const record = await readJsonFile(ctx.timelineFile);
+    let timeline = null;
+    if (record?.timeline && typeof record.timeline === "object") {
+      const { review: _legacyReview, ...rest } = record.timeline;
+      timeline = rest;
+    }
     return {
       ok: true,
       version: record?.version || 0,
-      timeline: record?.timeline || null,
+      timeline,
       updatedAt: record?.updatedAt || null
     };
   }
@@ -898,153 +600,27 @@ export function createTimelineEditorService({
     };
   }
 
-  async function review(input) {
-    const ctx = await resolveContext(input);
-    const config = getConfig();
-    const setting = resolveTimelineReviewSetting(input.modelOverrides || {});
-    if (setting.provider !== "Gemini") {
-      fail(`剪辑 AI 审片需要支持原生视频输入的 Gemini 模型，当前配置为 ${setting.provider}。请在模型设置中切换为 Gemini 4。`, 400, "TIMELINE_REVIEW_PROVIDER_UNSUPPORTED");
-    }
-    if (!config.gemini?.enabled) {
-      fail("未配置 GEMINI_API_KEY，无法运行剪辑 AI 全片审片。", 409, "TIMELINE_REVIEW_GEMINI_UNCONFIGURED");
-    }
-
-    const resolvedClips = await resolveAndProbeClips(ctx, input.clips || []);
-    const resolvedBgm = await resolveOptionalBgm(ctx, input.bgm || null);
-    const plan = await store.readArtifactContent(ctx.manifest, ctx.artifact);
-
-    await fs.mkdir(ctx.workDir, { recursive: true });
-    const sig = timelineSignature(resolvedClips, resolvedBgm);
-    const sigHash = createHash("sha256").update(sig).digest("hex").slice(0, 16);
-    const previewFile = path.join(ctx.workDir, `review-${sigHash}.mp4`);
-
-    const dims = pickTargetDimensions(plan, resolvedClips, 720);
-    await runFfmpegWithCodecFallback((codec) => buildFfmpegTimelineArgs({
-      resolvedClips,
-      resolvedBgm,
-      outputPath: previewFile,
-      targetWidth: dims.width,
-      targetHeight: dims.height,
-      videoBitrate: "1000k",
-      audioBitrate: "96k",
-      videoCodec: codec
-    }));
-
-    const platforms = Array.isArray(input.platforms) && input.platforms.length
-      ? input.platforms.filter((p) => Object.hasOwn(PLATFORM_LABELS, p))
-      : ["douyin", "bilibili", "xiaohongshu"];
-
-    // Detect per-clip active audio/speech ranges in parallel (~30ms/clip) so Gemini & our trim guard protect voices!
-    const audioByPath = new Map();
-    await Promise.all([...new Map(resolvedClips.map((c) => [c.filePath, c])).values()].map(async (c) => {
-      const info = c.hasAudio
-        ? await detectAudioActivityRegions(c.filePath, c.sourceDuration)
-        : { activeRanges: [], silenceRanges: [] };
-      audioByPath.set(c.filePath, info);
-    }));
-    const audioActivityByClipId = new Map(resolvedClips.map((c) => [c.id, audioByPath.get(c.filePath) || { activeRanges: [], silenceRanges: [] }]));
-    const dialogueByShotId = extractShotDialogueMap(plan);
-
-    const { systemPrompt, userPrompt } = buildTimelineReviewPrompts({
-      title: plan?.title || ctx.variantId,
-      premise: plan?.storyPremise || plan?.logline || "",
-      clips: resolvedClips,
-      platforms,
-      hasBgm: Boolean(resolvedBgm),
-      audioActivityByClipId,
-      dialogueByShotId
-    });
-
-    const client = geminiClientFactory
-      ? geminiClientFactory({ ...config.gemini, model: setting.model, thinkingLevel: setting.thinkingLevel || "", maxCompletionTokens: 32768 })
-      : new GeminiClient({
-        ...config.gemini,
-        model: setting.model,
-        thinkingLevel: setting.thinkingLevel || "",
-        maxCompletionTokens: 32768
-      });
-
-    const t0 = Date.now();
-    let usage = null;
-    try {
-      const rawJson = await client.withUploadedFile(
-        { filePath: previewFile, mimeType: "video/mp4", displayName: `timeline-${ctx.variantId}-${sigHash}.mp4` },
-        (readyFile) => client.generateJson({
-          prompt: userPrompt,
-          systemPrompt,
-          video: { fileUri: readyFile.uri, mimeType: readyFile.mimeType },
-          model: setting.model,
-          thinkingLevel: setting.thinkingLevel || undefined,
-          maxCompletionTokens: 32768,
-          onCompletion: (completion) => { usage = completion?.usage || null; }
-        })
-      );
-      const elapsedSec = roundSec((Date.now() - t0) / 1000);
-      const reviewResult = validateAndNormalizeTimelineReview(rawJson, resolvedClips, {
-        timelineSignature: sig,
-        model: setting.model,
-        thinkingLevel: setting.thinkingLevel || "",
-        platforms,
-        audioActivityByClipId,
-        dialogueByShotId
-      });
-
-      // Persist review into saved timeline if one exists or create initial record
-      await store.withRunLock(ctx.projectId, ctx.runId, async () => {
-        const existing = await readJsonFile(ctx.timelineFile);
-        const baseTimeline = existing?.timeline
-          ? validateTimelinePayload({ ...existing.timeline, clips: resolvedClips, bgm: resolvedBgm || existing.timeline.bgm })
-          : { schema: TIMELINE_SCHEMA_VERSION, clips: resolvedClips, bgm: resolvedBgm, review: null, lastExport: null };
-        baseTimeline.review = reviewResult;
-        await writeAtomicJson(ctx.timelineFile, {
-          version: (existing?.version || 0) + 1,
-          revision: ctx.revision,
-          updatedAt: new Date().toISOString(),
-          timeline: baseTimeline
-        });
-      });
-
-      return {
-        ok: true,
-        review: reviewResult,
-        clips: resolvedClips.map((c) => ({
-          id: c.id,
-          url: c.url,
-          sourceDuration: c.sourceDuration,
-          trimStart: c.trimStart,
-          trimEnd: c.trimEnd
-        })),
-        usage,
-        elapsedSec,
-        model: setting.model,
-        thinkingLevel: setting.thinkingLevel || ""
-      };
-    } finally {
-      await fs.unlink(previewFile).catch(() => {});
-    }
-  }
-
   async function exportVideo(input) {
     const ctx = await resolveContext(input);
     const resolvedClips = await resolveAndProbeClips(ctx, input.clips || []);
     const resolvedBgm = await resolveOptionalBgm(ctx, input.bgm || null);
     const plan = await store.readArtifactContent(ctx.manifest, ctx.artifact);
+    const spec = pickExportSpec(plan, resolvedClips, input.resolution);
 
     const exportsDir = path.join(ctx.videoOutputRoot, "timeline-exports");
     await fs.mkdir(exportsDir, { recursive: true });
     const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
     const base = safeFilenameBase(plan?.title || ctx.variantId);
-    const filename = `${base}-${stamp}.mp4`;
+    const filename = `${base}-${spec.resolution}-${stamp}.mp4`;
     const outFile = path.join(exportsDir, filename);
 
-    const dims = pickTargetDimensions(plan, resolvedClips, 1080);
     const { codec } = await runFfmpegWithCodecFallback((selectedCodec) => buildFfmpegTimelineArgs({
       resolvedClips,
       resolvedBgm,
       outputPath: outFile,
-      targetWidth: dims.width,
-      targetHeight: dims.height,
-      videoBitrate: "8000k",
+      targetWidth: spec.width,
+      targetHeight: spec.height,
+      videoBitrate: spec.videoBitrate,
       audioBitrate: "192k",
       videoCodec: selectedCodec
     }));
@@ -1053,9 +629,12 @@ export function createTimelineEditorService({
     const exportRecord = {
       url: `${ctx.videoPublicBasePath}/timeline-exports/${encodeURIComponent(filename)}`,
       filename,
+      resolution: spec.resolution,
+      resolutionLabel: spec.label,
+      requestedResolution: spec.requested,
       durationSeconds: info.duration,
-      width: info.width || dims.width,
-      height: info.height || dims.height,
+      width: info.width || spec.width,
+      height: info.height || spec.height,
       sizeBytes: stat.size,
       codec,
       timelineSignature: timelineSignature(resolvedClips, resolvedBgm),
@@ -1066,7 +645,7 @@ export function createTimelineEditorService({
       const existing = await readJsonFile(ctx.timelineFile);
       const baseTimeline = existing?.timeline
         ? validateTimelinePayload({ ...existing.timeline, clips: resolvedClips, bgm: resolvedBgm })
-        : validateTimelinePayload({ schema: TIMELINE_SCHEMA_VERSION, clips: resolvedClips, bgm: resolvedBgm, review: null, lastExport: null });
+        : validateTimelinePayload({ schema: TIMELINE_SCHEMA_VERSION, clips: resolvedClips, bgm: resolvedBgm, lastExport: null });
       const updated = { ...baseTimeline, lastExport: exportRecord };
       await writeAtomicJson(ctx.timelineFile, {
         version: (existing?.version || 0) + 1,
@@ -1083,6 +662,8 @@ export function createTimelineEditorService({
         id: c.id,
         url: c.url,
         sourceDuration: c.sourceDuration,
+        width: c.width,
+        height: c.height,
         trimStart: c.trimStart,
         trimEnd: c.trimEnd
       }))
@@ -1385,7 +966,6 @@ export function createTimelineEditorService({
     if (action === "upscale-cancel") return upscaleCancel(input);
     if (action === "upscale-dismiss") return upscaleDismiss(input);
     if (action === "upload-video") return uploadVideo(input);
-    if (action === "review") return review(input);
     if (action === "export") return exportVideo(input);
     fail(`未知的时间轴接口：${action}`, 404, "TIMELINE_ROUTE_NOT_FOUND");
   }
@@ -1393,6 +973,6 @@ export function createTimelineEditorService({
   return {
     request, load, save, probe, uploadBgm, uploadVideo,
     upscaleVideo, upscaleStart, upscaleStatus, upscaleCancel, upscaleDismiss,
-    review, exportVideo
+    exportVideo
   };
 }

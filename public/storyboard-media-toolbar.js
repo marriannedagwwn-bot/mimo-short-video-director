@@ -517,9 +517,9 @@ export function mountMediaToolbar({
     bar.style.left = left + "px";
     bar.style.top = top + "px";
   }
-  function add(item,assets,cols) {
-    const node=material.addImages(item.home,assets,item.box,cols);
-    if (node) focus(node);
+  function add(item,assets,cols,{focusNode = false, select = false} = {}) {
+    const node=material.addImages(item.home,assets,item.box,cols,{select});
+    if (node && focusNode) focus(node);
     return node;
   }
   function subtitleDialog(item) {
@@ -656,8 +656,8 @@ export function mountMediaToolbar({
           const asset={...canvasImageAsset(canvas,item.home+"-全景视角.png"),projection:"perspective"};
           const use = button.hasAttribute("data-use-view");
           material.markPanorama(item.node);
-          const node=material.addImages(item.home,[asset],item.box,1,{panoramaSource:use ? item.node : null});
-          if (node) { dialog.close(); focus(node); }
+          const node=material.addImages(item.home,[asset],item.box,1,{panoramaSource:use ? item.node : null,select:false});
+          if (node) dialog.close();
         } catch(error) {body.querySelector("[role=status]").textContent=error.message;}
       };
     }

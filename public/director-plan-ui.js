@@ -157,7 +157,7 @@ function topicsCardHtml(msg, busy = false) {
   const cards = (msg.topics || []).map((topic) => {
     const picked = msg.pickedTopicId === topic.id;
     const modeLabel = topic.narrativeMode === "slice_of_life" ? "生活片段" : "剧情冲突";
-    const timeline = computeTopicTimelineRanges(topic.estimatedSeconds || 80);
+    const timeline = computeTopicTimelineRanges(topic.estimatedSeconds || 55);
     const [r1, r2, r3, r4] = timeline.beats;
     const hasSecond = Boolean(String(topic.escalationSecond || "").trim());
     const beatsHtml = hasSecond
@@ -254,6 +254,21 @@ function questionCardHtml(msg, activeQuestions) {
       </div>
     </div>
   </div>`;
+}
+
+export function summarizeDirectorPlanSheetTrigger(controller) {
+  const state = controller?.planState || { confirmed: [], openTopics: [] };
+  const confirmedCount = Array.isArray(state.confirmed) ? state.confirmed.length : 0;
+  const openCount = Array.isArray(state.openTopics) ? state.openTopics.length : 0;
+  const total = Math.max(3, confirmedCount + openCount);
+  const ready = Boolean(controller?.lastReadiness?.readyForDraft || confirmedCount >= 3);
+  if (controller?.draft) {
+    return { label: "查看成稿", tone: "ready", hasDraft: true };
+  }
+  if (ready) {
+    return { label: `策划单 ${confirmedCount}/${total}`, tone: "ready", hasDraft: false };
+  }
+  return { label: `策划单 ${confirmedCount}/${total}`, tone: confirmedCount > 0 ? "progress" : "idle", hasDraft: false };
 }
 
 export function renderDirectorPlanSheet(el, controller, creatorContext) {
@@ -404,12 +419,16 @@ export function renderDirectorPlanSheet(el, controller, creatorContext) {
       ? (controller.draft ? "保留已拍板方向，重写并自动五维终审精修" : "先写初稿，再自动五维终审精修 · 保留初稿备份")
       : (controller.draft ? "保留已拍板方向，重新整理正文与台词" : "按已拍板方向成稿 · 自动补全细节与台词");
 
-  el.innerHTML = `<div class="dp-sheet-head">
+  el.innerHTML = `<div class="dp-mobile-sheet-handle" aria-hidden="true"></div>
+  <div class="dp-sheet-head">
     <div>
       <span class="dp-sheet-mode">SLATE · ${escapeHtml(modeBadge)}</span>
       <h4>${escapeHtml(state.workingTitle || "实时策划单")}</h4>
     </div>
-    ${headerAction}
+    <div class="dp-sheet-head-right">
+      ${headerAction}
+      <button type="button" class="dp-mobile-sheet-close" data-dp-close-sheet aria-label="收起策划单">×</button>
+    </div>
   </div>
   ${bodyHtml}
   <div class="dp-sheet-footer">
@@ -441,7 +460,7 @@ export function renderDirectorPlanDraftQuotes(trayEl, controller, busy = false) 
   }).join("");
 }
 
-export function renderDirectorPlanDraftView(el, controller, creatorContext) {
+export function renderDirectorPlanDraftView(el, controller, creatorContext, { draftSheetOpen = false } = {}) {
   if (!el || !controller.draft) return;
   const draft = controller.draft;
   const normalized = normalizeStoryText(draft.storyText || "");
@@ -502,15 +521,21 @@ export function renderDirectorPlanDraftView(el, controller, creatorContext) {
     ? draft.notes.map((item) => `<li>${escapeHtml(item)}</li>`).join("")
     : "";
 
+  const shortSeconds = Number.isFinite(Number(creatorContext.targetDurationSeconds)) && Number(creatorContext.targetDurationSeconds) > 0
+    ? (draft.estimatedSeconds || Math.round(Number(creatorContext.targetDurationSeconds)))
+    : (draft.estimatedSeconds || 45);
   const durationText = Number.isFinite(Number(creatorContext.targetDurationSeconds)) && Number(creatorContext.targetDurationSeconds) > 0
-    ? `预估 ${draft.estimatedSeconds || Math.round(Number(creatorContext.targetDurationSeconds))} 秒`
-    : `按事件估算约 ${draft.estimatedSeconds || 45} 秒`;
+    ? `预估 ${shortSeconds} 秒`
+    : `按事件估算约 ${shortSeconds} 秒`;
 
   const sidePill = fixedName && hasProtagonist
     ? (draft.finalReview
       ? `<span class="dp-slate-pill is-ready">${!isPolishedVersion ? "初稿备份" : "已终审精修"}</span>`
       : `<span class="dp-slate-pill is-ready">台词可锁定</span>`)
     : `<span class="dp-slate-pill is-warn">需核对主角</span>`;
+  const stickyMetaText = hasAudit
+    ? `排雷 ${revisedCount}/${auditItems.length} · 台词 ${dialogueCount}`
+    : `台词 ${dialogueCount} · 细节核对`;
 
   const versionTabsHtml = hasVersionSwitch
     ? `<div class="dp-draft-version-tabs" role="tablist" aria-label="成稿版本切换">
@@ -587,7 +612,7 @@ export function renderDirectorPlanDraftView(el, controller, creatorContext) {
     <div class="dp-draft-main">
       <div class="dp-draft-topbar">
         <div class="dp-draft-topbar-left">
-          <button type="button" class="text-button dp-back-btn" data-dp-view="plan">← 返回继续规划</button>
+          <button type="button" class="text-button dp-back-btn" data-dp-view="plan"><span class="dp-back-full">← 返回继续规划</span><span class="dp-back-short">← 返回</span></button>
           ${versionTabsHtml}
         </div>
         <div class="dp-draft-topbar-right">
@@ -606,11 +631,21 @@ export function renderDirectorPlanDraftView(el, controller, creatorContext) {
           <div class="dp-draft-stats">
             <span class="${overLimit ? "is-warn" : ""}">${charCount} / ${STORY_SOURCE_TEXT_MAX_CHARS} 字</span>
             <span class="dp-stats-dot" aria-hidden="true">·</span>
-            <span>${escapeHtml(durationText)}</span>
+            <span class="dp-stat-full">${escapeHtml(durationText)}</span>
+            <span class="dp-stat-short">~${shortSeconds}秒</span>
             <span class="dp-stats-dot" aria-hidden="true">·</span>
             <span class="${hasProtagonist ? "is-ok" : "is-warn"}" data-dp-protagonist-status>${fixedName ? (hasProtagonist ? `✓ 已含主角「${escapeHtml(fixedName)}」` : `⚠ 正文未出现主角「${escapeHtml(fixedName)}」`) : "⚠ 需填写主角设定"}</span>
           </div>
           <span class="dp-paper-hint">${isEditMode ? "源码编辑中 · 实时同步正文" : "拖选任意句子 → 添加到改稿 / 行内编辑"}</span>
+          <div class="dp-paper-mobile-tools">
+            <div class="dp-mode-switch" role="tablist" aria-label="正文阅读与源码模式">
+              <button type="button" class="dp-mode-btn${!isEditMode ? " is-active" : ""}" data-dp-draft-mode="read" role="tab" aria-selected="${!isEditMode ? "true" : "false"}"${busy ? " disabled" : ""}>划词</button>
+              <button type="button" class="dp-mode-btn${isEditMode ? " is-active" : ""}" data-dp-draft-mode="edit" role="tab" aria-selected="${isEditMode ? "true" : "false"}"${busy ? " disabled" : ""}>手改</button>
+            </div>
+            <button type="button" class="dp-copy-draft-btn" data-dp-copy-draft title="复制当前版本正文" aria-label="复制当前版本正文">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            </button>
+          </div>
         </div>
         ${versionBannerHtml}
         <div class="dp-paper-scroll" data-dp-paper-scroll>
@@ -655,13 +690,26 @@ export function renderDirectorPlanDraftView(el, controller, creatorContext) {
       </div>
     </div>
 
-    <aside class="dp-draft-side">
+    <div class="dp-draft-sticky-bar" data-dp-draft-sticky-bar>
+      <button type="button" class="dp-sticky-review-btn" data-dp-toggle-draft-sheet aria-expanded="${draftSheetOpen ? "true" : "false"}">
+        <span class="dp-sticky-pill-row">${sidePill}</span>
+        <span class="dp-sticky-meta-row"><span>${escapeHtml(stickyMetaText)}</span><span class="dp-sticky-chev" aria-hidden="true">⌃</span></span>
+      </button>
+      <button type="button" class="dp-sticky-cta" data-dp-adopt="start" ${canStartDirectly ? "" : "disabled"}>填入并拆镜头 →</button>
+    </div>
+
+    <div class="dp-sheet-backdrop${draftSheetOpen ? "" : " hidden"}" data-dp-close-draft-sheet aria-hidden="true"></div>
+    <aside class="dp-draft-side${draftSheetOpen ? " is-mobile-open" : ""}">
+      <div class="dp-mobile-sheet-handle" aria-hidden="true"></div>
       <div class="dp-sheet-head">
         <div>
           <span class="dp-sheet-mode">SLATE · 成稿审阅</span>
           <h4>成稿核对与送拍</h4>
         </div>
-        ${sidePill}
+        <div class="dp-sheet-head-right">
+          ${sidePill}
+          <button type="button" class="dp-mobile-sheet-close" data-dp-close-draft-sheet aria-label="收起成稿审阅">×</button>
+        </div>
       </div>
       ${sideTabsHtml}
       <div class="dp-sheet-scroll">

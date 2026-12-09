@@ -520,7 +520,7 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
     selectNode(n); inputsChanged("image");
     return n;
   }
-  function addImages(home, assets, anchor, columns = 1, {panoramaSource = null, replaceViews = false, connectToShot = Boolean(panoramaSource)} = {}) {
+  function addImages(home, assets, anchor, columns = 1, {panoramaSource = null, replaceViews = false, connectToShot = Boolean(panoramaSource), select = false} = {}) {
     if (panoramaSource && !canChangeLink(panoramaSource,home)) throw Error("镜头或全景图正在处理，请稍后再使用此视角。");
     if (disposed || !assets.length) return;
     const oldViews = replaceViews ? [...nodes.values()].filter(n => !n.removed && n.targets.has(home) && promptImageRole(n)==="view" &&
@@ -551,7 +551,8 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
       n.dx=x+(i%columns)*(first.width+32)-b.x;
       n.dy=y+Math.floor(i/columns)*(first.height+64)-b.y;
     });
-    selectNode(added[0]);
+    if (select) selectNode(added[0]);
+    else render();
     inputsChanged("image");
     return added[0];
   }

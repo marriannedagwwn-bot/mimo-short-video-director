@@ -277,3 +277,130 @@ test("画布找回远端成片失败时按 error 默认时长自动关闭", asyn
   t.mock.timers.tick(100);
   assert.equal(stack.children.length, 0);
 });
+
+test("画布重新起草单镜提示词期间切走再切回，新版提示词覆盖旧手改草稿与主文字节点、不被旧稿顶掉", async (t) => {
+  const oldDocument = globalThis.document;
+  globalThis.document = { createElement: makeFakeElement };
+  t.after(() => { globalThis.document = oldDocument; });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const r1Original = "旧稿原文：明亮清晰的双眼瞳孔骤缩成豆豆眼。有事我先总走了！";
+  const r1Edited = "旧稿手改版：明亮清晰的双眼瞳孔骤缩成豆豆眼。有事我先走了！";
+  const r2Fresh = "新版纯黑豆豆眼提示词：整双大眼睛瞬间完全简化为两颗极小的纯黑实心小圆点，额角一侧冒出一颗浅蓝色卡通大水滴冷汗。";
+  const planDigest = "d".repeat(64);
+  let resolvePromptTask = null;
+  let currentPromptContent = {
+    schemaVersion: "shot_video_prompt/1.0",
+    shotId: "A02",
+    planDigest,
+    referenceImagesDigest: "",
+    target: { provider: "LibTV", model: "wanx3.0" },
+    writer: { provider: "MiMo", model: "mimo-v2.5", thinkingLevel: "" },
+    videoPrompt: r1Original
+  };
+
+  let planSnapshot = null;
+  let fixtureSnapshot = null;
+  const fetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u.includes("/api/tasks/create") && (init.method || "GET").toUpperCase() === "POST") {
+      await new Promise((resolve) => { resolvePromptTask = resolve; });
+      currentPromptContent = { ...currentPromptContent, videoPrompt: r2Fresh };
+      return new Response(JSON.stringify({
+        ok: true,
+        result: {
+          task: { taskId: "task-prompt-r2", kind: "shotVideoPrompt", status: "completed", projectId: "project", runId: "run", usage: null }
+        }
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (u.includes("/api/production/run/load")) {
+      return new Response(JSON.stringify({
+        ok: true,
+        result: {
+          projectId: "project",
+          runId: "run",
+          latestArtifacts: {
+            themeVariants: {
+              artifactId: "themeVariants",
+              lineage: { status: "current", revision: "themeVariants-r1" },
+              content: fixtureSnapshot.themeVariants
+            },
+            "fullStory:V2": {
+              artifactId: "fullStory:V2",
+              lineage: { status: "current", revision: "fullStory-V2-r1" },
+              content: fixtureSnapshot.fullStory
+            },
+            "animationPlan:V2": {
+              artifactId: "animationPlan:V2",
+              lineage: { status: "current", revision: "animationPlan-V2-r1", contentDigest: planDigest, mediaNamespace: "project/run/animationPlan-V2-r1" },
+              content: planSnapshot
+            },
+            "shotVideoPrompt:V2:A02": {
+              artifactId: "shotVideoPrompt:V2:A02",
+              lineage: { status: "current", revision: "shotVideoPrompt-V2-A02-r2" },
+              content: currentPromptContent
+            }
+          }
+        }
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    return new Response(JSON.stringify({ ok: true, shots: {} }), {
+      status: 200,
+      headers: { "content-type": "application/json" }
+    });
+  };
+
+  const app = await loadAppUi({ story: true, plan: true, fetch });
+  fixtureSnapshot = app.fixture;
+  const a02Shot = app.state.animationPlans.V2.shotPlan[1]
+    ? app.state.animationPlans.V2.shotPlan[1]
+    : (() => {
+      const clone = structuredClone(app.state.animationPlans.V2.shotPlan[0]);
+      clone.shotId = "A02";
+      app.state.animationPlans.V2.shotPlan.push(clone);
+      return clone;
+    })();
+  assert.equal(a02Shot.shotId, "A02");
+  planSnapshot = app.state.animationPlans.V2;
+
+  const nodes = new Map([
+    [JSON.stringify(["A02", "text", null]), { id: JSON.stringify(["A02", "text", null]), home: "A02", type: "text", primary: true, text: r1Edited, targets: new Set(["A02"]) }]
+  ]);
+  app.setCanvasNodesForTest(nodes, { showShot() {}, refreshMaterials() {}, refreshJobs() {}, update() {}, syncPromptReader() {}, imagePending: () => false });
+  app.canvasViewForTest().variantId = "V2";
+  app.state.modelOverrides = {
+    shotVideo: { provider: "LibTV", model: "wanx3.0" },
+    shotVideoPrompt: { provider: "MiMo", model: "mimo-v2.5" }
+  };
+  app.state.production.artifacts["animationPlan:V2"] = {
+    artifactId: "animationPlan:V2",
+    status: "current",
+    revision: "animationPlan-V2-r1",
+    contentDigest: planDigest,
+    mediaNamespace: "project/run/animationPlan-V2-r1"
+  };
+  app.state.shotVideoPrompts = { "shotVideoPrompt:V2:A02": currentPromptContent };
+
+  // 1. 打开 A02 并模拟用户先手动改过旧 r1 提示词，再切去 A01 落盘旧手改草稿
+  await app.openShotVideoGenerator("A02", { passive: true });
+  app.elements.shotVideoPromptPreview.value = r1Edited;
+  await app.openShotVideoGenerator("A01", { passive: true });
+  await app.openShotVideoGenerator("A02", { passive: true });
+  assert.equal(app.elements.shotVideoPromptPreview.value, r1Edited);
+
+  // 2. 在 A02 点击「重新起草」，等待期间用户切去看 A01
+  const regenPromise = app.updateShotVideoGeneratorPreview({ regeneratePrompt: true });
+  for (let i = 0; i < 6 && typeof resolvePromptTask !== "function"; i += 1) {
+    await Promise.resolve();
+  }
+  assert.ok(typeof resolvePromptTask === "function", "重新起草任务已发起并等待完成");
+  await app.openShotVideoGenerator("A01", { passive: true });
+
+  // 3. 后台 A02 新版 r2 起草完成
+  resolvePromptTask();
+  await regenPromise;
+
+  // 4. 切回 A02：必须展示新版 r2，且主文字节点也已同步更新，旧手改 r1 不得复活
+  await app.openShotVideoGenerator("A02", { passive: true });
+  assert.equal(app.elements.shotVideoPromptPreview.value, r2Fresh);
+  assert.equal(nodes.get(JSON.stringify(["A02", "text", null])).text, r2Fresh);
+});
