@@ -743,6 +743,17 @@ test("LibTV 真实进度提取与轮询心跳：优先解析 read_node.taskInfo.
   assert.deepEqual(submitBeats.map(b => b.progressPercent), [96, 20, 35]);
   assert.equal(tracker.getMaxCandidatePercent(), 35);
 
+  // 1d. read_node 首拍返回 0% 时不提前锁死 MCP 有效进度，直到 read_node 出现正数进度才接管
+  const zeroNodeBeats = [];
+  const zeroTracker = createLibTvSubmitProgressTracker({
+    projectId: "proj-zero",
+    onHeartbeat: (patch) => zeroNodeBeats.push(patch)
+  });
+  zeroTracker.push(0, { libTvNodeId: "v-z", remoteTaskId: "t-z" }, "node");
+  zeroTracker.push(42, {}, "mcp");
+  zeroTracker.push(55, {}, "node");
+  assert.deepEqual(zeroNodeBeats.map(b => b.progressPercent), [undefined, 42, 55]);
+
   // 2. 轮询实测：task_status 未返回百分比时读取 read_node.taskInfo.progressPercent 并通过心跳上报
   const heartbeats = [];
   let statusPoll = 0;
@@ -797,4 +808,151 @@ test("LibTV 失败诊断优先提取 read_node.taskInfo.failedReason，兜底解
     readLibTvGeneration(call, "proj-fail", { task_id: "20261206124303548113974", nodeId: "node-fail" }, AbortSignal.timeout(10000)),
     err => /生成视频可能涉及版权限制，积分将会在2小时内返还/.test(err.message)
   );
+});
+
+test("LibTV 取消任务：上传期中止绝不调用 generate_video，提交期中止同会话补发 task_cancel 且无 remoteTaskId 时按节点名查单取消", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "mimo-libtv-cancel-"));
+  const oldDir = process.env.LIBTV_AUTH_DIR;
+  process.env.LIBTV_AUTH_DIR = root;
+  t.after(async () => {
+    if (oldDir === undefined) delete process.env.LIBTV_AUTH_DIR;
+    else process.env.LIBTV_AUTH_DIR = oldDir;
+    await fs.rm(root, { recursive: true, force: true });
+  });
+
+  const ref = path.join(root, "ref.png");
+  await fs.writeFile(ref, png);
+
+  let mode = "abort-on-upload";
+  let abortController = null;
+  let remoteNodes = new Map();
+  const mock = installLibTvMock(t, {
+    onToolCall({ name, args }) {
+      if (mode === "abort-on-upload" && name === "upload_media") {
+        abortController.abort(Object.assign(new Error("任务已强制释放"), { code: "TASK_ABANDONED" }));
+        return { status: "completed", nodeId: "img-aborted" };
+      }
+      if (mode === "abort-on-submit" && name === "generate_video") {
+        remoteNodes.set(args.name, {
+          node: { nodeId: "vid-submitting", data: { taskInfo: { taskId: "remote-submitting-99", status: 1, loading: true } } }
+        });
+        abortController.abort(Object.assign(new Error("任务已强制释放"), { code: "TASK_ABANDONED" }));
+        return Error("Request aborted");
+      }
+      if (name === "read_node") {
+        const hit = remoteNodes.get(args.node);
+        if (hit) return hit;
+        return Error("NODE_NOT_FOUND");
+      }
+      if (name === "task_cancel") {
+        return { ok: true, cancelled: true, task_id: args.task_id };
+      }
+    }
+  });
+
+  const { startLibTvLogin, finishLibTvLogin } = await import("../src/libtv-connection.js");
+  const { generateLibTvVideo, cancelLibTvTask } = await import("../src/libtv-media.js");
+  const { runWithDurableTaskContext } = await import("../src/durable-task-context.js");
+
+  const loginUrl = new URL(await startLibTvLogin(4173));
+  await finishLibTvLogin(new URLSearchParams({ code: "fixture", state: loginUrl.searchParams.get("state") }));
+
+  // 1. 上传阶段触发取消：立即中止，绝不发起 generate_video
+  abortController = new AbortController();
+  const request = {
+    model: mock.videoModel,
+    parameters: { shotId: "A01", candidateIndex: 0, candidateCount: 1, durationSeconds: 4, aspectRatio: "16:9" },
+    inputArtifacts: [{ path: ref, mediaType: "image" }],
+    prompt: "镜头一",
+    outputPath: path.join(root, "out-1.mp4")
+  };
+  await assert.rejects(
+    runWithDurableTaskContext(
+      { taskId: "task-cancel-upload", signal: abortController.signal, heartbeat: async () => {} },
+      () => generateLibTvVideo(request, "run-cancel")
+    ),
+    (err) => err?.code === "TASK_ABANDONED" || err?.code === -32001 || err?.name === "AbortError" || /任务已强制释放/.test(String(err?.message || ""))
+  );
+  assert.equal(mock.calls.filter(c => c.name === "generate_video").length, 0, "上传阶段取消后不得再提交 generate_video");
+
+  // 2. 提交阶段触发取消（remoteTaskId 尚未落盘）：同会话查 read_node 并自动补发 task_cancel
+  mode = "abort-on-submit";
+  abortController = new AbortController();
+  const callsBeforeSubmit = mock.calls.length;
+  await assert.rejects(
+    runWithDurableTaskContext(
+      { taskId: "task-cancel-submit", signal: abortController.signal, heartbeat: async () => {} },
+      () => generateLibTvVideo(request, "run-cancel")
+    )
+  );
+  const submitPhaseCalls = mock.calls.slice(callsBeforeSubmit);
+  const sameSessionCancel = submitPhaseCalls.find(c => c.name === "task_cancel");
+  assert.ok(sameSessionCancel, "提交期取消时应在当前 MCP 会话内补查节点并调用 task_cancel");
+  assert.equal(sameSessionCancel.args.task_id, "remote-submitting-99");
+
+  // 3. cancelLibTvTask 无 remoteTaskId 时按确定性节点名查询：节点存在则取消，不存在则标记 stoppedBeforeSubmit
+  const foundCancel = await cancelLibTvTask("proj-1", "", { localTaskId: "task-cancel-submit", shotId: "A01" });
+  assert.deepEqual(foundCancel, { requested: true, ok: true, remoteTaskId: "remote-submitting-99" });
+
+  remoteNodes.clear();
+  const earlyCancel = await cancelLibTvTask("proj-1", "", { localTaskId: "task-cancel-upload", shotId: "A01" });
+  assert.deepEqual(earlyCancel, { requested: false, ok: true, stoppedBeforeSubmit: true });
+});
+
+test("LibTV 生图多张任务中途取消：首张 create_node 同会话补发 task_cancel，绝不提交第 2 张", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "mimo-libtv-img-cancel-"));
+  const oldDir = process.env.LIBTV_AUTH_DIR;
+  process.env.LIBTV_AUTH_DIR = root;
+  t.after(async () => {
+    if (oldDir === undefined) delete process.env.LIBTV_AUTH_DIR;
+    else process.env.LIBTV_AUTH_DIR = oldDir;
+    await fs.rm(root, { recursive: true, force: true });
+  });
+
+  let imageCreateCount = 0;
+  const remoteNodes = new Map();
+  let abortController = null;
+  const mockImg = installLibTvMock(t, {
+    onToolCall({ name, args }) {
+      if (name === "create_node") {
+        imageCreateCount += 1;
+        remoteNodes.set(args.name, {
+          node: { nodeId: "img-node-1", data: { taskInfo: { taskId: "remote-img-77", status: 1, loading: true } } }
+        });
+        abortController.abort(Object.assign(new Error("任务已强制释放"), { code: "TASK_ABANDONED" }));
+        return Error("Request aborted");
+      }
+      if (name === "read_node") {
+        return remoteNodes.get(args.node) || Error("NODE_NOT_FOUND");
+      }
+      if (name === "task_cancel") {
+        return { ok: true, cancelled: true, task_id: args.task_id };
+      }
+    }
+  });
+
+  const { startLibTvLogin, finishLibTvLogin } = await import("../src/libtv-connection.js");
+  const { libTvImageClient } = await import("../src/libtv-media.js");
+  const { runWithDurableTaskContext } = await import("../src/durable-task-context.js");
+
+  const loginUrl = new URL(await startLibTvLogin(4173));
+  await finishLibTvLogin(new URLSearchParams({ code: "fixture", state: loginUrl.searchParams.get("state") }));
+
+  abortController = new AbortController();
+  await assert.rejects(
+    runWithDurableTaskContext(
+      { taskId: "task-cancel-img", signal: abortController.signal, heartbeat: async () => {} },
+      () => libTvImageClient.generateImagesStream({
+        model: mockImg.imageModel,
+        size: "1280x720",
+        count: 2,
+        prompt: "星宝角色图",
+        libTvRunId: "run-cancel-img"
+      }, async () => {})
+    )
+  );
+  assert.equal(imageCreateCount, 1, "取消后不得继续提交第 2 张 LibTV 图片");
+  const imgCancel = mockImg.calls.find(c => c.name === "task_cancel");
+  assert.ok(imgCancel, "生图提交期取消应在当前 MCP 会话内补发 task_cancel");
+  assert.equal(imgCancel.args.task_id, "remote-img-77");
 });

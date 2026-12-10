@@ -661,6 +661,16 @@ test("单镜提示词终审：自动/手动两步排雷、角色图与尾帧告�
     }
   });
   assert.match(storyboardPrompt({ durationWindow: { min: 30, max: 45 }, targetDurationSeconds: 36, targetAspectRatio: "16:9", fullStory: {} }), /交代事项或日常嘱托拍中.*不改动上游逐字台词.*手部生活小动作与自然眼神过渡/u);
+  assert.match(storyboardPrompt({ durationWindow: { min: 30, max: 45 }, targetDurationSeconds: 36, targetAspectRatio: "16:9", fullStory: {} }), /不写「门扇向室内推开后门后留有可藏人空隙」等后续动态.*不写「钻进闭合门后空隙」/u);
+  assert.match(storyboardPrompt({ durationWindow: { min: 30, max: 45 }, targetDurationSeconds: 36, targetAspectRatio: "16:9", fullStory: {} }), /Q 版\/轻喜剧主动加戏.*不要把所有卡通表情全憋到片尾最后一镜.*绝不削平可爱鼓腮/su);
+  assert.match(requests[0].prompt, /门窗闭合与遮挡物理自洽.*紧贴闭合门框一侧的实心墙边\/墙角阴影处猫腰蹲伏/u);
+  assert.match(requests[0].prompt, /「蚊香眼」写「双眼瞬间变成两个高速旋转的黑白同心螺旋圆圈.*「星星眼」写「双眼瞪大、两只瞳孔化作两颗闪亮的亮金色四角星」.*「气鼓鼓包子脸」写「双颊像小仓鼠般圆滚滚鼓起/u);
+  assert.match(shotPrompt({ ...projected, target: { provider: "Veo", model: "veo-3" } }), /门窗闭合与遮挡物理自洽/u);
+  assert.match(shotPrompt({ ...projected, target: { provider: "LocalH3", model: "h3" } }), /门窗闭合与遮挡物理自洽/u);
+  assert.match(shotPrompt({ ...projected, target: { provider: "LocalH3", model: "h3" } }), /spinning black-and-white concentric spiral dizzy circles.*bright golden four-point star pupils/u);
+  assert.match(noContinuityReviewPrompt, /场景参考图中的房门被画成微开露缝但本镜分镜要求房门完全闭合.*清除「门缝」「门后空隙」/u);
+  assert.match(noContinuityReviewPrompt, /拦截闭合门窗\/墙体的物理穿模矛盾.*紧贴闭合门框一侧的实心墙边\/墙角阴影处猫腰蹲伏/u);
+  assert.match(noContinuityReviewPrompt, /蚊香眼写两个高速旋转的黑白同心螺旋圆圈.*星星眼写两只瞳孔化作亮金色四角星.*气鼓鼓鼓脸写双颊像小仓鼠般圆滚滚鼓起/u);
   assert.equal(splitRequests[2].model, "gemini-4-carbon");
   assert.equal(splitRequests[2].thinkingLevel, "medium");
   assert.equal(splitManual.reviewer.model, "gemini-4-carbon");

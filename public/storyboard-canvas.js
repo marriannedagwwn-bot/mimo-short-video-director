@@ -227,6 +227,19 @@ function referenceTiles(plan, shot, e, overrides) {
 const videoStatusLabels = { running: "生成中", capacity: "排队受限", error: "生成失败" };
 
 export function runningBadgeText(item) {
+  const stage = String(item?.progressStage || "generating");
+  if (stage === "queued") return "排队中...";
+  if (stage === "preparing") return "准备素材...";
+  if (stage === "uploading") return "上传参考图中...";
+  if (stage === "submitting") return "提交任务中...";
+  if (stage === "downloading") {
+    const rawDl = item?.downloadPercent;
+    if (rawDl !== null && rawDl !== undefined && rawDl !== "" && Number.isFinite(Number(rawDl))) {
+      const dlPct = Math.max(0, Math.min(99, Math.round(Number(rawDl))));
+      return `下载成片中 ${dlPct}%...`;
+    }
+    return "下载成片中...";
+  }
   const hasProviderPercent = item?.progressSource === "provider"
     && item?.progressPercent !== null
     && item?.progressPercent !== undefined
@@ -235,16 +248,25 @@ export function runningBadgeText(item) {
     const pct = Math.max(0, Math.min(99, Math.round(Number(item.progressPercent))));
     return `生成中 ${pct}%...`;
   }
-  const stage = String(item?.progressStage || "generating");
-  if (stage === "queued") return "排队中...";
-  if (stage === "preparing") return "准备素材...";
-  if (stage === "uploading") return "上传参考图中...";
-  if (stage === "submitting") return "提交任务中...";
-  if (stage === "downloading") return "下载成片中...";
   const completed = Number(item?.completedCandidates) || 0;
   const expected = Number(item?.expectedCount) || 1;
   if (expected > 1 && completed > 0) return `生成中 ${completed}/${expected}...`;
   return "生成中...";
+}
+
+function runningWavePercent(item) {
+  if (String(item?.progressStage || "") === "downloading") {
+    const rawDl = item?.downloadPercent;
+    if (rawDl !== null && rawDl !== undefined && rawDl !== "" && Number.isFinite(Number(rawDl))) {
+      return String(Math.max(0, Math.min(99, Math.round(Number(rawDl)))));
+    }
+    return "99";
+  }
+  const hasProviderPercent = item?.progressSource === "provider"
+    && item?.progressPercent !== null
+    && item?.progressPercent !== undefined
+    && Number.isFinite(Number(item.progressPercent));
+  return hasProviderPercent ? String(Math.max(0, Math.min(99, Math.round(Number(item.progressPercent))))) : "";
 }
 
 function shotEmptyExcerpt(shot) {
@@ -337,12 +359,7 @@ function card(shot, active, item, e, readiness = null, { formatVideoModel, getMe
   const loading = item?.status === "running";
   const errored = !current && (item?.status === "error" || item?.status === "capacity");
   const kind = shotStatusKind(item);
-  const hasProviderPercent = loading
-    && item?.progressSource === "provider"
-    && item?.progressPercent !== null
-    && item?.progressPercent !== undefined
-    && Number.isFinite(Number(item.progressPercent));
-  const pct = hasProviderPercent ? Math.max(0, Math.min(99, Math.round(Number(item.progressPercent)))) : "";
+  const pct = loading ? runningWavePercent(item) : "";
   const cover = current
     ? clip(e(current.outputUrl) + (active ? "" : "#t=0.1"), (active ? "" : "muted ") + 'tabindex="-1" aria-hidden="true"')
     : loading
@@ -1222,8 +1239,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
       }
       const pill = column.querySelector("[data-sc-progress-pill]");
       if (pill) pill.textContent = runningBadgeText(item);
-      const hasPct = item?.progressSource === "provider" && item?.progressPercent !== null && item?.progressPercent !== undefined && Number.isFinite(Number(item.progressPercent));
-      existingWave.dataset.waveProgress = hasPct ? String(Math.max(0, Math.min(99, Math.round(Number(item.progressPercent))))) : "";
+      existingWave.dataset.waveProgress = runningWavePercent(item);
       column._markup = card(shot, active, item, e, readinessFor(id), metaOpts);
     } else {
       const markup = card(shot, active, item, e, readinessFor(id), metaOpts);

@@ -351,13 +351,13 @@ test("按原文拆场贴合节奏、分镜审阅/修订与单镜瞬发喜剧反�
     { durationWindow: { min: 45, max: 60 }, targetDurationSeconds: 52, targetAspectRatio: "16:9", target: { provider: "Seedance" } },
     { referenceRoles: ["character"] }
   );
-  assert.match(spWithChar, /绝不硬塞「明亮清晰的双眼」覆盖豆豆眼/u);
+  assert.match(spWithChar, /绝不硬塞「明亮清晰的双眼」或「大眼睛」覆盖卡通变形眼/u);
   const spH3 = shotPrompt({ durationWindow: { min: 45, max: 60 }, targetDurationSeconds: 52, targetAspectRatio: "16:9", target: { provider: "MiniMax" } });
   assert.match(spH3, /two tiny solid black dot eyes with no whites or irises/u);
   const doctor = shotPromptFinalReviewPrompt({ shot: { shotId: "A01", beats: [] }, target: { provider: "Seedance" } }, "测试草稿");
   assert.match(doctor, /保留其干脆短拍，绝不强行匀秒拉慢/u);
-  assert.match(doctor, /严禁用「明亮清晰的双眼」覆盖/u);
-  assert.match(doctor, /立刻删去矛盾词并改写为纯黑实心小圆点/u);
+  assert.match(doctor, /严禁用「明亮清晰的双眼」或「大眼睛」覆盖/u);
+  assert.match(doctor, /立刻删去矛盾词并强制展开成纯视觉几何形态——豆豆眼写纯黑实心小圆点/u);
   assert.match(doctor, /气泡轻响啵、惊呆喜剧重音噔/u);
   assert.match(sp, /全员同步 O_O 拍必须对包括冷面主角在内的每一位角色逐一点名写出/u);
   assert.match(sp, /气泡轻响啵、惊呆喜剧重音噔/u);

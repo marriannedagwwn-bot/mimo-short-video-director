@@ -42,7 +42,7 @@ import {
   shotVideoRuntimeConfig
 } from "./shot-video-providers.js";
 import { ProductionStateError } from "./production-lineage.js";
-import { afterDurableProviderCall, beforeDurableProviderCall } from "./durable-task-context.js";
+import { afterDurableProviderCall, beforeDurableProviderCall, currentDurableTaskContext } from "./durable-task-context.js";
 import { generateLovartVideo } from "./lovart-media.js";
 import { generateLibTvVideo } from "./libtv-media.js";
 import { assertWorkspaceMediaLifetime, requireWorkspaceMediaDirectory } from "./workspace-media-lifetime.js";
@@ -308,10 +308,12 @@ export async function generateShotVideo(options = {}) {
       if (localH3Runtime && localH3ContextIr) request.contextIr = localH3ContextIr;
       const providerTimeoutMs = Number(providerRuntime.pollTimeoutMs || config.pollTimeoutMs || 900_000);
       await beforeDurableProviderCall(`video_provider_candidate_${index + 1}`, providerTimeoutMs);
+      const signal = currentDurableTaskContext()?.signal;
+      signal?.throwIfAborted();
       const receipt = videoProvider === "LibTV"
         ? await generateLibTvVideo(request, options.libTvRunId, libTvUploads, assertCurrentOrDiscard)
         : videoProvider === "Lovart" ? await generateLovartVideo(request, options, lovartBatch, assertCurrentOrDiscard)
-        : await runGenericWorker({ request, outputPath, workDir, configPath, workerRunner: options.workerRunner, lifetimeFile: options.lifetimeFile });
+        : await runGenericWorker({ request, outputPath, workDir, configPath, workerRunner: options.workerRunner, lifetimeFile: options.lifetimeFile, signal });
       if (localH3Runtime && !localH3ContextIr && typeof receipt?.contextIr?.expandedPrompt === "string") {
         const { taskId, endpoint, usage, expandedPrompt, expandedPromptSha256 } = receipt.contextIr;
         localH3ContextIr = { taskId, endpoint, usage, expandedPrompt, expandedPromptSha256 };
@@ -592,10 +594,12 @@ async function probePlayableVideoOutput(outputPath) {
   }
 }
 
-async function runGenericWorker({ request, outputPath, workDir, configPath, workerRunner = null, lifetimeFile = "" }) {
+async function runGenericWorker({ request, outputPath, workDir, configPath, workerRunner = null, lifetimeFile = "", signal = undefined }) {
+  signal?.throwIfAborted();
   const requestPath = path.join(workDir, `${safeSegment(request.taskId)}.request.json`);
   const receiptPath = path.join(workDir, `${safeSegment(request.taskId)}.receipt.json`);
   await fs.writeFile(requestPath, `${JSON.stringify(request, null, 2)}\n`);
+  signal?.throwIfAborted();
   const args = [
     path.resolve("workers/generic-http-worker.mjs"),
     ...(configPath ? ["--config", configPath] : []),
@@ -613,12 +617,17 @@ async function runGenericWorker({ request, outputPath, workDir, configPath, work
         output: outputPath,
         receipt: receiptPath,
         root: process.cwd(),
-        ...(lifetimeFile ? { lifetimeFile } : {})
+        ...(lifetimeFile ? { lifetimeFile } : {}),
+        ...(signal ? { signal } : {})
       });
     } else {
-      await execFileAsync(process.execPath, args, { maxBuffer: 10 * 1024 * 1024 });
+      await execFileAsync(process.execPath, args, {
+        maxBuffer: 10 * 1024 * 1024,
+        ...(signal ? { signal, killSignal: "SIGKILL" } : {})
+      });
     }
   } catch (error) {
+    if (signal?.aborted) throw signal.reason || error;
     const message = String(error.stderr || error.message || "生成失败").trim();
     const providerError = new ShotVideoProviderError(message);
     // 供应商与模型带上，错误出口才能查对应厂商的官方错误码表。

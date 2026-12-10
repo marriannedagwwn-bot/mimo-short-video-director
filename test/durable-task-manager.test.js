@@ -2121,3 +2121,36 @@ test("animationPlan supports terminate mid-stream, aborts provider signal, relea
     assert.deepEqual((await taskStore.readIndex(run.projectId, run.runId)).claims, {});
   });
 });
+
+test("releaseTask immediately aborts shotVideo task signal so in-flight uploads stop before provider submission", async () => {
+  await withManager(async ({ productionStore, manager }) => {
+    const run = await productionStore.createRun({ projectId: "project-shotvideo-cancel-signal" });
+    const started = Promise.withResolvers();
+    let capturedSignal = null;
+    let submittedToProvider = false;
+    const created = await manager.createTask({
+      ...run,
+      kind: "shotVideo",
+      pool: "media",
+      targetArtifactIds: ["shotVideo:V1:A01"],
+      execute: async (_input, context) => {
+        capturedSignal = context.signal;
+        started.resolve();
+        await new Promise((_resolve, reject) => {
+          if (context.signal?.aborted) return reject(context.signal.reason);
+          context.signal?.addEventListener("abort", () => reject(context.signal.reason), { once: true });
+        });
+        submittedToProvider = true;
+      }
+    });
+    await within(() => started.promise);
+    assert.ok(capturedSignal && !capturedSignal.aborted, "shotVideo task must receive an AbortSignal");
+
+    const released = await manager.releaseTask({ ...run, taskId: created.task.taskId });
+    assert.equal(released.status, "abandoned");
+    assert.equal(capturedSignal.aborted, true);
+    assert.equal(submittedToProvider, false);
+    assert.equal(released.usage, null);
+    await waitUntil(() => manager.pools.media.running, (count) => count === 0);
+  });
+});

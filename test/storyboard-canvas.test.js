@@ -180,6 +180,8 @@ test("生成中的视频封面显示 3D 粒子画布、真实进度胶囊与取�
   assert.match(html,/aria-description="正在生成视频"/);
   assert.match(html,/生成请求超时/);
   assert.equal(runningBadgeText({ progressSource: "provider", progressPercent: 2 }), "生成中 2%...");
+  assert.equal(runningBadgeText({ progressSource: "provider", progressPercent: 99, progressStage: "downloading" }), "下载成片中...");
+  assert.equal(runningBadgeText({ progressSource: "provider", progressPercent: 99, progressStage: "downloading", downloadPercent: 64 }), "下载成片中 64%...");
   assert.equal(runningBadgeText({ progressSource: "stage", progressStage: "uploading" }), "上传参考图中...");
   assert.equal(runningBadgeText({ progressSource: "stage", progressStage: "queued" }), "排队中...");
   assert.equal(runningBadgeText({ status: "running" }), "生成中...");

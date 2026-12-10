@@ -2963,14 +2963,23 @@ const server = http.createServer(async (request, response) => {
         taskId: decodeURIComponent(releasePath[1])
       });
       let remoteCancel = null;
+      const libTvCancelableKinds = ["shotVideo", "characterReferenceImages", "locationReferenceImages", "canvasPanorama", "canvasCameraImage", "tailDenoise"];
       if (body.requestRemoteCancel === true
-        && task?.kind === "shotVideo"
-        && task?.progress?.libTvProjectId
-        && task?.progress?.remoteTaskId) {
-        try {
-          remoteCancel = await cancelLibTvTask(task.progress.libTvProjectId, task.progress.remoteTaskId);
-        } catch (error) {
-          remoteCancel = { requested: true, ok: false, error: String(error?.message || "远端取消请求未确认").slice(0, 200) };
+        && libTvCancelableKinds.includes(task?.kind)
+        && task?.progress?.libTvProjectId) {
+        const remoteTaskId = String(task.progress.remoteTaskId || "").trim();
+        const targetId = String(task.targetArtifactIds?.[0] || "");
+        const shotMatch = task.kind === "shotVideo" ? /^shotVideo:[^:]+:(.+)$/u.exec(targetId) : null;
+        const shotId = shotMatch ? shotMatch[1] : "";
+        if (remoteTaskId || (task.kind === "shotVideo" && task.progress.progressStage !== "uploading" && shotId)) {
+          try {
+            remoteCancel = await cancelLibTvTask(task.progress.libTvProjectId, remoteTaskId, {
+              localTaskId: task.taskId,
+              shotId
+            });
+          } catch (error) {
+            remoteCancel = { requested: true, ok: false, error: String(error?.message || "远端取消请求未确认").slice(0, 200) };
+          }
         }
       }
       return json(response, 200, { ok: true, mode: workflow.mode, task, result: task, ...(remoteCancel ? { remoteCancel } : {}) });
@@ -5149,6 +5158,7 @@ async function streamCharacterReferenceImages(request, response) {
     response.write(`event: ${event}\n`);
     response.write(`data: ${JSON.stringify(data)}\n\n`);
   };
+  const streamAbort = new AbortController();
   try {
     const body = await readJson(request);
     if (body.productionContext?.projectId && body.productionContext?.runId) {
@@ -5213,55 +5223,72 @@ async function streamCharacterReferenceImages(request, response) {
         message: `${CHARACTER_BOUNDARY_WARNING_PREFIX}${boundaryWarnings.join("；")}`
       });
     }
-    await client.generateImagesStream({
-      ...(imageSetting.provider === "LibTV" ? { libTvRunId: productionMedia.runId } : {}),
-      ...(imageSetting.provider === "Lovart" ? {runId:productionMedia.runId, accountVersion:body.accountVersion} : {}),
-      referenceImageDataUrl: body.referenceImageDataUrl,
-      characterReference: body.characterReference,
-      count,
-      prompt,
-      model: imageModel
-    }, async (event) => {
-      if (event.type === "image_generation.partial_succeeded") {
-        const image = await persistGeneratedImage(event, body.characterReference, productionMedia);
-        send("image", {
-          type: "image",
-          imageIndex: Number(event.image_index) || 0,
-          characterName: body.characterReference?.characterName || "",
-          provider: event.provider || imageSetting.provider,
-          model: event.model || imageModel,
-          created: event.created || Math.round(Date.now() / 1000),
-          size: event.size || image.size || "",
-          url: image.url,
-          filename: image.filename,
-          prompt
-        });
-        return;
+    const onDisconnect = () => {
+      if (!response.writableEnded) {
+        streamAbort.abort(Object.assign(new Error("客户端已断开连接，已中止图片生成。"), { code: "CLIENT_DISCONNECTED" }));
       }
-      if (event.type === "image_generation.partial_failed") {
-        send("image-error", streamErrorPayload(event.error, "单张图片生成失败", {
-          type: "image-error",
-          imageIndex: Number(event.image_index) || 0,
-          code: event.error?.code || ""
-        }));
-        return;
-      }
-      if (event.type === "image_generation.completed") {
-        send("completed", {
-          type: "completed",
-          usage: event.usage || {},
-          provider: event.provider || imageSetting.provider,
-          model: event.model || imageModel
-        });
-        return;
-      }
-      if (event.error) {
-        send("error", streamErrorPayload(event.error, "图片生成失败"));
-      }
-    });
-    send("done", { type: "done" });
+    };
+    response.on("close", onDisconnect);
+    if (response.destroyed && !response.writableEnded) onDisconnect();
+    try {
+      await runWithDurableTaskContext(
+        { taskId: `stream-image-${randomUUID()}`, signal: streamAbort.signal },
+        () => client.generateImagesStream({
+          ...(imageSetting.provider === "LibTV" ? { libTvRunId: productionMedia.runId } : {}),
+          ...(imageSetting.provider === "Lovart" ? {runId:productionMedia.runId, accountVersion:body.accountVersion} : {}),
+          referenceImageDataUrl: body.referenceImageDataUrl,
+          characterReference: body.characterReference,
+          count,
+          prompt,
+          model: imageModel
+        }, async (event) => {
+          if (streamAbort.signal.aborted) return;
+          if (event.type === "image_generation.partial_succeeded") {
+            const image = await persistGeneratedImage(event, body.characterReference, productionMedia);
+            send("image", {
+              type: "image",
+              imageIndex: Number(event.image_index) || 0,
+              characterName: body.characterReference?.characterName || "",
+              provider: event.provider || imageSetting.provider,
+              model: event.model || imageModel,
+              created: event.created || Math.round(Date.now() / 1000),
+              size: event.size || image.size || "",
+              url: image.url,
+              filename: image.filename,
+              prompt
+            });
+            return;
+          }
+          if (event.type === "image_generation.partial_failed") {
+            send("image-error", streamErrorPayload(event.error, "单张图片生成失败", {
+              type: "image-error",
+              imageIndex: Number(event.image_index) || 0,
+              code: event.error?.code || ""
+            }));
+            return;
+          }
+          if (event.type === "image_generation.completed") {
+            send("completed", {
+              type: "completed",
+              usage: event.usage || {},
+              provider: event.provider || imageSetting.provider,
+              model: event.model || imageModel
+            });
+            return;
+          }
+          if (event.error) {
+            send("error", streamErrorPayload(event.error, "图片生成失败"));
+          }
+        })
+      );
+      if (!streamAbort.signal.aborted) send("done", { type: "done" });
+    } finally {
+      response.off("close", onDisconnect);
+    }
   } catch (error) {
-    send("error", streamErrorPayload(error, "角色参考图生成失败"));
+    if (!response.writableEnded && !response.destroyed && !streamAbort.signal.aborted) {
+      send("error", streamErrorPayload(error, "角色参考图生成失败"));
+    }
   } finally {
     response.end();
   }

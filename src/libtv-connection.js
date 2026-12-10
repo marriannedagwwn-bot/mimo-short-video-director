@@ -322,7 +322,8 @@ async function refreshSessionFrom(failedAccessToken) {
   }
   return session({ forceRefresh: true });
 }
-export async function withLibTv(operation) {
+export async function withLibTv(operation, { signal } = {}) {
+  signal?.throwIfAborted();
   const version = accountVersion;
   const [{ Client }, { StreamableHTTPClientTransport }] = await Promise.all([
     import("@modelcontextprotocol/sdk/client/index.js"), import("@modelcontextprotocol/sdk/client/streamableHttp.js")
@@ -384,6 +385,7 @@ export async function withLibTv(operation) {
 
     const invoke = async (name, args, options) => {
       checkVersion(version);
+      options?.signal?.throwIfAborted();
       const res = await client.callTool({ name, arguments: args }, undefined, { timeout: 20 * 60000, ...options });
       if (res.isError) throw new Error("LibTV " + name + " · " + (res.content?.find(item => item.type === "text")?.text || "操作失败").slice(0, 1200));
       if (name === "target_project") targetedProjectArgs = args;
@@ -392,7 +394,9 @@ export async function withLibTv(operation) {
 
     const call = async (name, args = {}, options = {}) => {
       checkVersion(version);
+      options?.signal?.throwIfAborted();
       const latest = await session();
+      options?.signal?.throwIfAborted();
       if (latest.accessToken !== activeSession.accessToken) {
         await ensureClientForSession(latest, { replayTarget: name !== "target_project", options });
       }
@@ -400,12 +404,13 @@ export async function withLibTv(operation) {
       try {
         return await invoke(name, args, options);
       } catch (error) {
-        if (!isUnauthorizedError(error) || !RETRY_ON_401_TOOLS.has(name)) throw error;
+        if (options?.signal?.aborted || !isUnauthorizedError(error) || !RETRY_ON_401_TOOLS.has(name)) throw error;
         const refreshed = await refreshSessionFrom(sentToken);
         await ensureClientForSession(refreshed, { replayTarget: name !== "target_project", options });
         return await invoke(name, args, options);
       }
     };
+    signal?.throwIfAborted();
     return await operation(call);
   } catch (error) {
     if (isUnauthorizedError(error)) throw authError("LibTV 授权已失效，请重新连接账户。");

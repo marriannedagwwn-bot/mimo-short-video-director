@@ -143,10 +143,10 @@ export class DurableTaskManager {
         inputBytes: requestBytes,
         poolName,
         ownerTaskId: taskId,
+        controller: new AbortController(),
         ...(["directorPipeline", "fullStory", "animationPlan"].includes(definition.kind) ? {
           controlKind: definition.kind,
           controlState: "running",
-          controller: new AbortController(),
           finished: deferred()
         } : {}),
         ...(definition.kind === "fullStory" ? { settledUsage: null, attempt: 1, attemptRunning: false } : {}),
@@ -374,7 +374,8 @@ export class DurableTaskManager {
       providerRequestStarted: () => {
         signal?.throwIfAborted();
         this.assertExecutionAllowed(taskId);
-        if (signal) runtime.providerCalls = (runtime.providerCalls || 0) + 1;
+        const ownerRuntime = this.runtimes.get(ownerTaskId);
+        if (signal && ownerRuntime?.controlKind) runtime.providerCalls = (runtime.providerCalls || 0) + 1;
       },
       beforeProviderCall: async (phase, timeoutMs) => {
         signal?.throwIfAborted();

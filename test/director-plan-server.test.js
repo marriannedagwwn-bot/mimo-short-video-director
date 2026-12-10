@@ -1199,7 +1199,16 @@ test("成稿两步终审（Script Doctor）：五维清单校验、锁定台词�
   assert.match(comedyPrompt, /动作物理因果/u);
   assert.match(comedyPrompt, /带说话口吻的宣誓、呐喊或名台词从静音气泡改回正式台词行.*无声逻辑等式\/图解/u);
   assert.match(comedyPrompt, /交代事项或日常嘱托用自然家常口吻.*日常小动作/u);
+  assert.match(comedyPrompt, /空白圆圈眼、蚊香眼/u);
+  assert.match(comedyPrompt, /不要把 O_O 空白圆圈眼和可爱演出全憋到结尾最后 5 秒/u);
+  assert.match(comedyPrompt, /伪冷幽默|谜语人尾句/u);
   assert.match(requests[0].prompt, /交代日常事务或定规矩时.*熟人随口托付的家常口吻.*手头正在做的日常小事/u);
+  const comedyDraftPrompt = directorPlanDraftPrompt({
+    creatorContext,
+    planState,
+    styleBible: { presetId: "comedy-contrast-45ep", title: BUILTIN_STYLE_BIBLE_PRESETS[0].title }
+  });
+  assert.match(comedyDraftPrompt, /Q 版萌系表情与动作主动加戏.*O_O 空白圆圈眼、纯黑豆豆眼、旋转蚊香眼/u);
   const quietPrompt = directorPlanDraftPolishPrompt({
     creatorContext: { ...creatorContext, vertical: "写实温情短片", characterArtStyle: "水彩手绘" },
     planState: { ...planState, narrativeMode: "slice_of_life" },
@@ -1207,6 +1216,13 @@ test("成稿两步终审（Script Doctor）：五维清单校验、锁定台词�
     styleBible: null
   });
   assert.doesNotMatch(quietPrompt, /精修标尺（单核递进处境喜剧）/u);
+  assert.doesNotMatch(quietPrompt, /空白圆圈眼、蚊香眼/u);
+  const quietDraftPrompt = directorPlanDraftPrompt({
+    creatorContext: { ...creatorContext, vertical: "写实温情短片", characterArtStyle: "水彩手绘" },
+    planState: { ...planState, narrativeMode: "slice_of_life" },
+    styleBible: null
+  });
+  assert.doesNotMatch(quietDraftPrompt, /Q 版萌系表情与动作主动加戏/u);
 
   // 4. 非法 enableFinalReview 类型拒收
   await assert.rejects(

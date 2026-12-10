@@ -187,3 +187,53 @@ test("ffprobe 输出解析：取时长与宽高；宽高缺了记 0 不判失败
   assert.throws(() => parseVideoProbeMetadata({ streams: [{ codec_type: "audio", duration: "5" }] }), /缺少视频流/u);
   assert.throws(() => parseVideoProbeMetadata({ streams: [{ codec_type: "video", width: 1280, height: 720 }] }), /视频时长无效/u);
 });
+
+test("取消任务信号会立即强杀通用视频 Worker 子进程并阻止后续候选提交", async (t) => {
+  const { runWithDurableTaskContext } = await import("../src/durable-task-context.js");
+  pinResolutionEnv(t, {});
+  const root = await workspace(t);
+  let requestCount = 0;
+  const openResponses = [];
+  const server = http.createServer((_req, res) => {
+    requestCount += 1;
+    openResponses.push(res);
+    // 故意不返回，模拟供应商慢提交/长轮询
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    for (const res of openResponses) { try { res.destroy(); } catch {} }
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+  });
+  const endpoint = `http://127.0.0.1:${server.address().port}/api/v3/contents/generations/tasks`;
+  const configPath = await seedanceConfig(root, endpoint);
+  const ac = new AbortController();
+  const startedAt = Date.now();
+  setTimeout(() => ac.abort(Object.assign(new Error("任务已强制释放"), { code: "TASK_ABANDONED" })), 250);
+
+  await assert.rejects(
+    runWithDurableTaskContext(
+      { taskId: "task-worker-abort", signal: ac.signal },
+      () => generateShotVideo({
+        outputRoot: path.join(root, "out"),
+        publicBasePath: "/generated-videos/test",
+        videoProvider: "Seedance",
+        videoModel: "doubao-seedance-2-0-260128",
+        generationMode: "all_reference",
+        count: 2,
+        resolution: "720p",
+        configPath,
+        referenceAssets: [imageAsset],
+        videoOutputProbe: async () => 5,
+        shot: {
+          shotId: "A01",
+          durationSeconds: 5,
+          videoPrompt: `风吹过窗帘。\n${NO_MUSIC_SENTENCE}`
+        }
+      })
+    ),
+    (error) => error?.code === "TASK_ABANDONED"
+  );
+  assert.ok(Date.now() - startedAt < 5000, "子进程应在取消后立即终止，不能拖到超时");
+  assert.ok(requestCount <= 1, `取消后绝不能启动第二条候选，实际请求数 ${requestCount}`);
+});

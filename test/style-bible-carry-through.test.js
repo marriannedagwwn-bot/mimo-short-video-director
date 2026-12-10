@@ -21,17 +21,17 @@ const base = { durationWindow: { min: 30, max: 45 }, targetDurationSeconds: 36, 
 const editorial = input => ({ input, plan: {}, items: [{ ref: "I1" }], keptContent: [] });
 
 test("disabled and absent attachments preserve the pre-change storySource digest and prompt bytes", () => {
-  // Baseline without a style bible. Updated 2026-12-08 (round 3) after unblocking crisp anime
-  // comedy SFX ("啵" pop / "噔" shock thump) and requiring every character including stoic leads
-  // to get explicit O_O hollow-circle eyes during ensemble O_O freeze beats.
+  // Baseline without a style bible. Updated 2026-12-09 after adding closed-door spatial
+  // self-consistency rules and proactive Q-version comedy expression/cute action guidance
+  // (plus geometric visual descriptions for spiral/star eyes and puffed cheeks).
   const golden = {
-    design: "8c3656806adec132a6e29948e90bdc11a733db262b1d2ba73cbcd2605b6c36c7",
-    locked: "3a2ddde6eca5b412102b450bd2df22e4cb8e63af6ab2d5d7c1d541447ab9c905",
+    design: "e828882b159ec5de39d578950f34d089cf1010313e57feb849302f595ca74759",
+    locked: "bcaa7c1b905d4d77d960ae5b9bd4ef5e42f6c4a3fe68b2813dbf8c5aef60e6e7",
     review: "2c0d27913281a5c889cd3a01de0a4d310dbc00345a7ead5b7ebb96ea7d5cd284",
     revision: "3fa85ab8e4ce335f87c450ae8ba37f2b65840a2d6c883a30735bc5258590fde1",
-    Seedance: "3e264d30a01166dd58ec6ee0e1c80f94edb06be59e10de52f44ada715a6dc6be",
-    MiniMax: "011bfc329b749c7a322223d2607f6f5ef8674610bf98330d8b890053274e5812",
-    Veo: "f367d7ec8c7e65d26dfbb59b014def022405932fc25d25c3d82f417ec5440675"
+    Seedance: "bcc4cd34464d55cb403d526bfa7669506d1e3ea51b03e2403de23609ac0fd721",
+    MiniMax: "479adb6c852c2446a24546e39a7630b9b909b5a3c92d35d883fbcc6c41e50b64",
+    Veo: "ee402bc327ce4bb1ea4c599ef32ee894448f4b50efe984627c7a489381313238"
   };
   for (const optional of [{}, { styleBible: null }, { styleBible: { ...bible, enabled: false } }]) {
     const source = normalizeStorySource({ storyMode: "fullStoryText", storyText: "灯灭了。", ...optional });

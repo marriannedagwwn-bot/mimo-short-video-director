@@ -7827,6 +7827,13 @@ function shotVideoRunningStateFromTask(task, expectedCount = 1, fallbackProvider
   const progressPercent = hasProviderPercent
     ? Math.max(0, Math.min(99, Math.round(Number(rawPercent))))
     : null;
+  const rawDownloadPercent = progress.downloadPercent;
+  const downloadPercent = rawDownloadPercent !== null
+    && rawDownloadPercent !== undefined
+    && rawDownloadPercent !== ""
+    && Number.isFinite(Number(rawDownloadPercent))
+    ? Math.max(0, Math.min(99, Math.round(Number(rawDownloadPercent))))
+    : null;
   const progressStage = task?.status === "queued"
     ? "queued"
     : String(progress.progressStage || "generating");
@@ -7835,7 +7842,9 @@ function shotVideoRunningStateFromTask(task, expectedCount = 1, fallbackProvider
     preparing: "正在准备参考素材…",
     uploading: "正在上传参考素材…",
     submitting: "正在提交视频生成…",
-    downloading: "视频已生成，正在下载成片…",
+    downloading: downloadPercent !== null
+      ? `视频已生成，正在下载成片 ${downloadPercent}%…`
+      : "视频已生成，正在下载成片…",
     generating: progressPercent !== null
       ? `视频生成中 ${progressPercent}%…`
       : `镜头视频生成中${completed ? ` · 已完成 ${completed}` : ""}`
@@ -7847,6 +7856,7 @@ function shotVideoRunningStateFromTask(task, expectedCount = 1, fallbackProvider
     model: task?.modelSnapshot?.shotVideo?.model || "",
     resolution: task?.modelSnapshot?.shotVideo?.resolution || "",
     progressPercent,
+    downloadPercent,
     progressSource: hasProviderPercent ? "provider" : (progress.progressSource || "stage"),
     progressStage,
     startedAt: task?.startedAt || task?.createdAt || new Date().toISOString(),
@@ -7885,20 +7895,40 @@ function canvasShotReadiness(plan, variantId, shotId) {
   };
 }
 
+const pendingShotVideoSubmissions = new Map();
+
 async function cancelShotVideoTaskForCanvas(variantId, shotId) {
   const artifactId = shotVideoArtifactId(variantId, shotId);
   const currentItem = shotVideoStateItem(shotId, variantId);
   const activeTask = taskForUi({ kinds: ["shotVideo"], artifactId });
   const taskId = currentItem?.taskId || activeTask?.taskId || "";
-  if (!taskId) {
+  const pending = pendingShotVideoSubmissions.get(artifactId) || null;
+  if (!taskId && !pending) {
     ensureCanvasToasts().show({ key: `cancel:${shotId}`, tone: "warn", message: `${shotId} 正在准备提交，请稍候片刻再取消。` });
     return false;
   }
-  const provider = currentItem?.provider || activeTask?.modelSnapshot?.shotVideo?.provider || "";
-  const confirmText = provider === "LibTV"
-    ? `确定取消 ${shotId} 的视频生成任务吗？\n系统将立即停止本机等待并向 LibTV 发送取消请求；已进入渲染的云端任务最终是否扣费以平台为准。`
-    : `确定取消 ${shotId} 的视频生成等待吗？\n系统将释放本机任务槽位；已提交到云端的任务仍可能继续执行并计费。`;
+  const provider = currentItem?.provider || pending?.provider || activeTask?.modelSnapshot?.shotVideo?.provider || "";
+  const confirmText = !taskId
+    ? `确定取消 ${shotId} 的视频提交吗？\n当前尚未发送到云端，取消后不会产生远端生成任务。`
+    : provider === "LibTV"
+      ? `确定取消 ${shotId} 的视频生成任务吗？\n系统将立即中止本机上传/等待并向 LibTV 发送取消请求；已进入渲染的云端任务最终是否扣费以平台为准。`
+      : `确定取消 ${shotId} 的视频生成等待吗？\n系统将释放本机任务槽位；已提交到云端的任务仍可能继续执行并计费。`;
   if (typeof window.confirm === "function" && !window.confirm(confirmText)) return false;
+  if (pending) pending.cancelled = true;
+  if (!taskId) {
+    let restored = null;
+    try {
+      const run = await reloadActiveProductionRun(state.production, { preserveSelectedVariant: true });
+      const existing = run?.latestArtifacts?.[artifactId]?.content;
+      if (existing?.status === "ready") restored = existing;
+    } catch { /* ignore reload failure on cancel */ }
+    setShotVideoStateItem(shotId, restored, variantId);
+    updateShotVideoResult(shotId);
+    renderShotVideoModalResults();
+    syncShotVideoTaskStatus({ shotId });
+    ensureCanvasToasts().show({ key: `cancel:${shotId}`, tone: "ready", message: `${shotId} 已在提交前取消` });
+    return true;
+  }
   const projectId = state.production.projectId;
   const runId = state.production.runId;
   try {
@@ -7920,7 +7950,9 @@ async function cancelShotVideoTaskForCanvas(variantId, shotId) {
     syncShotVideoTaskStatus({ shotId });
     const remoteNote = response?.remoteCancel?.requested
       ? (response.remoteCancel.ok ? "（已通知 LibTV 取消）" : "（本机已释放，远端取消未确认）")
-      : "";
+      : response?.remoteCancel?.stoppedBeforeSubmit
+        ? "（已在远端提交前中止）"
+        : "";
     ensureCanvasToasts().show({ key: `cancel:${shotId}`, tone: "ready", message: `${shotId} 视频任务已取消${remoteNote}` });
     return true;
   } catch (error) {
@@ -7945,6 +7977,14 @@ async function generateShotVideo(shotId, promptOverride = "", options = {}) {
   const count = Math.max(1, Math.min(4, Number(options.count) || 1));
   const billing = storyboardCanvas && videoSetting.provider === "LibTV" ? canvasBilling : null;
   const submitStartedAt = new Date().toISOString();
+  const pendingSubmit = { cancelled: false, provider: videoSetting.provider };
+  pendingShotVideoSubmissions.set(mediaArtifactId, pendingSubmit);
+  const throwIfSubmitCancelled = () => {
+    if (!pendingSubmit.cancelled) return;
+    const error = new Error("任务已取消");
+    error.code = "TASK_ABANDONED";
+    throw error;
+  };
   setShotVideoStateItem(shotId, {
     status: "running",
     provider: videoSetting.provider,
@@ -7962,13 +8002,16 @@ async function generateShotVideo(shotId, promptOverride = "", options = {}) {
   setAnimationStatus(`正在用 ${shotVideoProviderLabel(videoSetting.provider)} 生成 ${shotId} 镜头视频 · ${count} 条候选…`, "active");
   try {
     const referenceValidation = await evaluateAllReferenceAssets(shotId, snap || state.shotVideoGeneration);
+    throwIfSubmitCancelled();
     if (!referenceValidation.ok) throw new Error(referenceValidation.message);
     const referenceAssets = await collectAllReferenceAssets(shotId, snap?.descriptors || null);
     assertWorkspaceCurrent(workspaceEpoch);
+    throwIfSubmitCancelled();
     if (billing || (storyboardCanvas && videoSetting.provider === "LibTV")) {
       if (!billing || billing !== canvasBilling || options.promptKey !== state.shotVideoGeneration.promptKey || state.shotVideoGeneration.shotId !== shotId) throw Error("本镜模型已变化，请核对新的积分报价。");
       await billing.verify(shotId, "video", count);
       assertWorkspaceCurrent(workspaceEpoch);
+      throwIfSubmitCancelled();
     }
     const outputAspectRatioValue = snap ? snap.outputAspectRatio : state.shotVideoGeneration.outputAspectRatio;
     const resolutionFields = snap ? snap.resolutionFields : shotVideoResolutionRequestFields();
@@ -7993,6 +8036,16 @@ async function generateShotVideo(shotId, promptOverride = "", options = {}) {
       referenceAssets,
       productionContext
     }));
+    if (pendingSubmit.cancelled) {
+      if (created?.task?.taskId) {
+        await api(`/api/tasks/${encodeURIComponent(created.task.taskId)}/release`, {
+          projectId: productionContext.projectId,
+          runId: productionContext.runId,
+          requestRemoteCancel: true
+        }).catch(() => {});
+      }
+      throwIfSubmitCancelled();
+    }
     const task = await waitForDurableTask(created.task, (current) => {
       if (!["queued", "running"].includes(current.status)) return;
       setShotVideoStateItem(shotId, shotVideoRunningStateFromTask(current, count, videoSetting.provider), variant.id);
@@ -8040,6 +8093,10 @@ async function generateShotVideo(shotId, promptOverride = "", options = {}) {
     renderShotVideoModalResults();
     if (options.throwOnError) throw error;
     return false;
+  } finally {
+    if (pendingShotVideoSubmissions.get(mediaArtifactId) === pendingSubmit) {
+      pendingShotVideoSubmissions.delete(mediaArtifactId);
+    }
   }
   updateShotVideoResult(shotId);
   renderShotVideoModalResults();
