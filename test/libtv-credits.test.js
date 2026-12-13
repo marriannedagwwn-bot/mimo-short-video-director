@@ -41,7 +41,7 @@ test("切换参数后忽略旧报价，提交复核能拦住余额变化，不�
   await assert.rejects(pending,/已变化/u);
 });
 
-test("只读扩展用官网模型构造报价，核对账户与团队，单次报价按项目候选数累加", async () => {
+for (const origin of ["https://www.libtv.com","https://www.liblib.tv"]) test(origin+" 只读扩展用官网模型构造报价，核对账户与团队，单次报价按项目候选数累加", async () => {
   let quoted = [], syncs = 0;
   const account = {user:"person",team:0};
   const vip = {getState:()=>({vipInfoOwnerUuid:"person",vipInfo:{teamId:null,attr:{usablePower:34,libtvUsablePower:8,exPowerSummary:{usablePower:4}}},
@@ -53,7 +53,7 @@ test("只读扩展用官网模型构造报价，核对账户与团队，单次�
     299750:{calculatePower:async request=>{quoted.push(request);return {code:0,data:{power:96}};}}
   };
   const factories = new Map();
-  const context = vm.createContext({crypto:webcrypto,location:{origin:"https://www.liblib.tv",pathname:"/canvas"},window:{TURBOPACK:{
+  const context = vm.createContext({crypto:webcrypto,location:{origin,pathname:"/canvas"},window:{TURBOPACK:{
     push(chunk){if(chunk.length===3) factories.set(chunk[1],chunk[2]); else factories.get(chunk[1].runtimeModuleIds[0])({i:id=>modules[id]});}
   }}});
   const script = await readFile(new URL("../tools/libtv-credit-extension/official-page.js",import.meta.url),"utf8");

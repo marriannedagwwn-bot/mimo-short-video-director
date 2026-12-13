@@ -4,7 +4,7 @@
 
 | 任务 | 专题文档 | 原 AGENTS.md 记录 |
 | --- | --- | --- |
-| 生产入口、参考片转写与仿写、粘贴剧情、导演助手 | [工作流规范](../workflow-spec.md) · [参考片仿写](../reference-rewrite-2026-10-24.md) · [剧情入口](../story-entry-phase1-2026-10-09.md) · [导演助手](../director-agent-chat-2026-10-09.md) · [一句话修改](../one-sentence-edit-2026-10-11.md) | [生产流程与入口](workflow.md) |
+| 生产入口、参考片转写与仿写、粘贴剧情、导演助手 | [工作流规范](../workflow-spec.md) · [参考片仿写](../reference-rewrite-2026-10-24.md) · [剧情入口](../story-entry-phase1-2026-10-09.md) · [导演助手](../director-agent-chat-2026-10-09.md) · [一句话修改](../one-sentence-edit-2026-10-11.md) · [Qwen4 V7.2 双脑导演接入](../qwen4-director-v7-integration-2026-12-12.md) | [生产流程与入口](workflow.md) |
 | 原片解读、创意简报及其输入输出 | [简报契约与回放](../creative-brief-slim-2026-09-23.md) | [创意简报](creative-brief.md) |
 | 候选结构、原片溯源、选题评审、修订与评分 | [候选评审方案](../候选评审判定修正-落地方案-2026-09-12.md) · [回放报告](../实验数据-2026-09-12/选题终审-首次真实回放-报告.md) | [候选生成与评审](candidates.md) |
 | Full Story 正文、时间轴、展开前体检、剧情修订、旧格式与纠错 | [正文与版本](../full-story-narrative-ab-2026-09-14.md) · [展开前体检](../full-story-precheck-ab-2026-09-16.md) · [剧情按问题修改](../story-quality-repair-ab-2026-09-18.md) | [完整剧情](full-story.md) |

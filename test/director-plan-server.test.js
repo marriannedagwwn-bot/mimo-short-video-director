@@ -827,8 +827,8 @@ test("AI 批量出选题：模型 Schema 兼容、去重重试、演示模式、
   assert.doesNotMatch(draftPromptText, /默剧萌拍与贴身互动/u);
   assert.doesNotMatch(draftPromptText, /打破公式化结尾/u);
   const topicsPromptText = directorPlanTopicsPrompt({ creatorContext, count: 4 });
-  assert.match(topicsPromptText, /40–130 字/u);
-  assert.match(topicsPromptText, /50–160 字/u);
+  assert.match(topicsPromptText, /40–150 字/u);
+  assert.match(topicsPromptText, /50–180 字/u);
 
   const topicsSchema = directorPlanTopicsModelSchema();
   assert.equal(topicsSchema.$schema, undefined);
@@ -1071,10 +1071,10 @@ test("6 套具象喜剧剧情机关与极简创作标准：对话/查梗/无引�
   const { PURE_COMEDY_STANDARD, COMEDY_PLOT_ENGINES, COMEDY_ACCELERATOR_NOTE, comedyEnginesPromptSection } = await import("../src/director-plan-comedy-engines.js");
   const { directorPlanMemeResearchPrompt } = await import("../src/director-plan-meme-research.js");
   assert.equal(COMEDY_PLOT_ENGINES.length, 6);
-  assert.ok(PURE_COMEDY_STANDARD.length > 150 && PURE_COMEDY_STANDARD.length <= 450, `标准应极简精炼，实测 ${PURE_COMEDY_STANDARD.length}`);
-  assert.match(PURE_COMEDY_STANDARD, /日常原生、零硬塞/u);
-  assert.match(PURE_COMEDY_STANDARD, /单核死磕到底.*不靠机器坏了、按钮卡住或一场乌龙给笑点泄气/u);
-  assert.match(PURE_COMEDY_STANDARD, /画面处境一秒打穿.*关掉声音光看画面也能笑出声/u);
+  assert.ok(PURE_COMEDY_STANDARD.length > 100 && PURE_COMEDY_STANDARD.length <= 450, `标准应极简精炼，实测 ${PURE_COMEDY_STANDARD.length}`);
+  assert.match(PURE_COMEDY_STANDARD, /日常原生/u);
+  assert.match(PURE_COMEDY_STANDARD, /单核递进.*把荒诞设定当真事演到底/u);
+  assert.match(PURE_COMEDY_STANDARD, /画面好笑.*关掉声音光看画面也能笑出声/u);
   assert.match(comedyEnginesPromptSection({ role: "turn" }), /暗箱假成功与延迟揭底/u, "Turn 阶段应注入 6 套具象喜剧机关");
   assert.match(comedyEnginesPromptSection({ role: "turn" }), new RegExp(COMEDY_ACCELERATOR_NOTE.slice(0, 12), "u"));
   assert.match(comedyEnginesPromptSection({ role: "topics" }), /暗箱假成功与延迟揭底/u, "无故事引擎库时 Topics 可注入 6 套具象机关");
@@ -1097,7 +1097,7 @@ test("6 套具象喜剧剧情机关与极简创作标准：对话/查梗/无引�
   });
   assert.ok(comedyDraftPrompt.includes(PURE_COMEDY_STANDARD), "喜剧成稿统一对齐三条纯正标准");
   assert.doesNotMatch(comedyDraftPrompt, /喜剧血肉与笑点密度硬标尺|反藏底铁律/u, "已清空成稿阶段的堆叠补丁");
-  assert.match(comedyDraftPrompt, /带说话口吻的宣誓、呐喊、玩梗名台词或口语吐槽一律写成正式角色台词行.*无声逻辑等式\/图解/u, "成稿硬规则应保留逻辑等式气泡同时让开口金句进台词行");
+  assert.match(comedyDraftPrompt, /带说话口吻的宣誓、呐喊、玩梗名台词或口语吐槽写成正式角色台词行.*无声逻辑等式\/图解/u, "成稿硬规则应保留逻辑等式气泡同时让开口金句进台词行");
   assert.match(comedyDraftPrompt, /符合自然动机与物理因果/u);
   const quietDraftPrompt = directorPlanDraftPrompt({
     creatorContext: { ...creatorContext, vertical: "写实温情短片", characterArtStyle: "水彩手绘" },
@@ -1193,13 +1193,12 @@ test("成稿两步终审（Script Doctor）：五维清单校验、锁定台词�
     styleBible: { presetId: "comedy-contrast-45ep", title: BUILTIN_STYLE_BIBLE_PRESETS[0].title }
   });
   assert.match(comedyPrompt, /精修标尺（单核递进处境喜剧）/u);
-  assert.match(comedyPrompt, /把荒诞当真事捅到底（砍掉乌龙泄气或注水嘴炮）/u);
+  assert.match(comedyPrompt, /把荒诞当真事捅到底/u);
   assert.match(comedyPrompt, /Cold Open/u);
-  assert.match(comedyPrompt, /警惕「反差过头变恶意」/u);
-  assert.match(comedyPrompt, /冗余台词压缩 20%–30%/u);
+  assert.match(comedyPrompt, /压缩冗余台词（约 20%–30%/u);
   assert.match(comedyPrompt, /动作物理因果/u);
   assert.match(comedyPrompt, /带说话口吻的宣誓、呐喊或名台词从静音气泡改回正式台词行.*无声逻辑等式\/图解/u);
-  assert.match(comedyPrompt, /交代事项或日常嘱托若生硬得像宣读任务简报.*日常小动作而非空手干站/u);
+  assert.match(comedyPrompt, /交代事项或日常嘱托用自然家常口吻.*日常小动作/u);
   assert.match(requests[0].prompt, /交代日常事务或定规矩时.*熟人随口托付的家常口吻.*手头正在做的日常小事/u);
   const quietPrompt = directorPlanDraftPolishPrompt({
     creatorContext: { ...creatorContext, vertical: "写实温情短片", characterArtStyle: "水彩手绘" },
@@ -1274,15 +1273,15 @@ test("AI 选题极简重设计：角色优先去盲抽表格、多人常驻群�
     hasStyleBible: true
   });
   assert.ok(brief.length < 500, `引导应极简精炼，实测 ${brief.length}`);
-  assert.match(brief, /角色优先、整批去重/u);
-  assert.match(brief, /不要把暂存主角「卡芙卡」硬塞进全部 6 条/u);
+  assert.match(brief, /角色优先、整批丰富/u);
+  assert.match(brief, /右侧暂存「卡芙卡」仅作参考/u);
   assert.doesNotMatch(brief, /梗籽 T1：|喜剧切口：/u, "不再输出旧版随机盲抽表格");
   assert.doesNotMatch(brief, /哥伦比娅|桑多涅|菈乌玛|月神|愚人众|柠檬水|欧气|贡品/u, "不得夹带特定他作角色或专属设定词");
   assert.ok(DIRECTOR_PLAN_TOPICS_SYSTEM_PROMPT.length < 600, `选题系统提示词应保持极简干净，实测 ${DIRECTOR_PLAN_TOPICS_SYSTEM_PROMPT.length}`);
   assert.match(DIRECTOR_PLAN_TOPICS_SYSTEM_PROMPT, /单核递进处境喜剧/u);
-  assert.match(DIRECTOR_PLAN_TOPICS_SYSTEM_PROMPT, /日常原生、零硬塞/u);
-  assert.match(DIRECTOR_PLAN_TOPICS_SYSTEM_PROMPT, /单核死磕到底/u);
-  assert.match(DIRECTOR_PLAN_TOPICS_SYSTEM_PROMPT, /画面处境一秒打穿/u);
+  assert.match(DIRECTOR_PLAN_TOPICS_SYSTEM_PROMPT, /日常原生/u);
+  assert.match(DIRECTOR_PLAN_TOPICS_SYSTEM_PROMPT, /单核递进/u);
+  assert.match(DIRECTOR_PLAN_TOPICS_SYSTEM_PROMPT, /画面好笑/u);
 
   // 2. 多人常驻群像未点名时不锁死单主角，作者在方向栏明确点名时才锁单主角
   const promptWithBible = directorPlanTopicsPrompt({
@@ -1298,10 +1297,10 @@ test("AI 选题极简重设计：角色优先去盲抽表格、多人常驻群�
     ]
   });
   assert.ok(!promptWithBible.includes("## 可选喜剧剧情机关"), "已启用故事引擎库时不重复注入 6 套喜剧机关");
-  assert.match(promptWithBible, /群像选角.*不要把单人硬塞进全部 6 条/u);
+  assert.match(promptWithBible, /群像选角.*自由挑最对味的 2–4 位搭档/u);
   assert.doesNotMatch(promptWithBible, /每条 cast 须包含/u);
   assert.match(promptWithBible, /## 已出稿集数.*\[已出稿\] 电焊面罩叫早.*抄温柔叫早作业/su);
-  assert.match(promptWithBible, /## 近期刷过未采用的标题.*仅避重名.*「客厅猫洞缩水事件」/su);
+  assert.match(promptWithBible, /## 近期刷过的标题.*「客厅猫洞缩水事件」/su);
   assert.doesNotMatch(promptWithBible, /肥猫卡猫洞二舅嘴硬/u, "未采用的旧选题只留标题避重名，不注入冗长简介干扰构思");
 
   const promptExplicitFixed = directorPlanTopicsPrompt({

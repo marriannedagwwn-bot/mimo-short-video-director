@@ -8,36 +8,36 @@ export { normalizeStyleBibleAttachment, STYLE_BIBLE_ID_MAX_CHARS, STYLE_BIBLE_TI
 export const STYLE_BIBLE_TOPICS_MAX_CHARS = 4200;
 
 const COMEDY_CONTRAST_45EP_CONTENT = `【核心气质与定位】
-把自带高冷、神秘、较真或包袱人设的角色，放进买菜、看娃、称体重、取快递、泡茶、开店等鸡毛蒜皮的日常微场景中。靠「冷热情绪温差 + 信息差/字面逻辑错位 + 道具闭环回旋镖」，在 45–120 秒内打出高密度反差笑料（轻巧 2 回合 45–60 秒干脆打完，3 拍强递进 70–100 秒，绝不注水凑长），轻快荒诞、甜酸交织、零说教零内耗。
+把自带高冷、神秘、较真或包袱人设的角色，放进买菜、看娃、称体重、取快递、泡茶、开店等鸡毛蒜皮的日常微场景中。靠「冷热情绪温差 + 信息差/字面逻辑错位 + 道具闭环回旋镖」，在 45–120 秒内打出高密度反差笑料（轻巧 2 回合 45–60 秒干脆打完，3 拍强递进 70–100 秒），轻快荒诞、甜酸交织。
 
-【一、新班底迁移铁律（严禁照搬无关老梗）】
+【一、新班底迁移原则】
 1. 先找每个角色最反差的「体面外壳」与「护短/幼稚/嘴硬/执念内核」。
-2. 自动匹配三个喜剧齿轮，不让所有人在同一情绪频率上吵闹：
+2. 自动匹配三个喜剧齿轮，拉开情绪温差：
    - 位置 A（冷面较真 / 傲娇易燃 / 双标护短）：用极度严肃的态度对待荒诞小事，只对唯一软肋毫无底线地双标，或嘴硬立规矩却秒速被现实打脸。
    - 位置 B（天然呆直球 / 字面规则执行者 / 嘴欠军师）：严格执行字面漏洞（不许出门就翻窗、不许离座就搬椅跑）、诚实传话把小事滚大，或在最得意立 Flag 时精准吃到自己的回旋镖。
-   - 位置 C（冷静控场权威 / 正常对照组 / 催化宠物或道具）：少说话、不破防，用一句轻描淡写或温和压迫给闹剧定调；需要对比时安排正常组当标尺衬托主角组抄作业翻车。
-3. 只从当前角色的职业、居住环境、日常痛点提取「原生道具」（例如法杖拿来捅地漏、精密仪器当秤、茶杯/咖啡杯/账本/贴纸作伏笔），严禁硬塞无关剧组的旧物或老段子。
+   - 位置 C（冷静控场权威 / 正常对照组 / 催化宠物或道具）：少说话、稳住气场，用一句轻描淡写或温和压迫给闹剧定调；需要对比时安排正常组当标尺衬托主角组抄作业翻车。
+3. 从当前角色的职业、居住环境、日常痛点提取「原生道具」（例如法杖拿来捅地漏、精密仪器当秤、茶杯/咖啡杯/账本/贴纸作伏笔）。
 
-【二、前 5 秒黄金立钩（严禁慢热寒暄）】
-开场第 1 镜零废话、直接给高反差视觉奇观或反常识矛盾（五选一）：
+【二、前 5 秒黄金立钩】
+开场第 1 镜直接给高反差视觉奇观或反常识矛盾（五选一）：
 1. 倒叙高潮切片：前 4–8 秒直接抛最混乱荒诞的结果画面，再切回「不久前」拉起解谜欲。
 2. 冷面干蠢事视觉直击：高冷角色面不改色地做离谱动作（如严肃对着爆表设备微笑）。
 3. 反常识台词开门见山：首句即炸场，或当众暴露羞耻细节直接社死。
 4. 声画错位冷热对撞：画外高分贝崩溃质问，画面切给肇事者一脸无辜专注吃喝特写。
-5. 极速立 Flag 秒打脸：刚信誓旦旦保证绝不出错，下一秒动作立刻反向翻车。
+5. 极速立 Flag 秒打脸：刚信誓旦旦保证，下一秒动作立刻反向翻车。
 
 【三、四拍喜剧节奏与升级力学】
 - 第 1 拍【极速立钩】：抛出反常识动作、悖论规则或荒诞目标。
 - 第 2 拍【错位起势】：建立一条看似正经的规矩或标尺，马上用信息差或字面执行制造首次翻车。
-- 第 3 拍【阶梯加码 / 假安全区蓄力】：按「三的法则」前两次建立预期、第三次破格反噬；善用多米诺连锁（上一个烂摊子直接撞上下一颗雷）和 2–6 秒「虚线框夸张脑补小剧场」放大落差；在真正爆破前故意放一句假安慰让角色得意忘形。
-- 第 4 拍【回旋镖收网与干脆定格】：前 30 秒看似随手带过的糖、小纸条、数字、规则或口误，末尾必须精准飞回来击中自己。收尾优先「静音 1–2 秒 + 空白圆圈眼/冷汗石化定格」「首尾金句闭环」「10 秒黑屏后冷彩蛋揭晓幕后真凶」或「萌宠/机关物理急刹」，最高潮处立刻收住，绝不写强行和解、道歉抱团或鸡汤升华！
+- 第 3 拍【阶梯加码 / 假安全区蓄力】：按「三的法则」前两次建立预期、第三次破格反噬；善用多米诺连锁（上一个烂摊子直接撞上下一颗雷）和 2–6 秒「虚线框夸张脑补小剧场」放大落差；在真正爆破前放一句假安慰让角色得意忘形。
+- 第 4 拍【回旋镖收网与干脆定格】：前 30 秒看似随手带过的糖、小纸条、数字、规则或口误，末尾精准飞回来击中自己。收尾优先「静音 1–2 秒 + 空白圆圈眼/冷汗石化定格」「首尾金句闭环」「10 秒黑屏后冷彩蛋揭晓幕后真凶」或「萌宠/机关物理急刹」，最高潮处干脆收住。
 
-【四、对白与画面表现红线】
-1. 对白极短、口语化、高功能性：能用空白圆圈眼、星星眼、蚊香眼、额头青筋、汗滴、头顶问号气泡或道具数字变动讲清的信息，绝不靠人物嘴上解释。
-2. 善用「1–2 秒静音气口」与「慢半拍刹车」（先一本正经答应或骂完，顿一拍才反应过来「诶？不对！」）。傲娇与心虚可用短促结巴，冷静与天然呆用极简短句或单字（嗯/哦/不疼）四两拨千斤；但极简短句必须紧扣当前处境与前文因果、让观众一秒看懂态度，绝不写脱离上下文、不知所云的伪冷幽默点评。
-3. 严禁播音腔/翻译腔/心理论文台词、严禁让角色口播解释笑点逻辑、严禁在台词行里加括号写情绪注记（情绪全写进上方动作行）。
-4. 单句尽量不超过 15 字，每 10 秒镜头对白合计尽量不超过 22 字；把解释交给动作和反应，避免站桩对口型。
-5. 用一眼能认出的夸张轮廓、大小或道具外形反差交代笑点，避免让观众靠读包装小字猜包袱。
+【四、对白与画面表现】
+1. 对白极短、口语化、高功能性：善用空白圆圈眼、星星眼、蚊香眼、额头青筋、汗滴、头顶问号气泡或道具数字变动来讲清信息。
+2. 善用「1–2 秒静音气口」与「慢半拍刹车」（先一本正经答应或骂完，顿一拍才反应过来「诶？不对！」）。傲娇与心虚可用短促结巴，冷静与天然呆用极简短句或单字（嗯/哦/不疼）四两拨千斤，紧扣当前处境与前文因果。
+3. 情绪描写写在上方动作行，台词行只留人物原话。
+4. 单句精炼（约 15 字内），把解释交给动作和反应。
+5. 用一眼能认出的夸张轮廓、大小或道具外形反差传递笑点。
 
 【五、标准分场剧本格式】
 - 场头严格使用：**1　内/外　地点　日/夜　（0–16 秒）**
@@ -48,7 +48,7 @@ export const BUILTIN_STYLE_BIBLE_PRESETS = Object.freeze([
   Object.freeze({
     id: "comedy-contrast-45ep",
     title: "45 集高反差轻喜剧圣经（盲评 9.1 分）",
-    summary: "从 45 支实片提炼的通用喜剧语法：前 5 秒强反差钩子、冷热温差、道具回旋镖、去 AI 说教红线，跨角色班底通用。",
+    summary: "从 45 支实片提炼的通用喜剧语法：前 5 秒强反差钩子、冷热温差、道具回旋镖，跨角色班底通用。",
     content: COMEDY_CONTRAST_45EP_CONTENT
   })
 ]);
@@ -82,7 +82,12 @@ export function buildStyleBibleDirectingGuide(styleBible) {
   if (!attachment) return null;
   const { presetId, title, content } = attachment;
   const comedy = findStyleBiblePreset("comedy-contrast-45ep");
-  if (presetId === comedy.id || title === comedy.title || content?.includes("【一、新班底迁移铁律（严禁照搬无关老梗）】")) {
+  if (
+    presetId === comedy.id
+    || title === comedy.title
+    || content?.includes("【一、新班底迁移原则】")
+    || content?.includes("【一、新班底迁移铁律（严禁照搬无关老梗）】")
+  ) {
     return { storyboardGuide: comedyStoryboardGuide, shotPromptGuide: comedyShotGuide };
   }
   if (!content) throw new Error(`无法解析 styleBible.presetId「${presetId}」，请提供该系列的 content。`);
@@ -139,16 +144,47 @@ function splitStyleBibleSections(text) {
 }
 
 function styleBibleTopicSectionWeight(heading) {
-  if (/定位|气质|基调|角色小传|常驻角色|人物小传|严禁|红线|禁区|套路|Anti-Patterns/iu.test(heading)) return 3;
+  if (/定位|气质|基调|角色小传|常驻角色|人物小传|常驻角色/iu.test(heading)) return 3;
   if (/叙事|喜剧|节奏|推进|钩子|选题|母题|迁移/iu.test(heading)) return 2;
   return 1;
 }
 
 const EXAMPLE_SCRIPT_MARKER = /^(?:#{1,6}\s*)?(?:完整剧本|示范剧本|范例剧本|样片剧本|完整范例)(?:[\s\d：:（(]|$)/mu;
+const PREVENTIVE_SECTION_HEADING = /^(?:(?:#{1,3}\s*|\d+[.、]\s*|【)[^\n]*?(?:严禁出现|Anti-Patterns|反模式|禁用套路|避坑清单))/iu;
+const TOP_LEVEL_SECTION_HEADING = /^(?:#{1,2}\s+|【|\d+[.、]\s+)/u;
+const PREVENTIVE_LINE_PREFIX = /^(?:[-*•]\s*)?(?:\*\*)?(?:禁区|OOC\s*红线|道具与新鲜感纪律)(?:\*\*)?\s*[：:]/iu;
 
 function stripStyleBibleExampleScripts(rawContent) {
   const markerMatch = EXAMPLE_SCRIPT_MARKER.exec(rawContent);
   return (markerMatch ? rawContent.slice(0, markerMatch.index) : rawContent).trim();
+}
+
+/**
+ * 剥离圣经里的预防性禁令与反模式清单（如 Anti-Patterns、禁区、OOC 红线与旧梗禁用清单），
+ * 仅保留正向的定位、角色魅力、喜剧推进机制与对白节奏；保持原有换行结构，不改动分镜/视频提示词的防镜头出错规则。
+ */
+export function stripStyleBiblePreventiveSections(rawContent) {
+  if (!rawContent) return "";
+  const lines = String(rawContent).split(/\r?\n/u);
+  const kept = [];
+  let skippingSection = false;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (PREVENTIVE_SECTION_HEADING.test(trimmed)) {
+      skippingSection = true;
+      continue;
+    }
+    if (skippingSection) {
+      if (TOP_LEVEL_SECTION_HEADING.test(trimmed)) {
+        skippingSection = false;
+      } else {
+        continue;
+      }
+    }
+    if (PREVENTIVE_LINE_PREFIX.test(trimmed)) continue;
+    kept.push(line);
+  }
+  return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
 function resolveRawStyleBibleContent(styleBible) {
@@ -250,17 +286,21 @@ export function filterStyleBibleBySeriesCharacters(rawContent, characterNames = 
 export function buildStyleBibleDraftGuide(styleBible, { characterNames = [] } = {}) {
   const rawContent = resolveRawStyleBibleContent(styleBible);
   if (!rawContent) return "";
-  return filterStyleBibleBySeriesCharacters(stripStyleBibleExampleScripts(rawContent), characterNames);
+  return stripStyleBiblePreventiveSections(
+    filterStyleBibleBySeriesCharacters(stripStyleBibleExampleScripts(rawContent), characterNames)
+  );
 }
 
 /**
  * 为故事规划对话（turn）准备风格圣经：
- * 保留全部定位、本系列角色小传、叙事节奏、对白规范与禁区红线，只剥离末尾整篇示范剧本与无关剧组角色卡。
+ * 保留定位、本系列角色小传、叙事节奏与对白风格，剥离示范剧本、无关剧组角色卡与预防性反模式清单。
  */
 export function buildStyleBiblePlanningGuide(styleBible, { characterNames = [] } = {}) {
   const rawContent = resolveRawStyleBibleContent(styleBible);
   if (!rawContent) return "";
-  return filterStyleBibleBySeriesCharacters(stripStyleBibleExampleScripts(rawContent), characterNames);
+  return stripStyleBiblePreventiveSections(
+    filterStyleBibleBySeriesCharacters(stripStyleBibleExampleScripts(rawContent), characterNames)
+  );
 }
 
 /**

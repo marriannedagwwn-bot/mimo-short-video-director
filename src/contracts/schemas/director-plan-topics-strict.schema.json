@@ -41,7 +41,10 @@
           "estimatedSeconds": { "type": "integer", "minimum": 15, "maximum": 300 },
           "narrativeMode": { "type": "string", "enum": ["dramatic", "slice_of_life"] },
           "engineId": { "type": "string", "maxLength": 80 },
-          "engineName": { "type": "string", "maxLength": 60 }
+          "engineName": { "type": "string", "maxLength": 60 },
+          "visualPeakMoment": { "type": "string", "maxLength": 260 },
+          "delayedColdGag": { "type": "string", "maxLength": 260 },
+          "codaPunch": { "type": "string", "maxLength": 260 }
         }
       }
     }

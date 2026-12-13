@@ -95,6 +95,17 @@ import {
   mockDirectorPlanEngineExtract
 } from "./director-plan-story-engines.js";
 import { buildTopicsDiversityBrief } from "./director-plan-comedy-engines.js";
+import {
+  DIRECTOR_PLAN_TOPICS_CRITIC_SCHEMA_NAME,
+  DIRECTOR_PLAN_TOPICS_CRITIC_SYSTEM_PROMPT,
+  directorPlanTopicsCriticModelSchema,
+  directorPlanTopicsCriticPrompt,
+  directorPlanTopicsCriticRetryPrompt,
+  ensureDirectorPlanTopicsCriticContract,
+  mergeTopicsWithCriticReview,
+  pickComedyPrototypes,
+  selectCrossCastTuningScripts
+} from "./director-plan-comedy-prototypes.js";
 import { authorTexts, planSeries, libraryInstructions, librarySuggestionsSchema, normalizeLibraryControl, validateSuggestions } from "./director-plan-library.js";
 import { DirectorPlanInputError, normalizeDirectorPlanMedia, turnAllowsModifyingExistingConfirmed } from "../public/director-plan-state.js";
 import {
@@ -137,6 +148,13 @@ import {
   directorPlanTurnModelSchema
 } from "./contracts/director-plan-model-schema.js";
 import { isZhipuGlm53Model } from "./qwen-client.js";
+import {
+  DirectorV7Client,
+  DIRECTOR_V7_HYBRID_MODEL,
+  DIRECTOR_V7_PROVIDER,
+  DIRECTOR_V7_UI_MODEL,
+  buildDirectorV7LibraryBundle
+} from "./director-v7-client.js";
 import { claudeThinkingOffProblem } from "./claude-client.js";
 import { normalizeGeminiThinkingLevel } from "../public/gemini-models.js";
 import {
@@ -336,13 +354,23 @@ export class WorkflowService {
     const defaults = this.stageDefaults[stage] || {};
     const override = stageOverride(input, stage);
     const provider = canonicalProvider(override.provider || defaults.provider);
+    if (provider === DIRECTOR_V7_PROVIDER && stage !== STORY_PLANNER_STAGE && stage !== STORY_PLANNER_REVIEW_STAGE) {
+      throw new InputError("DirectorV7（Qwen4 V7.2 双脑导演微调服务）专用于故事规划助手，不支持其他阶段。");
+    }
     if (provider === "Gemini" && stage === DIRECTOR_AGENT_STAGE) {
       throw new InputError("导演助手要求关闭思考，请给此阶段选择支持此设置的供应商。");
     }
     const providerChanged = Boolean(override.provider && provider !== canonicalProvider(defaults.provider));
+    const providerModelFallback = (name) => (
+      name === "Gemini"
+        ? this.clients.Gemini?.config?.model
+        : name === DIRECTOR_V7_PROVIDER
+          ? (this.clients.DirectorV7?.config?.model || (this.clients.Gemini ? DIRECTOR_V7_HYBRID_MODEL : DIRECTOR_V7_UI_MODEL))
+          : ""
+    );
     const fallbackModel = providerChanged
-      ? (provider === "Gemini" ? this.clients.Gemini?.config?.model : "")
-      : (defaults.model || (provider === "Gemini" ? this.clients.Gemini?.config?.model : ""));
+      ? providerModelFallback(provider)
+      : (defaults.model || providerModelFallback(provider));
     let model = String(override.model || fallbackModel || "").trim();
     if (requiresMediaModel(stage) && provider === "Qwen" && isKnownQwenTextOnlyModel(model)) {
       const fallbackModel = String(defaults.model || "").trim();
@@ -750,7 +778,11 @@ export class WorkflowService {
     ) ? "medium" : settings.thinkingLevel;
     let frames = [];
     if (Array.isArray(media) && media.length > 0) {
-      if (settings.provider === "DeepSeek" || (settings.provider === "Qwen" && isKnownQwenTextOnlyModel(settings.model))) {
+      if (
+        settings.provider === "DeepSeek"
+        || settings.provider === DIRECTOR_V7_PROVIDER
+        || (settings.provider === "Qwen" && isKnownQwenTextOnlyModel(settings.model))
+      ) {
         throw new InputError(
           `${label}已附带图片或视频参考，但当前选用的「${settings.provider}${settings.model ? ` (${settings.model})` : ""}」仅支持纯文本；请在模型设置里为「${label}」选择支持视觉的 Gemini、Claude、MiMo 或 Qwen 视觉模型。`
         );
@@ -834,12 +866,107 @@ export class WorkflowService {
    * 故事规划助手 · 单轮对话（2026-11-29）：渐进对齐剧情决定并生成 0–3 张询问卡。
    * 规划状态由页面内存维护，原视频的临时副本由上传路由按请求清理。
    */
+  _resolveGeminiForHybrid() {
+    const geminiClient = this.clients.Gemini;
+    if (!geminiClient) {
+      throw new InputError(
+        `极速混合双脑（${DIRECTOR_V7_HYBRID_MODEL}）需要配置 GEMINI_API_KEY 以运行云端 Gemini 4 编剧脑；请在 .env 配置 GEMINI_API_KEY，或在模型设置中切换为纯 A100 双脑（${DIRECTOR_V7_UI_MODEL}）。`
+      );
+    }
+    const plannerSpec = geminiClient.config?.stages?.[STORY_PLANNER_STAGE] || {};
+    const reviewSpec = geminiClient.config?.stages?.[STORY_PLANNER_REVIEW_STAGE] || plannerSpec;
+    const plannerModel = plannerSpec.model || geminiClient.config?.model || "gemini-4-argon";
+    const reviewModel = reviewSpec.model || plannerModel;
+    // 混合双脑 Stage-1 采用旗舰 gemini-4-argon + low 轻量思考（实测 ~11s vs medium 串行双轮 ~75s）
+    return {
+      client: geminiClient,
+      model: plannerModel,
+      thinkingLevel: "low",
+      reviewModel,
+      reviewThinkingLevel: "low"
+    };
+  }
+
+  _withGeminiHybridStageOverrides(request, geminiSpec) {
+    const prevOverrides = request?.modelOverrides || request?.modelSelection || {};
+    return {
+      ...request,
+      modelOverrides: {
+        ...prevOverrides,
+        [STORY_PLANNER_STAGE]: {
+          provider: "Gemini",
+          model: geminiSpec.model,
+          ...(geminiSpec.thinkingLevel ? { thinkingLevel: geminiSpec.thinkingLevel } : {})
+        },
+        ...(prevOverrides[STORY_PLANNER_REVIEW_STAGE]
+          ? {}
+          : {
+              [STORY_PLANNER_REVIEW_STAGE]: {
+                provider: "Gemini",
+                model: geminiSpec.reviewModel,
+                ...(geminiSpec.reviewThinkingLevel ? { thinkingLevel: geminiSpec.reviewThinkingLevel } : {})
+              }
+            })
+      }
+    };
+  }
+
   async createDirectorPlanTurn(input, originalVideos, planSession) {
-    const { series, libraryControl, ...request } = input || {};
+    const { series, libraryControl, ...rawRequest } = input || {};
+    let request = rawRequest;
     const control = normalizeLibraryControl(libraryControl);
     const turn = normalizeDirectorPlanTurnRequest(request, originalVideos);
-    const context = this.storyLibraryContext(series, turn, request, control, { mode: "turn" });
     const allowModifyExisting = turnAllowsModifyingExistingConfirmed(turn.userInput);
+    let hybridActive = false;
+    if (this.hasLiveClient) {
+      const v7Settings = this.resolveStage(STORY_PLANNER_STAGE, request);
+      if (v7Settings.provider === DIRECTOR_V7_PROVIDER) {
+        const isHybrid = v7Settings.model === DIRECTOR_V7_HYBRID_MODEL;
+        if (isHybrid && turn.media.length > 0) {
+          // 附带图片或视频多模态素材时，交由 Gemini 原生多模态通道解析附件
+          const geminiSpec = this._resolveGeminiForHybrid();
+          request = this._withGeminiHybridStageOverrides(request, geminiSpec);
+          hybridActive = true;
+        } else {
+          const label = stageLabel(STORY_PLANNER_STAGE);
+          let geminiStage1 = null;
+          let turnClient = v7Settings.client;
+          if (isHybrid) {
+            geminiStage1 = this._resolveGeminiForHybrid();
+            turnClient = turnClient || new DirectorV7Client({});
+          } else {
+            this.assertStageClient(v7Settings, label);
+            if (turn.media.length > 0) {
+              throw new InputError(`${label}已附带图片或视频参考，但纯 A100 双脑模式仅支持纯文本共创；请切换为极速混合双脑（Gemini 4 + A100）或移除附件。`);
+            }
+          }
+          const libraryBundle = buildDirectorV7LibraryBundle({
+            library: this.directorPlanLibrary,
+            series,
+            creatorContext: turn.creatorContext,
+            control
+          });
+          const { data, metadata } = await turnClient.createTurn({
+            turn,
+            libraryBundle,
+            allowModifyExisting,
+            geminiStage1
+          });
+          if (!libraryBundle.series) return { planTurn: data, metadata };
+          return {
+            planTurn: {
+              ...data,
+              libraryRefs: libraryBundle.refs,
+              libraryOffers: [],
+              memeCandidateCount: libraryBundle.memes.length,
+              ...(libraryBundle.styleBible ? { styleBible: libraryBundle.styleBible } : {})
+            },
+            metadata
+          };
+        }
+      }
+    }
+    const context = this.storyLibraryContext(series, turn, request, control, { mode: "turn" });
     const schema = withMemeUses(directorPlanTurnModelSchema(), context?.memeCandidates);
     const links = context ? await memeLinks(authorTexts(turn)) : [];
     let prompt = directorPlanTurnPrompt(turn);
@@ -867,7 +994,15 @@ export class WorkflowService {
       },
       mockResult: () => mockDirectorPlanTurn(turn)
     });
-    if (!context) return { planTurn: data, metadata };
+    if (!context) {
+      if (hybridActive && metadata?.[STORY_PLANNER_STAGE]) {
+        metadata[STORY_PLANNER_STAGE].hybridMode = DIRECTOR_V7_HYBRID_MODEL;
+      }
+      return { planTurn: data, metadata };
+    }
+    if (hybridActive && metadata?.[STORY_PLANNER_STAGE]) {
+      metadata[STORY_PLANNER_STAGE].hybridMode = DIRECTOR_V7_HYBRID_MODEL;
+    }
     const { suggestions, ...planTurn } = data;
     const libraryOffers = suggestions.map(item => this.directorPlanLibrary.offer(context.series, item, turn, context.catalog));
     return {
@@ -886,17 +1021,56 @@ export class WorkflowService {
     const name = planSeries(series);
     if (!this.directorPlanLibrary || !this.hasLiveClient) return null;
     const { provider, model } = this.resolveStage(STORY_PLANNER_STAGE, request);
-    const visual = provider !== "DeepSeek" && !(provider === "Qwen" && isKnownQwenTextOnlyModel(model));
+    const visual = provider !== "DeepSeek" && provider !== DIRECTOR_V7_PROVIDER && !(provider === "Qwen" && isKnownQwenTextOnlyModel(model));
     return { series: name, ...this.directorPlanLibrary.context(name, input, visual, { ...control, mode }) };
   }
 
   /**
-   * 故事规划助手 · AI 批量构思选题（接入系列风格圣经与系列资料库）。
+   * 故事规划助手 · AI 批量构思选题：
+   * 默认采用「真实角色资料卡 + 跨班底原片调频 + 经典喜剧原型池」生成 6 条，
+   * 并在实时模式下自动执行 6 进 2 毒舌盲评（毙四留二 + 加狠一刀）。
    */
   async createDirectorPlanTopics(input) {
     const { series, libraryControl, ...request } = input || {};
     const control = normalizeLibraryControl(libraryControl);
     const topicsInput = normalizeDirectorPlanTopicsRequest(request);
+    if (this.hasLiveClient) {
+      const v7Settings = this.resolveStage(STORY_PLANNER_STAGE, request);
+      if (v7Settings.provider === DIRECTOR_V7_PROVIDER) {
+        const isHybrid = v7Settings.model === DIRECTOR_V7_HYBRID_MODEL;
+        const geminiStage1 = isHybrid ? this._resolveGeminiForHybrid() : null;
+        if (!isHybrid) {
+          this.assertStageClient(v7Settings, stageLabel(STORY_PLANNER_STAGE));
+        }
+        const activeV7Client = v7Settings.client || new DirectorV7Client({ model: DIRECTOR_V7_HYBRID_MODEL });
+        const libraryBundle = buildDirectorV7LibraryBundle({
+          library: this.directorPlanLibrary,
+          series,
+          creatorContext: topicsInput.creatorContext,
+          control
+        });
+        const mergedExcludeTitles = [...new Set([
+          ...(topicsInput.excludeTitles || []),
+          ...(!topicsInput.direction ? libraryBundle.recentTopics.slice(0, 16).map((item) => item.title) : [])
+        ])];
+        const { data, metadata } = await activeV7Client.createTopics({
+          topicsInput,
+          libraryBundle,
+          mergedExcludeTitles,
+          geminiStage1
+        });
+        if (libraryBundle.series && this.directorPlanLibrary) {
+          this.directorPlanLibrary.recordTopicHistory(libraryBundle.series, data.topics, { source: "topic" });
+        }
+        return {
+          topics: data.topics,
+          ...(libraryBundle.styleBible ? { styleBible: libraryBundle.styleBible } : {}),
+          ...(libraryBundle.counts ? { librarySummary: libraryBundle.counts } : {}),
+          metadata
+        };
+      }
+    }
+    const usePrototypeMode = !control.disableStoryEngines;
     let topicsCtx = null;
     let seriesName = "";
     if (series !== undefined) {
@@ -905,6 +1079,7 @@ export class WorkflowService {
         topicsCtx = this.directorPlanLibrary.topicsContext(seriesName, {
           ...control,
           onlyPinnedMemes: true,
+          usePrototypeMode,
           count: topicsInput.count
         });
       }
@@ -914,6 +1089,19 @@ export class WorkflowService {
     const storyEngines = topicsCtx?.storyEngines || [];
     const hasStoryEngines = storyEngines.length > 0;
     const ensembleNames = topicsCtx?.characterNames || [];
+
+    // 无用户自定义引擎且未禁用引擎时，使用 30 条 2 句话外部经典喜剧原型池 + 2 篇跨班底调频样片
+    const activePrototypes = usePrototypeMode && !hasStoryEngines
+      ? pickComedyPrototypes({ count: topicsInput.count })
+      : [];
+    const tuningScripts = usePrototypeMode && !hasStoryEngines
+      ? selectCrossCastTuningScripts({
+        characterNames: ensembleNames,
+        fixedCharacter: topicsInput.creatorContext.fixedCharacter
+      })
+      : [];
+    const validEngineCandidates = hasStoryEngines ? storyEngines : activePrototypes;
+
     const diversityBrief = buildTopicsDiversityBrief({
       count: topicsInput.count,
       characterNames: ensembleNames,
@@ -931,7 +1119,9 @@ export class WorkflowService {
       hasStoryEngines,
       diversityBrief,
       recentTopics,
-      ensembleNames
+      ensembleNames,
+      tuningScripts,
+      comedyPrototypes: activePrototypes
     }) + (topicsCtx?.prompt || "");
     const { data, metadata } = await this._runStoryPlannerJson({
       input: request,
@@ -945,25 +1135,123 @@ export class WorkflowService {
       validate: (candidate) => ensureDirectorPlanTopicsContract(candidate, {
         excludeTitles: mergedExcludeTitles,
         expectedCount: topicsInput.count,
-        validEngines: storyEngines
+        validEngines: validEngineCandidates
       }),
       mockResult: () => mockDirectorPlanTopics(topicsInput)
     });
+
+    let finalTopics = data.topics;
+    let finalMetadata = metadata;
+    let topicReview = null;
+
+    // 实时模式且一次规划 >= 4 条、未显式关闭盲评时，自动执行「毒舌盲评 · 优中选二 + 加狠一刀」
+    const shouldRunCritic = this.hasLiveClient
+      && topicsInput.enableTopicReview !== false
+      && finalTopics.length >= 4;
+    if (shouldRunCritic) {
+      const keepCount = 2;
+      const hasReviewOverride = Boolean(
+        request?.modelOverrides?.[STORY_PLANNER_REVIEW_STAGE]
+        || request?.modelSelection?.[STORY_PLANNER_REVIEW_STAGE]
+      );
+      const hasPlannerOverride = Boolean(
+        request?.modelOverrides?.[STORY_PLANNER_STAGE]
+        || request?.modelSelection?.[STORY_PLANNER_STAGE]
+      );
+      const reviewStage = hasReviewOverride
+        ? STORY_PLANNER_REVIEW_STAGE
+        : (hasPlannerOverride || this.hasExplicitStoryPlannerReviewDefault === false)
+          ? STORY_PLANNER_STAGE
+          : STORY_PLANNER_REVIEW_STAGE;
+      const draftedHistoryLines = recentTopics
+        .filter((item) => item?.source === "draft" && item.title)
+        .map((item) => `- ${item.title}${item.tagline ? `：${String(item.tagline).slice(0, 90)}` : ""}`);
+      const topicIds = finalTopics.map((item) => item.id);
+      try {
+        const { data: criticData, metadata: criticMeta } = await this._runStoryPlannerJson({
+          input: request,
+          stage: reviewStage,
+          systemPrompt: DIRECTOR_PLAN_TOPICS_CRITIC_SYSTEM_PROMPT,
+          prompt: directorPlanTopicsCriticPrompt({
+            topics: finalTopics,
+            characterProfilesPrompt: topicsCtx?.characterProfilesPrompt || "",
+            draftedHistoryLines,
+            keepCount
+          }),
+          retryPromptBuilder: directorPlanTopicsCriticRetryPrompt,
+          responseSchema: {
+            name: DIRECTOR_PLAN_TOPICS_CRITIC_SCHEMA_NAME,
+            schema: directorPlanTopicsCriticModelSchema()
+          },
+          validate: (candidate) => ensureDirectorPlanTopicsCriticContract(candidate, { topicIds, keepCount }),
+          mockResult: () => null
+        });
+        if (criticData) {
+          finalTopics = mergeTopicsWithCriticReview(finalTopics, criticData);
+          topicReview = {
+            enabled: true,
+            keepCount: criticData.topRecommendations.length,
+            totalCount: finalTopics.length,
+            topIds: criticData.topRecommendations.map((r) => r.id)
+          };
+          const step1Stage = metadata?.[STORY_PLANNER_STAGE] || {};
+          const step2Stage = criticMeta?.[reviewStage] || {};
+          finalMetadata = {
+            [STORY_PLANNER_STAGE]: {
+              provider: step1Stage.provider || step2Stage.provider || "",
+              model: step1Stage.model || step2Stage.model || "",
+              providerCalls: (step1Stage.providerCalls || 0) + (step2Stage.providerCalls || 0),
+              rejections: [...(step1Stage.rejections || []), ...(step2Stage.rejections || [])],
+              steps: [
+                {
+                  step: "topics",
+                  provider: step1Stage.provider || "",
+                  model: step1Stage.model || "",
+                  providerCalls: step1Stage.providerCalls || 0,
+                  rejections: step1Stage.rejections || []
+                },
+                {
+                  step: "topicReview",
+                  provider: step2Stage.provider || "",
+                  model: step2Stage.model || "",
+                  providerCalls: step2Stage.providerCalls || 0,
+                  rejections: step2Stage.rejections || []
+                }
+              ]
+            },
+            ...(reviewStage !== STORY_PLANNER_STAGE ? { [STORY_PLANNER_REVIEW_STAGE]: step2Stage } : {})
+          };
+        }
+      } catch (error) {
+        if (error?.name === "AbortError" || error?.code === "CLIENT_REQUEST_ABORTED") {
+          throw error;
+        }
+        topicReview = {
+          enabled: false,
+          fallbackReason: error?.message || "盲评暂不可用，已直接返回本批全部候选"
+        };
+      }
+    }
+
     if (seriesName && this.directorPlanLibrary && this.hasLiveClient) {
-      this.directorPlanLibrary.recordTopicHistory(seriesName, data.topics, { source: "topic" });
-      const usedEngines = data.topics
-        .filter((item) => item.engineId)
-        .map((item) => ({ engineId: item.engineId, episodeTitle: item.title }));
-      if (usedEngines.length) {
-        this.directorPlanLibrary.recordStoryEngineUse(seriesName, usedEngines);
+      this.directorPlanLibrary.recordTopicHistory(seriesName, finalTopics, { source: "topic" });
+      if (hasStoryEngines) {
+        const usedEngines = finalTopics
+          .filter((item) => item.engineId && !String(item.engineId).startsWith("proto-"))
+          .map((item) => ({ engineId: item.engineId, episodeTitle: item.title }));
+        if (usedEngines.length) {
+          this.directorPlanLibrary.recordStoryEngineUse(seriesName, usedEngines);
+        }
       }
     }
     return {
-      topics: data.topics,
+      topics: finalTopics,
+      ...(topicReview ? { topicReview } : {}),
       ...(topicsCtx?.styleBible ? { styleBible: topicsCtx.styleBible } : {}),
       ...(hasStoryEngines ? { storyEngineCandidateCount: storyEngines.length } : {}),
+      ...(activePrototypes.length ? { comedyPrototypeCount: activePrototypes.length } : {}),
       ...(topicsCtx?.counts ? { librarySummary: topicsCtx.counts } : {}),
-      metadata
+      metadata: finalMetadata
     };
   }
 
@@ -1090,6 +1378,135 @@ export class WorkflowService {
     const { series, libraryControl, ...request } = input || {};
     const control = normalizeLibraryControl(libraryControl);
     const draftInput = normalizeDirectorPlanDraftRequest(request, originalVideos);
+    if (this.hasLiveClient) {
+      const v7Settings = this.resolveStage(STORY_PLANNER_STAGE, request);
+      if (v7Settings.provider === DIRECTOR_V7_PROVIDER) {
+        const label = stageLabel(STORY_PLANNER_STAGE);
+        this.assertStageClient(v7Settings, label);
+        const isHybrid = v7Settings.model === DIRECTOR_V7_HYBRID_MODEL;
+        const geminiStage1 = isHybrid ? this._resolveGeminiForHybrid() : null;
+        if (draftInput.media.length > 0) {
+          throw new InputError(`${label}已附带图片或视频参考，但云端 A100 V7 台本微调脑仅接收结构化蓝图与纯文本；请先在对话轮由 Gemini 4 吸收附件为策划决定后再生成成稿。`);
+        }
+        const libraryBundle = buildDirectorV7LibraryBundle({
+          library: this.directorPlanLibrary,
+          series,
+          creatorContext: draftInput.creatorContext,
+          control
+        });
+        const hasReviewOverride = Boolean(
+          request?.modelOverrides?.[STORY_PLANNER_REVIEW_STAGE]
+          || request?.modelSelection?.[STORY_PLANNER_REVIEW_STAGE]
+        );
+        const hasPlannerOverride = Boolean(
+          request?.modelOverrides?.[STORY_PLANNER_STAGE]
+          || request?.modelSelection?.[STORY_PLANNER_STAGE]
+        );
+        const reviewStage = hasReviewOverride
+          ? STORY_PLANNER_REVIEW_STAGE
+          : (hasPlannerOverride || this.hasExplicitStoryPlannerReviewDefault === false)
+            ? STORY_PLANNER_STAGE
+            : STORY_PLANNER_REVIEW_STAGE;
+        const reviewSettings = draftInput.enableFinalReview ? this.resolveStage(reviewStage, request) : null;
+        const useBuiltInReview = Boolean(
+          draftInput.enableFinalReview
+          && (!reviewSettings || reviewSettings.provider === DIRECTOR_V7_PROVIDER)
+        );
+        const v7Result = await v7Settings.client.createDraft({
+          draftInput,
+          libraryBundle,
+          runBuiltInFinalReview: useBuiltInReview,
+          activeUiModel: v7Settings.model || (isHybrid ? DIRECTOR_V7_HYBRID_MODEL : DIRECTOR_V7_UI_MODEL),
+          geminiStage1
+        });
+        if (!draftInput.enableFinalReview || useBuiltInReview) {
+          if (libraryBundle.series && this.directorPlanLibrary) {
+            this.directorPlanLibrary.recordTopicHistory(libraryBundle.series, [{
+              title: v7Result.draft.title,
+              tagline: draftInput.planState.premise || draftInput.planState.workingTitle || ""
+            }], { source: "draft" });
+          }
+          return { draft: v7Result.draft, metadata: v7Result.metadata };
+        }
+        // 若用户在模型设置中专门把 storyPlannerReview 指向了外部独立终审模型（如 Gemini / Claude），继续交由该模型终审
+        const context = this.storyLibraryContext(series, draftInput, request, control);
+        const initialDraftSnapshot = {
+          title: v7Result.draft.title,
+          storyText: v7Result.draft.storyText,
+          estimatedSeconds: v7Result.draft.estimatedSeconds,
+          suggestedFixedCharacter: v7Result.draft.suggestedFixedCharacter || "",
+          suggestedVertical: v7Result.draft.suggestedVertical || "",
+          dialogueLines: structuredClone(v7Result.draft.dialogueLines || []),
+          aiFilledDetails: [...(v7Result.draft.aiFilledDetails || [])],
+          notes: [...(v7Result.draft.notes || [])]
+        };
+        const { data: polishedDraft, metadata: polishMeta } = await this._runStoryPlannerJson({
+          input: request,
+          stage: reviewStage,
+          media: context?.media || [],
+          planSession,
+          systemPrompt: DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT,
+          prompt: directorPlanDraftPolishPrompt({
+            creatorContext: draftInput.creatorContext,
+            planState: draftInput.planState,
+            draftFormat: draftInput.draftFormat,
+            initialDraft: initialDraftSnapshot,
+            revisionInstruction: draftInput.revisionInstruction,
+            media: [],
+            styleBible: context?.styleBible || null
+          }) + (context?.prompt || ""),
+          retryPromptBuilder: directorPlanDraftPolishRetryPrompt,
+          responseSchema: {
+            name: DIRECTOR_PLAN_DRAFT_POLISH_MODEL_SCHEMA_NAME,
+            schema: withMemeUses(directorPlanDraftPolishModelSchema(), context?.memeCandidates)
+          },
+          validate: (candidate) => {
+            const options = { creatorContext: draftInput.creatorContext, planState: draftInput.planState };
+            if (!context) return ensureDirectorPlanDraftPolishContract(candidate, options);
+            const { memeUses, ...base } = candidate || {};
+            const result = ensureDirectorPlanDraftPolishContract(base, options);
+            const uses = usedMemeRefs(memeUses, context.memeCandidates, [result.storyText]);
+            return {
+              ...result,
+              libraryRefs: [...context.refs, ...uses],
+              memeCandidateCount: context.memeCandidates.length,
+              ...(context.styleBible ? { styleBible: context.styleBible } : {})
+            };
+          },
+          mockResult: () => mockDirectorPlanDraftPolish(initialDraftSnapshot)
+        });
+        const initialStage = v7Result.metadata?.[STORY_PLANNER_STAGE] || {};
+        const polishStage = polishMeta?.[reviewStage] || {};
+        if (libraryBundle.series && this.directorPlanLibrary) {
+          this.directorPlanLibrary.recordTopicHistory(libraryBundle.series, [{
+            title: polishedDraft.title,
+            tagline: draftInput.planState.premise || draftInput.planState.workingTitle || ""
+          }], { source: "draft" });
+        }
+        return {
+          draft: { ...polishedDraft, initialDraft: initialDraftSnapshot },
+          metadata: {
+            [STORY_PLANNER_STAGE]: {
+              provider: initialStage.provider || "",
+              model: initialStage.model || "",
+              providerCalls: (initialStage.providerCalls || 0) + (polishStage.providerCalls || 0),
+              rejections: [...(initialStage.rejections || []), ...(polishStage.rejections || [])],
+              steps: [
+                ...(initialStage.steps || []),
+                {
+                  step: "finalReview",
+                  provider: polishStage.provider || "",
+                  model: polishStage.model || "",
+                  providerCalls: polishStage.providerCalls || 0,
+                  rejections: polishStage.rejections || []
+                }
+              ]
+            },
+            ...(reviewStage !== STORY_PLANNER_STAGE ? { [STORY_PLANNER_REVIEW_STAGE]: polishStage } : {})
+          }
+        };
+      }
+    }
     const context = this.storyLibraryContext(series, draftInput, request, control);
     const combinedMedia = [...draftInput.media, ...(context?.media || [])];
     const { data: initialDraft, metadata: initialMeta } = await this._runStoryPlannerJson({
@@ -2837,6 +3254,9 @@ export class WorkflowService {
   assertStageClient(settings, label) {
     if (settings.client) return;
     if (settings.provider === "Gemini") throw new InputError(label + "选择了 Gemini，请在服务端配置 GEMINI_API_KEY 并重启。");
+    if (settings.provider === DIRECTOR_V7_PROVIDER) {
+      throw new InputError(`${label}选择了 DirectorV7，请在服务端 .env 配置 DIRECTOR_V7_BASE_URL（云端双脑推理服务地址）并重启。`);
+    }
     throw new InputError(`${label} 选择了 ${settings.provider || "未知 provider"}，但该 provider 未配置或不可用。`);
   }
 }
@@ -3313,6 +3733,7 @@ function isKnownQwenTextOnlyModel(model = "") {
 function canonicalProvider(provider = "") {
   const value = String(provider || "").trim();
   if (!value) return "";
+  if (/^directorv7$/iu.test(value)) return DIRECTOR_V7_PROVIDER;
   if (/qwen|千问|通义/iu.test(value)) return "Qwen";
   if (/mimo|小米/iu.test(value)) return "MiMo";
   if (/deepseek|深度求索/iu.test(value)) return "DeepSeek";
@@ -3322,7 +3743,8 @@ function canonicalProvider(provider = "") {
 }
 
 function firstClientProvider(clients = {}) {
-  return Object.entries(clients).find(([, client]) => Boolean(client))?.[0] || "MiMo";
+  return Object.entries(clients).find(([name, client]) => name !== DIRECTOR_V7_PROVIDER && Boolean(client))?.[0]
+    || "MiMo";
 }
 
 function finiteNumber(value, fallback = null) {

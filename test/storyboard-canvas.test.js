@@ -1134,3 +1134,48 @@ test("抽帧与插入尾帧默认不抢占焦点、不弹出图片编辑器，�
     globalThis.cancelAnimationFrame = prevCancelRaf;
   }
 });
+
+test("分镜画布生成视频按钮在空闲时显示当前镜头编号，切换、刷新供应商与恢复空闲不丢编号", async () => {
+  const app = await loadAppUi({ story: true, plan: true });
+  const [first, second] = app.state.animationPlans.V2.shotPlan;
+  app.state.production.artifacts = {
+    "animationPlan:V2": {
+      artifactId: "animationPlan:V2",
+      status: "current",
+      revision: "animationPlan-V2-r1",
+      contentDigest: "d".repeat(64),
+      mediaNamespace: "project/run/animationPlan-V2-r1"
+    }
+  };
+  app.state.shotVideoPrompts = {
+    [`shotVideoPrompt:V2:${first.shotId}`]: { videoPrompt: "第一镜提示词" },
+    [`shotVideoPrompt:V2:${second.shotId}`]: { videoPrompt: "第二镜提示词" }
+  };
+  app.setCanvasNodesForTest(new Map(), { showShot() {}, refreshMaterials() {}, update() {}, imagePending: () => false });
+
+  const button = app.elements.confirmGenerateShotVideo;
+  const labelSpan = button.querySelector("span");
+
+  await app.openShotVideoGenerator(first.shotId, { passive: true, locate: false });
+  assert.equal(labelSpan.textContent, `生成 ${first.shotId} 视频`);
+  assert.equal(button.getAttribute("aria-label"), `生成 ${first.shotId} 视频`);
+
+  await app.openShotVideoGenerator(second.shotId, { passive: true, locate: false });
+  assert.equal(labelSpan.textContent, `生成 ${second.shotId} 视频`);
+  assert.equal(button.getAttribute("aria-label"), `生成 ${second.shotId} 视频`);
+
+  app.updateShotVideoProviderUi();
+  assert.equal(labelSpan.textContent, `生成 ${second.shotId} 视频`);
+
+  app.setShotVideoGeneratorRunning(true);
+  assert.equal(labelSpan.textContent, "生成中…");
+
+  app.setShotVideoGeneratorRunning(false);
+  assert.equal(labelSpan.textContent, `生成 ${second.shotId} 视频`);
+
+  app.state.shotVideoGeneration.shotId = "";
+  delete app.canvasViewForTest().shotId;
+  app.setShotVideoGeneratorRunning(false);
+  assert.equal(labelSpan.textContent, "生成视频");
+  assert.equal(button.getAttribute("aria-label"), "生成视频");
+});

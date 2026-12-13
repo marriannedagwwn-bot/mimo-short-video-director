@@ -424,20 +424,27 @@ export function createDirectorPlanController({ maxMessages = 120, enableFinalRev
       };
     },
 
-    finishTopics({ topics = [], styleBible = null, librarySummary = null, usage = null } = {}) {
+    finishTopics({ topics = [], topicReview = null, styleBible = null, librarySummary = null, usage = null } = {}) {
       pendingKind = "";
       accumulateUsage(usage);
       const cleanTopics = Array.isArray(topics) ? topics : [];
+      const hasReview = Boolean(topicReview?.enabled && cleanTopics.some((t) => t?.review?.verdict === "KEEP_TOP2"));
+      const topCount = cleanTopics.filter((t) => t?.review?.verdict === "KEEP_TOP2").length;
+      const killedCount = cleanTopics.length - topCount;
+      const introText = !cleanTopics.length
+        ? "这一轮没有生成可用选题。"
+        : hasReview
+          ? `已结合真实角色资料构思 ${cleanTopics.length} 个选题，经盲评优中选出 ${topCount} 个 Top 推荐并附上「加狠一刀」（其余 ${killedCount} 条已折叠，随时可展开反选）：`
+          : `已结合当前角色与${styleBible?.title ? `《${styleBible.title}》` : "系列设定"}构思 ${cleanTopics.length} 个选题。挑一个接着细聊，或直接出完整分场剧本：`;
       return push({
         role: "agent",
-        text: cleanTopics.length
-          ? `已结合当前角色与${styleBible?.title ? `《${styleBible.title}》` : "系列设定"}构思 ${cleanTopics.length} 个选题。挑一个接着细聊，或直接出完整分场剧本：`
-          : "这一轮没有生成可用选题。",
+        text: introText,
         topics: cleanTopics,
+        ...(topicReview ? { topicReview } : {}),
         pickedTopicId: "",
         styleBible: styleBible || null,
         librarySummary: librarySummary || null,
-        meta: usageText(usage, "选题")
+        meta: usageText(usage, hasReview ? "选题+盲评" : "选题")
       });
     },
 

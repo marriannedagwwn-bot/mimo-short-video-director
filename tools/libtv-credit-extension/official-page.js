@@ -1,6 +1,6 @@
 // Loaded in the official canvas so its own billing client can use the signed-in session.
 async function readOfficialCredits(account, spec) {
-  if (location.origin !== "https://www.liblib.tv" || location.pathname !== "/canvas") return;
+  if (!["https://www.libtv.com", "https://www.liblib.tv"].includes(location.origin) || location.pathname !== "/canvas") return;
   const moduleId = "mimo-director-read-billing-1";
   const symbol = Symbol.for(moduleId);
   try {

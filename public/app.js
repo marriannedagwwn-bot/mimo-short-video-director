@@ -496,7 +496,7 @@ const mediaModelStages = MODEL_STAGE_DEFS.filter(stage => ["imageGeneration", "s
 const globalModelStages = MODEL_STAGE_DEFS.filter(stage => !mediaModelStages.includes(stage));
 const MEDIA_INPUT_MODEL_STAGES = new Set(["analysis", "reconstruction", "visualGuardrails", "characterReference"]);
 // 在本工作流只接纯文本的文本供应商：要看图或视频的阶段不列出它们（服务端与客户端各有一道同样的关）。
-const TEXT_ONLY_MODEL_PROVIDERS = new Set(["DeepSeek", "Claude"]);
+const TEXT_ONLY_MODEL_PROVIDERS = new Set(["DeepSeek", "Claude", "DirectorV7"]);
 const SHOT_VIDEO_PROVIDER_LABELS = {
   Seedance: "Seedance 2.0",
   MiniMax: "MiniMax H3",
@@ -537,6 +537,11 @@ const MODEL_OPTION_CATALOG = {
   Gemini: {
     media: [...GEMINI_MODELS],
     text: [...GEMINI_MODELS]
+  },
+  DirectorV7: {
+    storyPlanner: ["qwen4-director-v7-gemini4-hybrid", "qwen4-director-v7-dual-brain"],
+    storyPlannerReview: ["qwen4-director-v7-gemini4-hybrid", "qwen4-director-v7-dual-brain"],
+    text: ["qwen4-director-v7-gemini4-hybrid", "qwen4-director-v7-dual-brain"]
   },
   Jimeng: {
     imageGeneration: ["doubao-seedream-5-0-260128", "seedream-5-0-lite-260128"]
@@ -5102,7 +5107,7 @@ function mountCanvasBilling(root, imageTools) {
     const activeMatNode = canvasView?.nodes?.get(canvasView.materialId);
     const activeShotBusy = isShotVideoRunning(canvasView?.shotId || state.shotVideoGeneration.shotId, canvasView?.variantId);
     if (imageButton && input?.spec?.type === "image") imageButton.disabled = !result?.allowed || isMaterialNodeLocked(activeMatNode, canvasView?.variantId) || imageBusy;
-    paintCanvasCreditButton(elements.confirmGenerateShotVideo, input?.spec?.type === "video" && !activeShotBusy ? result : null, "生成当前镜头的视频");
+    paintCanvasCreditButton(elements.confirmGenerateShotVideo, input?.spec?.type === "video" && !activeShotBusy ? result : null, canvasGenerateShotVideoLabel());
     paintCanvasCreditButton(imageButton, input?.spec?.type === "image" && !imageBusy ? result : null, "生成图片");
   });
   canvasBilling = billing;
@@ -6522,6 +6527,11 @@ function canvasPromptEdited() {
   } else syncCanvasGenerateButton();
 }
 
+function canvasGenerateShotVideoLabel(shotId = state.shotVideoGeneration.shotId || canvasView?.shotId) {
+  const id = String(shotId || "").trim();
+  return id ? `生成 ${id} 视频` : "生成视频";
+}
+
 function syncCanvasGenerateButton() {
   const validation = canvasView?.referenceValidation;
   // 缺图时点击仅解释所缺素材；可提交的镜头仍需满足所有生成条件。
@@ -6530,6 +6540,13 @@ function syncCanvasGenerateButton() {
     !validation?.ok || (shotVideoSetting().provider === "LibTV" && !canvasBilling?.allowed)
     || !currentShotInputPrompt() || !shotVideoResolutionState().ready
   ));
+  if (storyboardCanvas && !state.shotVideoGeneration.running) {
+    const label = canvasGenerateShotVideoLabel();
+    const labelSpan = elements.confirmGenerateShotVideo.querySelector("span");
+    if (labelSpan) labelSpan.textContent = label;
+    const priceEl = elements.confirmGenerateShotVideo.querySelector(".sc-credit-price");
+    if (!priceEl || priceEl.hidden) elements.confirmGenerateShotVideo.setAttribute("aria-label", label);
+  }
   if (canvasView?.waitingForText && !elements.confirmGenerateShotVideo.disabled) {
     canvasView.waitingForText = false;
     setShotVideoStatus("");
@@ -7296,7 +7313,7 @@ function setShotVideoGeneratorRunning(running) {
   if (storyboardCanvas) syncCanvasGenerateButton();
   elements.closeShotVideoModal.disabled = running;
   elements.confirmGenerateShotVideo.classList.toggle("running", running);
-  elements.confirmGenerateShotVideo.querySelector("span").textContent = running ? "生成中…" : storyboardCanvas ? "生成视频" : `用 ${shotVideoProviderLabel()} 生成`;
+  elements.confirmGenerateShotVideo.querySelector("span").textContent = running ? "生成中…" : storyboardCanvas ? canvasGenerateShotVideoLabel() : `用 ${shotVideoProviderLabel()} 生成`;
   renderShotVideoH3Controls();
   storyboardCanvas?.refreshMaterials();
 }
@@ -9735,6 +9752,7 @@ function modelSeriesLabel(provider, model) {
   if (provider === "Claude" && (match = id.match(/^claude-(opus|sonnet|haiku|fable)-(\d+)(?:-(\d+))?$/iu))) {
     return `Claude ${match[1][0].toUpperCase()}${match[1].slice(1).toLowerCase()} ${match[3] ? `${match[2]}.${match[3]}` : match[2]}`;
   }
+  if (provider === "DirectorV7") return "Qwen4 双脑导演微调";
   if (provider === "Jimeng" && (match = id.match(/seedream-(\d+)-(\d+)/iu))) return `Seedream ${match[1]}.${match[2]}`;
   if (provider === "GeminiImage") return "Nano Banana";
   if (provider === "Seedance" && (match = id.match(/seedance-(\d+)-(\d+)/iu))) return `Seedance ${match[1]}.${match[2]}`;
@@ -9777,6 +9795,13 @@ function modelPickerText(model) {
   }
   const nanoLabel = GEMINI_IMAGE_MODEL_LABELS[String(model || "").trim()];
   if (nanoLabel) return `${nanoLabel} · ${model}`;
+  const trimmedModel = String(model || "").trim();
+  if (trimmedModel === "qwen4-director-v7-gemini4-hybrid") {
+    return "极速混合双脑（云端 Gemini 4 编剧脑 + A100 V7 台本微调） · qwen4-director-v7-gemini4-hybrid";
+  }
+  if (trimmedModel === "qwen4-director-v7-dual-brain") {
+    return "纯 A100 双脑 V7.2（Qwen4 原生编剧脑 + V7 台本 LoRA） · qwen4-director-v7-dual-brain";
+  }
   return model;
 }
 function renderModelPickerItems(models, current) {
@@ -10324,7 +10349,7 @@ function effectiveStageSetting(stage) {
   };
 }
 function availableModelProviders() {
-  const llmProviders = new Set(["Qwen", "MiMo", "DeepSeek", "Claude", "Gemini"]);
+  const llmProviders = new Set(["Qwen", "MiMo", "DeepSeek", "Claude", "Gemini", "DirectorV7"]);
   const configured = Object.entries(state.providers || {})
     .filter(([provider, value]) => llmProviders.has(provider) && value?.configured)
     .map(([provider]) => provider);
@@ -10382,11 +10407,13 @@ function modelAllowedForStage(model, provider, stageKey) {
   if (provider === "Lovart") return (stageKey === "imageGeneration" ? /^generate_image_[a-z0-9_]+$/ : /^generate_video_[a-z0-9_]+$/).test(model);
   if (provider === "LibTV") return typeof model === "string" && model.length <= 150;
   if (provider === "LocalFlux") return model === LOCAL_FLUX_MODEL;
+  if (provider === "DirectorV7") return modelCatalogFor(provider, stageKey).includes(model);
   if (stageKey === "shotVideo") return modelCatalogFor(provider, stageKey).includes(model);
   if (provider !== "Qwen" || !MEDIA_INPUT_MODEL_STAGES.has(stageKey)) return true;
   return !isKnownQwenTextOnlyModel(model) && /(?:plus|vl|omni)/iu.test(model);
 }
 function providerAllowedForStage(provider, stageKey) {
+  if (provider === "DirectorV7") return stageKey === "storyPlanner" || stageKey === "storyPlannerReview";
   if (["LibTV","Lovart"].includes(provider)) return stageKey === "shotVideo" || stageKey === "imageGeneration";
   if (provider === "Gemini" && ["directorAgent", "imageGeneration", "shotVideo"].includes(stageKey)) return false;
   if (IMAGE_GENERATION_PROVIDERS.includes(provider)) return stageKey === "imageGeneration";
@@ -10460,7 +10487,7 @@ function updateShotVideoProviderUi() {
   const setting = shotVideoSetting();
   const label = shotVideoProviderLabel(setting.provider);
   if (elements.shotVideoEyebrow) elements.shotVideoEyebrow.textContent = SHOT_VIDEO_PROVIDER_EYEBROWS[setting.provider] || String(setting.provider || "VIDEO").toUpperCase();
-  if (!state.shotVideoGeneration.running) elements.confirmGenerateShotVideo.querySelector("span").textContent = storyboardCanvas ? "生成视频" : `用 ${label} 生成`;
+  if (!state.shotVideoGeneration.running) elements.confirmGenerateShotVideo.querySelector("span").textContent = storyboardCanvas ? canvasGenerateShotVideoLabel() : `用 ${label} 生成`;
   elements.animationPlan.querySelectorAll("[data-generate-shot-video]").forEach((button) => {
     button.textContent = `用 ${label} 生成此镜头视频`;
   });
@@ -12543,12 +12570,14 @@ async function bringLeftStoryToDirectorPlan() {
   });
 }
 
-async function requestDirectorPlanTopics({ direction = "", count = DIRECTOR_PLAN_TOPICS_LIMITS.defaultCount, more = false } = {}) {
+async function requestDirectorPlanTopics({ direction = "", count, more = false } = {}) {
+  const plannerSetting = effectiveStageSetting("storyPlanner");
+  const resolvedCount = count ?? (plannerSetting?.provider === "DirectorV7" ? 2 : DIRECTOR_PLAN_TOPICS_LIMITS.defaultCount);
   if (!directorAgentStarted || directorPlanReadingFiles || planLibraryUi.busy || directorPlan.pendingKind) return null;
   const workspaceEpoch = browserWorkspace.epoch;
   const creatorContext = directorPlanCreatorContext();
   const excludeTitles = directorPlan.allProposedTopicTitles();
-  const payload = directorPlan.beginTopics({ direction, count, excludeTitles }, creatorContext);
+  const payload = directorPlan.beginTopics({ direction, count: resolvedCount, excludeTitles }, creatorContext);
   if (!payload) return null;
   renderDirectorPlan();
   try {
@@ -12556,6 +12585,7 @@ async function requestDirectorPlanTopics({ direction = "", count = DIRECTOR_PLAN
     if (!browserWorkspace.isCurrent(workspaceEpoch)) return null;
     directorPlan.finishTopics({
       topics: response.result.topics,
+      topicReview: response.result.topicReview || null,
       styleBible: response.result.styleBible || null,
       librarySummary: response.result.librarySummary || null,
       usage: response.usage

@@ -991,7 +991,7 @@ export class DirectorPlanLibrary {
       else refs.push({ ...ref, ...(row.alwaysInclude ? { alwaysInclude: true } : {}) });
     }
     const prompt = refs.length
-      ? "\n本次参考的已保存系列资料（仅作默认背景与视觉素材；作者本轮或右侧创作宇宙明确写出的外貌、服装与出场人物优先，不要用资料默认服装覆盖作者本轮指定穿搭，也不要为了用资料硬塞未点名的角色客串；资料编号不进入正文）：\n" +
+      ? "\n本次参考的已保存系列资料（作者本轮或右侧创作宇宙明确写出的外貌、服装与出场人物优先；资料编号不进入正文）：\n" +
         JSON.stringify(
           refs.map(({ subject, facet, detail, source, imageSent }) => ({
             subject,
@@ -1032,7 +1032,7 @@ export class DirectorPlanLibrary {
       prompt: prompt + styleBiblePrompt + memePrompt(memeCandidates, indexIds)
     };
   }
-  topicsContext(series, { disableMemes = false, pinnedMemeIds = [], disableStyleBible = false, disableStoryEngines = false, onlyPinnedMemes = false, count = 6, random = Math.random } = {}) {
+  topicsContext(series, { disableMemes = false, pinnedMemeIds = [], disableStyleBible = false, disableStoryEngines = false, onlyPinnedMemes = false, usePrototypeMode = false, count = 6, random = Math.random } = {}) {
     const catalog = this.current(series);
     const activeRows = catalog.filter(row => !row.deleted);
     const characters = activeRows.filter(row => row.kind === "character");
@@ -1048,10 +1048,18 @@ export class DirectorPlanLibrary {
       .map(([name, rows]) => {
         const textRows = rows.filter(r => !isVoiceOnlyCharacterRow(r));
         if (!textRows.length) return null;
-        const facetRank = (r) => (/OOC|红线|人设|性格/u.test(r.facet) ? 0 : (r.alwaysInclude ? 1 : 2));
+        const facetRank = (r) => (/OOC|红线|人设|性格/u.test(r.facet) ? 0 : (/默认形象/u.test(r.facet) ? 1 : (r.alwaysInclude ? 2 : 3)));
         const sorted = [...textRows].sort((a, b) => facetRank(a) - facetRank(b) || b.seq - a.seq);
         const aliases = [...new Set(sorted.flatMap(r => r.aliases || []))];
-        const facets = sorted.slice(0, 3).map(r => `${r.facet}：${r.detail.slice(0, 320)}`);
+        const seenDetails = new Set();
+        const facets = [];
+        for (const r of sorted) {
+          const detail = String(r.detail || "").trim();
+          if (!detail || seenDetails.has(detail)) continue;
+          seenDetails.add(detail);
+          facets.push(`${r.facet}：${detail.slice(0, 320)}`);
+          if (facets.length >= 3) break;
+        }
         return { name, ...(aliases.length ? { aliases } : {}), notes: facets };
       })
       .filter(Boolean)
@@ -1106,29 +1114,38 @@ export class DirectorPlanLibrary {
         .map(name => String(name || "").trim())
         .filter(Boolean)
     )];
-    const topicsStyleGuide = activeStyleBible
+    const topicsStyleGuide = activeStyleBible && !usePrototypeMode
       ? buildStyleBibleTopicsGuide(activeStyleBible, { characterNames: seriesCharacterNames })
       : "";
 
+    const characterProfilesPrompt = characterSummaries.length
+      ? `## 本系列真实角色资料卡（最高事实基准：严格遵守每个人的年龄、穿搭、家庭称呼、说话字数与性格底色）：\n${JSON.stringify(characterSummaries)}`
+      : "";
+
     const sections = [];
-    if (characterSummaries.length) {
-      sections.push(`## 本系列人物资料摘要（构思时请放大角色特有的反差脑回路与人际张力）：\n${JSON.stringify(characterSummaries)}`);
+    if (characterProfilesPrompt) {
+      sections.push(characterProfilesPrompt);
     }
     if (settingSummaries.length) {
       sections.push(`## 本系列世界/地点设定：\n${JSON.stringify(settingSummaries)}`);
     }
     if (topicsStyleGuide) {
-      sections.push(`## 本系列《${activeStyleBible.title}》选题风格参考（请严格对标其中的脑洞新意、冷热温差、多层推进与收尾狠劲；圣经里举过的旧案例视为已拍标杆，发明全新桥段与原生道具，不要换名复刻旧桥段）：\n${topicsStyleGuide}`);
+      sections.push(`## 本系列《${activeStyleBible.title}》选题风格参考（参考其中的气质、冷热温差、多层推进与收尾力度来构思全新故事）：\n${topicsStyleGuide}`);
     }
     if (memeSummaries.length) {
       const hasPinned = memeSummaries.some(m => m.pinned);
       const memeHeading = hasPinned
-        ? "## 本系列可用梗素材（带 pinned: true 的梗本集优先融入；其余只作调味料，贴合生活微困局时顺手点缀，绝不硬凑纯文字段子）："
-        : "## 本系列可用梗素材（只作调味料而非主菜：仅在特别贴合面对面生活微困局时顺手点缀，其余选题走纯原生贴身物理喜剧，严禁硬塞）：";
+        ? "## 本系列可用梗素材（带 pinned: true 的梗本集优先融入；其余在贴合生活情境时自然点缀）："
+        : "## 本系列可用梗素材（在贴合生活情境时自然点缀）：";
       sections.push(`${memeHeading}\n${JSON.stringify(memeSummaries)}`);
     }
 
-    const selectedEngines = disableStoryEngines ? [] : this.selectStoryEnginesForTopics(series, { count, random });
+    const activeCustomEngines = disableStoryEngines
+      ? []
+      : this.storyEngines(series, { includeArchived: false }).filter((eng) => !eng.isSeed);
+    const selectedEngines = disableStoryEngines || (usePrototypeMode && activeCustomEngines.length === 0)
+      ? []
+      : this.selectStoryEnginesForTopics(series, { count, random });
     if (selectedEngines.length) {
       sections.push(buildStoryEnginesTopicsSection(selectedEngines, count));
     }
@@ -1138,6 +1155,8 @@ export class DirectorPlanLibrary {
     return {
       styleBible: activeStyleBible ? { presetId: activeStyleBible.presetId, title: activeStyleBible.title } : null,
       characterNames: characterSummaries.map((c) => c.name),
+      characterProfilesPrompt,
+      customEngineCount: activeCustomEngines.length,
       storyEngines: selectedEngines.map((eng) => ({
         id: eng.id,
         engineName: eng.engineName,

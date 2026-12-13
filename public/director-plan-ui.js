@@ -153,44 +153,89 @@ function stripTopicBeatPrefix(text) {
   return String(text || "").trim().replace(/^(?:【)?(?:起手|升级一|升级二|中段升级|狠收尾|收尾)(?:[（(][^）)]*[）)])?(?:】)?\s*[:：]\s*/u, "");
 }
 
+function renderSingleTopicCard(msg, topic, busy = false) {
+  const picked = msg.pickedTopicId === topic.id;
+  const review = topic.review || null;
+  const isTop2 = review?.verdict === "KEEP_TOP2";
+  const isKilled = review?.verdict === "KILL";
+  const modeLabel = topic.narrativeMode === "slice_of_life" ? "生活片段" : "剧情冲突";
+  const timeline = computeTopicTimelineRanges(topic.estimatedSeconds || 55);
+  const [r1, r2, r3, r4] = timeline.beats;
+  const hasSecond = Boolean(String(topic.escalationSecond || "").trim());
+  const extraItems = [
+    topic.visualPeakMoment ? `<li><b>Q版画面爆点：</b>${escapeHtml(topic.visualPeakMoment)}</li>` : "",
+    topic.delayedColdGag ? `<li><b>慢半拍冷碎梗：</b>${escapeHtml(topic.delayedColdGag)}</li>` : "",
+    topic.codaPunch ? `<li><b>尾声二次暴击：</b>${escapeHtml(topic.codaPunch)}</li>` : ""
+  ].filter(Boolean).join("");
+  const beatsHtml = hasSecond
+    ? `<li><b>起手（${r1.range}）：</b>${escapeHtml(stripTopicBeatPrefix(topic.openingHook))}</li>
+      <li><b>升级一（${r2.range}）：</b>${escapeHtml(stripTopicBeatPrefix(topic.coreConflict))}</li>
+      <li><b>升级二（${r3.range}）：</b>${escapeHtml(stripTopicBeatPrefix(topic.escalationSecond))}</li>
+      <li><b>狠收尾（${r4.range}）：</b>${escapeHtml(stripTopicBeatPrefix(topic.endingTwist))}</li>${extraItems}`
+    : `<li><b>起手（${r1.range}）：</b>${escapeHtml(stripTopicBeatPrefix(topic.openingHook))}</li>
+      <li><b>中段升级（${r2.start}–${r3.end} 秒）：</b>${escapeHtml(stripTopicBeatPrefix(topic.coreConflict))}</li>
+      <li><b>狠收尾（${r4.range}）：</b>${escapeHtml(stripTopicBeatPrefix(topic.endingTwist))}</li>${extraItems}`;
+  const reviewBadge = isTop2
+    ? `<span class="dp-topic-pill is-top2">⭐ 盲评 Top 2 · ${escapeHtml(String(review.totalScore))}/25 分</span>`
+    : isKilled
+      ? `<span class="dp-topic-pill is-killed">盲评淘汰 · ${escapeHtml(String(review.totalScore))}/25 分</span>`
+      : "";
+  const reviewBlock = review
+    ? `<div class="dp-topic-review${isTop2 ? " is-top2" : " is-killed"}">
+        <p class="dp-topic-critique"><b>${isTop2 ? "总编导点评" : "淘汰原因"}：</b>${escapeHtml(review.critique || "")}</p>
+        ${isTop2 && review.punchUp ? `<p class="dp-topic-punchup"><b>🔥 加狠一刀（直出剧本自动带入）：</b>${escapeHtml(review.punchUp)}</p>` : ""}
+      </div>`
+    : "";
+  const cardClass = [
+    "dp-topic-card",
+    picked ? "is-picked" : "",
+    isTop2 ? "is-top2" : "",
+    isKilled ? "is-killed" : ""
+  ].filter(Boolean).join(" ");
+  return `<article class="${cardClass}">
+    <div class="dp-topic-head">
+      <span class="dp-topic-num">${escapeHtml(topic.id)}</span>
+      <strong>${escapeHtml(topic.title)}</strong>
+      <div class="dp-topic-pills">
+        ${reviewBadge}
+        <span class="dp-topic-pill">${modeLabel}</span>
+        <span class="dp-topic-pill">约 ${timeline.total} 秒</span>
+        ${topic.engineName ? `<span class="dp-topic-pill is-engine" title="喜剧原型/引擎：${escapeHtml(topic.engineName)}">原型：${escapeHtml(topic.engineName)}</span>` : ""}
+        ${picked ? `<span class="dp-topic-pill is-picked">已选中</span>` : ""}
+      </div>
+    </div>
+    <p class="dp-topic-tagline">${escapeHtml(topic.tagline)}</p>
+    <p class="dp-topic-cast"><b>出镜角色：</b>${escapeHtml((topic.cast || []).join("、"))}</p>
+    <ul class="dp-topic-beats">
+      ${beatsHtml}
+    </ul>
+    ${reviewBlock}
+    <div class="dp-topic-actions">
+      <button type="button" class="outline-button" data-dp-pick-topic-plan="${escapeHtml(msg.id)}:${escapeHtml(topic.id)}"${busy ? " disabled" : ""}>选这个，接着细聊</button>
+      <button type="button" class="primary-button dp-topic-draft-btn" data-dp-pick-topic-draft="${escapeHtml(msg.id)}:${escapeHtml(topic.id)}"${busy ? " disabled" : ""}>选这个，直接出完整剧本 →</button>
+    </div>
+  </article>`;
+}
+
 function topicsCardHtml(msg, busy = false) {
-  const cards = (msg.topics || []).map((topic) => {
-    const picked = msg.pickedTopicId === topic.id;
-    const modeLabel = topic.narrativeMode === "slice_of_life" ? "生活片段" : "剧情冲突";
-    const timeline = computeTopicTimelineRanges(topic.estimatedSeconds || 55);
-    const [r1, r2, r3, r4] = timeline.beats;
-    const hasSecond = Boolean(String(topic.escalationSecond || "").trim());
-    const beatsHtml = hasSecond
-      ? `<li><b>起手（${r1.range}）：</b>${escapeHtml(stripTopicBeatPrefix(topic.openingHook))}</li>
-        <li><b>升级一（${r2.range}）：</b>${escapeHtml(stripTopicBeatPrefix(topic.coreConflict))}</li>
-        <li><b>升级二（${r3.range}）：</b>${escapeHtml(stripTopicBeatPrefix(topic.escalationSecond))}</li>
-        <li><b>狠收尾（${r4.range}）：</b>${escapeHtml(stripTopicBeatPrefix(topic.endingTwist))}</li>`
-      : `<li><b>起手（${r1.range}）：</b>${escapeHtml(stripTopicBeatPrefix(topic.openingHook))}</li>
-        <li><b>中段升级（${r2.start}–${r3.end} 秒）：</b>${escapeHtml(stripTopicBeatPrefix(topic.coreConflict))}</li>
-        <li><b>狠收尾（${r4.range}）：</b>${escapeHtml(stripTopicBeatPrefix(topic.endingTwist))}</li>`;
-    return `<article class="dp-topic-card${picked ? " is-picked" : ""}">
-      <div class="dp-topic-head">
-        <span class="dp-topic-num">${escapeHtml(topic.id)}</span>
-        <strong>${escapeHtml(topic.title)}</strong>
-        <div class="dp-topic-pills">
-          <span class="dp-topic-pill">${modeLabel}</span>
-          <span class="dp-topic-pill">约 ${timeline.total} 秒</span>
-          ${topic.engineName ? `<span class="dp-topic-pill is-engine" title="底层脱皮喜剧引擎：${escapeHtml(topic.engineName)}">引擎：${escapeHtml(topic.engineName)}</span>` : ""}
-          ${picked ? `<span class="dp-topic-pill is-picked">已选中</span>` : ""}
-        </div>
-      </div>
-      <p class="dp-topic-tagline">${escapeHtml(topic.tagline)}</p>
-      <p class="dp-topic-cast"><b>出镜角色：</b>${escapeHtml((topic.cast || []).join("、"))}</p>
-      <ul class="dp-topic-beats">
-        ${beatsHtml}
-      </ul>
-      <div class="dp-topic-actions">
-        <button type="button" class="outline-button" data-dp-pick-topic-plan="${escapeHtml(msg.id)}:${escapeHtml(topic.id)}"${busy ? " disabled" : ""}>选这个，接着细聊</button>
-        <button type="button" class="primary-button dp-topic-draft-btn" data-dp-pick-topic-draft="${escapeHtml(msg.id)}:${escapeHtml(topic.id)}"${busy ? " disabled" : ""}>选这个，直接出完整剧本 →</button>
-      </div>
-    </article>`;
-  }).join("");
-  return `<div class="dp-topics-list">${cards}</div><div class="dp-topics-footer"><button type="button" class="outline-button dp-more-topics-btn" data-dp-more-topics${busy ? " disabled" : ""}>换一批选题</button></div>`;
+  const list = Array.isArray(msg.topics) ? msg.topics : [];
+  const topList = list.filter((t) => t?.review?.verdict === "KEEP_TOP2");
+  const killedList = list.filter((t) => t?.review?.verdict === "KILL");
+  let bodyHtml = "";
+  if (topList.length && killedList.length) {
+    const pickedKilled = killedList.some((t) => t.id === msg.pickedTopicId);
+    const topCards = topList.map((topic) => renderSingleTopicCard(msg, topic, busy)).join("");
+    const killedCards = killedList.map((topic) => renderSingleTopicCard(msg, topic, busy)).join("");
+    bodyHtml = `<div class="dp-topics-list">${topCards}</div>
+      <details class="dp-topics-killed"${pickedKilled ? " open" : ""}>
+        <summary>查看被盲评淘汰的 ${killedList.length} 条候选（含毙稿理由，可随时反选）</summary>
+        <div class="dp-topics-list">${killedCards}</div>
+      </details>`;
+  } else {
+    const cards = list.map((topic) => renderSingleTopicCard(msg, topic, busy)).join("");
+    bodyHtml = `<div class="dp-topics-list">${cards}</div>`;
+  }
+  return `${bodyHtml}<div class="dp-topics-footer"><button type="button" class="outline-button dp-more-topics-btn" data-dp-more-topics${busy ? " disabled" : ""}>换一批选题</button></div>`;
 }
 
 function questionCardHtml(msg, activeQuestions) {

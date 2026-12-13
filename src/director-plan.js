@@ -260,7 +260,7 @@ export function ensureDirectorPlanTopicsContract(candidate, { excludeTitles = []
   const engineById = new Map(
     (Array.isArray(validEngines) ? validEngines : [])
       .filter((e) => e && e.id)
-      .map((e) => [String(e.id).trim(), String(e.engineName || "").trim()])
+      .map((e) => [String(e.id).trim(), String(e.engineName || e.name || "").trim()])
   );
   const excludedSet = new Set(excludeTitles.map((t) => normalizeTitleKey(t)).filter(Boolean));
   const seenTitles = new Set();
@@ -284,6 +284,9 @@ export function ensureDirectorPlanTopicsContract(candidate, { excludeTitles = []
     const matchedEngineName = rawEngineId && engineById.has(rawEngineId) ? engineById.get(rawEngineId) : "";
     const engineId = matchedEngineName ? rawEngineId : (engineById.size === 0 ? rawEngineId : "");
     const engineName = matchedEngineName || (engineId ? String(topic.engineName || "").trim() : "");
+    const visualPeakMoment = String(topic.visualPeakMoment || "").trim();
+    const delayedColdGag = String(topic.delayedColdGag || "").trim();
+    const codaPunch = String(topic.codaPunch || "").trim();
     return {
       id: `T${index + 1}`,
       title,
@@ -296,7 +299,10 @@ export function ensureDirectorPlanTopicsContract(candidate, { excludeTitles = []
       estimatedSeconds: Math.round(topic.estimatedSeconds),
       narrativeMode: topic.narrativeMode,
       ...(engineId ? { engineId } : {}),
-      ...(engineName ? { engineName } : {})
+      ...(engineName ? { engineName } : {}),
+      ...(visualPeakMoment ? { visualPeakMoment } : {}),
+      ...(delayedColdGag ? { delayedColdGag } : {}),
+      ...(codaPunch ? { codaPunch } : {})
     };
   });
 

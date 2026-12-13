@@ -19,7 +19,7 @@ chrome.runtime.onMessageExternal.addListener((message, sender, respond) => {
     if (!account || typeof account.user !== "string" || !Number.isSafeInteger(account.team)) throw Error("请先在模型设置中连接 LibTV。");
     if (spec && (!["video", "image"].includes(spec.type) || typeof spec.model !== "string" || spec.model.length > 150 ||
         !Number.isInteger(spec.count) || spec.count < 1 || spec.count > 4)) throw Error("本次生成参数无效。");
-    const tabs = await chrome.tabs.query({url:"https://www.liblib.tv/canvas*"});
+    const tabs = await chrome.tabs.query({url:["https://www.libtv.com/canvas*", "https://www.liblib.tv/canvas*"]});
     if (!tabs.length) throw Error("请在此 Chrome 中打开已登录的 LibTV 画布。");
     let reason;
     for (const tab of tabs.sort((a,b) => Number(b.active) - Number(a.active))) {

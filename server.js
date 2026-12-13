@@ -27,6 +27,7 @@ import { QwenClient } from "./src/qwen-client.js";
 import { GeminiClient, GEMINI_FILE_API_MAX_BYTES, GEMINI_INLINE_VIDEO_BYTES } from "./src/gemini-client.js";
 import { DeepSeekClient } from "./src/deepseek-client.js";
 import { ClaudeClient } from "./src/claude-client.js";
+import { DirectorV7Client, DIRECTOR_V7_PROVIDER } from "./src/director-v7-client.js";
 import { JimengImageClient, JimengImageConfigError, JimengImageProviderError, buildCharacterReferenceImagePrompt } from "./src/jimeng-client.js";
 import {createLocalFluxClient} from "./src/local-flux-image.js";
 import { GeminiImageClient, GeminiImageConfigError, GeminiImageProviderError } from "./src/gemini-image-client.js";
@@ -249,6 +250,7 @@ const qwenClient = config.qwen.enabled ? new QwenClient(config.qwen) : null;
 const deepseekClient = config.deepseek.enabled ? new DeepSeekClient(config.deepseek) : null;
 // 构造时校验 CLAUDE_API_EFFORT，写错就在这里启动失败，不回退。
 const claudeClient = config.claude.enabled ? new ClaudeClient(config.claude) : null;
+const directorV7Client = config.directorV7.enabled ? new DirectorV7Client(config.directorV7) : null;
 const jimengClient = config.jimeng.enabled ? new JimengImageClient(config.jimeng) : null;
 const geminiImageClient = config.geminiImage.enabled ? new GeminiImageClient(config.geminiImage) : null;
 const localFluxClient = createLocalFluxClient();
@@ -257,16 +259,18 @@ const defaultImageModel = defaultImageProvider === "Lovart" ? "" : defaultImageP
 const envStageDefaults = buildStageDefaults(config, { mimoClient, qwenClient });
 const clients = {
   MiMo: mimoClient, Qwen: qwenClient, DeepSeek: deepseekClient, Claude: claudeClient,
-  Gemini: config.gemini.enabled ? new GeminiClient(config.gemini) : null
+  Gemini: config.gemini.enabled ? new GeminiClient(config.gemini) : null,
+  DirectorV7: directorV7Client
 };
 const directorPlanSessions = new DirectorPlanGeminiSessions(clients.Gemini);
 setInterval(() => directorPlanSessions.sweep(), 60_000).unref();
 const hasAnyLiveLlmClient = Object.values(clients).some(Boolean);
 const MEDIA_ONLY_STAGES = new Set(["analysis", "reconstruction", "visualGuardrails", "characterReference"]);
-const TEXT_ONLY_PROVIDERS = new Set(["DeepSeek", "Claude"]);
+const TEXT_ONLY_PROVIDERS = new Set(["DeepSeek", "Claude", "DirectorV7"]);
 function canonicalModelProvider(provider = "") {
   const value = String(provider || "").trim();
   if (!value) return "";
+  if (/^directorv7$/iu.test(value)) return DIRECTOR_V7_PROVIDER;
   if (/qwen|千问|通义/iu.test(value)) return "Qwen";
   if (/mimo|小米/iu.test(value)) return "MiMo";
   if (/deepseek|深度求索/iu.test(value)) return "DeepSeek";
@@ -275,6 +279,9 @@ function canonicalModelProvider(provider = "") {
   return value;
 }
 function isModelStageAllowed(stage, entry) {
+  if (entry.provider === DIRECTOR_V7_PROVIDER) {
+    return stage === "storyPlanner" || stage === "storyPlannerReview";
+  }
   return !(TEXT_ONLY_PROVIDERS.has(entry.provider) && MEDIA_ONLY_STAGES.has(stage));
 }
 let savedModelDefaults = await readSavedModelStageDefaults(config.workflowRuntime.productionStateDirectory);
@@ -2885,6 +2892,9 @@ const server = http.createServer(async (request, response) => {
           throw new InputError(`供应商 ${provider} 未在服务端配置，不能设为默认模型。`);
         }
         if (!isModelStageAllowed(stage, { provider })) {
+          if (provider === DIRECTOR_V7_PROVIDER) {
+            throw new InputError(`阶段 ${stage} 不支持 ${provider}（双脑导演微调服务专用于故事规划与剧情终审）。`);
+          }
           throw new InputError(`阶段 ${stage} 需要多模态能力，不支持 ${provider}。`);
         }
         const thinkingLevel = provider === "Gemini" ? String(raw.thinkingLevel || "").trim().toLowerCase() : "";
@@ -3353,7 +3363,11 @@ function buildStageDefaults(config, { mimoClient = null, qwenClient = null } = {
     MiMo: stageDefaultsFor("MiMo", config),
     DeepSeek: stageDefaultsFor("DeepSeek", config),
     Claude: stageDefaultsFor("Claude", config),
-    Gemini: stageDefaultsFor("Gemini", config)
+    Gemini: stageDefaultsFor("Gemini", config),
+    DirectorV7: {
+      storyPlanner: { maxCompletionTokens: config.directorV7.maxCompletionTokens },
+      storyPlannerReview: { maxCompletionTokens: config.directorV7.maxCompletionTokens }
+    }
   }), provider, config), provider, config);
 }
 
@@ -3596,7 +3610,8 @@ async function healthByProvider(clients, config, localAccountAccess = false) {
     Qwen: { client: clients.Qwen, model: config.qwen.model, media: mediaSettingsForProvider("Qwen", config) },
     DeepSeek: { client: clients.DeepSeek, model: config.deepseek.model, media: mediaSettingsForProvider("DeepSeek", config) },
     Gemini: { client: clients.Gemini, model: config.gemini.model, media: mediaSettingsForProvider("Gemini", config) },
-    Claude: { client: clients.Claude, model: config.claude.model, media: mediaSettingsForProvider("Claude", config) }
+    Claude: { client: clients.Claude, model: config.claude.model, media: mediaSettingsForProvider("Claude", config) },
+    DirectorV7: { client: clients.DirectorV7, model: config.directorV7.model, media: mediaSettingsForProvider("DirectorV7", config) }
   }).map(async ([provider, value]) => {
     const health = value.client
       ? await value.client.checkHealth(value.model)
@@ -3723,7 +3738,7 @@ function compactHealth(health = {}) {
 
 function mediaSettingsForProvider(provider, config) {
   if (provider === "Gemini") return { mediaMode: config.gemini.mediaMode, nativeVideoMaxBytes: config.gemini.nativeVideoMaxBytes };
-  if (provider === "DeepSeek" || provider === "Claude") {
+  if (provider === "DeepSeek" || provider === "Claude" || provider === "DirectorV7") {
     return {
       mediaMode: "text-only",
       nativeVideoMaxBytes: 0,

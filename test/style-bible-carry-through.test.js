@@ -97,8 +97,8 @@ test("custom visual cues remain bounded across design, annotated review, revisio
 test("《九转黑蒜魔龙汤》原文、签发的 Full Story 和 A01 回放到所有分镜和单镜提示词", async () => {
   const source = normalizeStorySource({ ...replay.storySource, styleBible: bible });
   assert.match(source.storyText, /嘿嘿，全球限量绝版魔龙手办/u);
-  assert.match(preset.content, /单句尽量不超过 15 字，每 10 秒镜头对白合计尽量不超过 22 字/u);
-  assert.match(preset.content, /轮廓.*包装小字/u);
+  assert.match(preset.content, /单句精炼（约 15 字内）/u);
+  assert.match(preset.content, /轮廓.*外形反差/u);
   const workflow = new WorkflowService();
   const creatorProfile = { fixedCharacter: "银狼", vertical: "动画", constraints: "" };
   const storyEntry = { storyMode: source.storyMode, storySource: source };

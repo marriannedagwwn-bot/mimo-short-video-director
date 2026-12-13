@@ -83,8 +83,9 @@ test("故事引擎库 CRUD、停用/恢复、跨系列独立轮换与 topicsCont
   assert.equal(ctx.storyEngines.length, 8);
   assert.equal(ctx.storyEngines.some((e) => e.id === savedB.id), false, "已停用引擎不得进入候选");
   assert.equal(ctx.storyEngines.some((e) => e.id === savedA.id), false, "存在足够多未用引擎时，刚用过的引擎应让位轮换");
-  assert.ok(ctx.prompt.includes("## 可选脱皮故事引擎库"));
-  assert.ok(ctx.prompt.includes("人设适配优先、严禁 OOC"));
+  assert.ok(ctx.prompt.includes("## 可选故事引擎库"));
+  assert.ok(!ctx.prompt.includes("antiCopyGuard"), "选题注入不再附带预防性 antiCopyGuard 黑名单");
+  assert.ok(!ctx.prompt.includes("bannedSurfaceWords"), "选题注入不再附带禁用表层词清单");
 
   // disableStoryEngines=true 时完全跳过
   const control = normalizeLibraryControl({ disableStoryEngines: true });
@@ -194,8 +195,11 @@ test("WorkflowService：从参考视频提炼故事引擎 + 无参考刷选题�
   assert.equal(topicsRes.topics[1].engineId, undefined);
   assert.equal(lib.storyEngines("星铁").find((e) => e.id === eng.id).useCount, 1);
 
-  // 3. 辅助校验
-  assert.ok(buildStoryEnginesTopicsSection([normalizeStoryEngineRecord(eng)]).includes("antiCopyGuard"));
+  // 3. 辅助校验：选题注入剥离预防性 antiCopyGuard，仅保留正向引擎结构
+  const section = buildStoryEnginesTopicsSection([normalizeStoryEngineRecord(eng)]);
+  assert.ok(section.includes("coreHumanMisalignment"));
+  assert.ok(!section.includes("antiCopyGuard"));
+  assert.ok(!section.includes("bannedDomains"));
 });
 
 test("清空故事引擎堆叠补丁后恢复 6 套对话喜剧机关与 4.0 分镜防拖沓收尾指引", async () => {
@@ -234,10 +238,9 @@ test("清空故事引擎堆叠补丁后恢复 6 套对话喜剧机关与 4.0 分
     planState: { narrativeMode: "dramatic", confirmed: [], openingPremises: [], lockedDialogue: [] },
     initialDraft: { title: "测试", storyText: "**1 内 餐厅 日 （0-10 秒）**\n\n星抬头。", estimatedSeconds: 50, dialogueLines: [] }
   });
-  assert.doesNotMatch(polishPrompt, /第一碰撞者|温水妥协收尾/u);
+  assert.doesNotMatch(polishPrompt, /第一碰撞者|温水妥协收尾|警惕「反差过头变恶意」/u);
   assert.match(polishPrompt, /Cold Open/u);
-  assert.match(polishPrompt, /警惕「反差过头变恶意」/u);
-  assert.match(polishPrompt, /冗余台词压缩 20%–30%/u);
+  assert.match(polishPrompt, /压缩冗余台词（约 20%–30%/u);
 
   const guide = buildStyleBibleDirectingGuide({ presetId: "comedy-contrast-45ep", title: "45 集高反差轻喜剧圣经（盲评 9.1 分）" });
   assert.match(guide.storyboardGuide, /最后 1 条 6–10 秒片段内干脆切黑/u);

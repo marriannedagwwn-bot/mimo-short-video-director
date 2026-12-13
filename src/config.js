@@ -144,6 +144,13 @@ export function getConfig() {
   const claudeMaxCompletionTokens = Math.round(clampNumber(process.env.CLAUDE_API_MAX_COMPLETION_TOKENS, CLAUDE_OUTPUT_TOKEN_CEILING, 1024, CLAUDE_OUTPUT_TOKEN_CEILING));
   const claudeJsonRetryAttempts = Math.round(clampNumber(process.env.CLAUDE_API_JSON_RETRY_ATTEMPTS, 2, 0, 3));
   const claudeStreamIdleTimeoutMs = Math.round(clampNumber(process.env.CLAUDE_API_STREAM_IDLE_TIMEOUT_MS, 120000, 10000, 900000));
+  // DirectorV7（2026-12-12）：Qwen4-35B-A3B 原生编剧脑 + V7 Split-Mode 台本 LoRA 云端双脑推理服务（Colab 隧道或 AutoDL/RunPod vLLM）。
+  const directorV7BaseUrl = process.env.DIRECTOR_V7_BASE_URL?.trim() || "";
+  const directorV7ApiKey = process.env.DIRECTOR_V7_API_KEY?.trim() || "";
+  const directorV7BaseModel = process.env.DIRECTOR_V7_BASE_MODEL?.trim() || "qwen4-director-v7-base";
+  const directorV7LoraModel = process.env.DIRECTOR_V7_LORA_MODEL?.trim() || "qwen4-director-v7-lora";
+  const directorV7MaxCompletionTokens = Math.round(clampNumber(process.env.DIRECTOR_V7_MAX_COMPLETION_TOKENS, 16384, 1024, 32768));
+  const directorV7StreamIdleTimeoutMs = Math.round(clampNumber(process.env.DIRECTOR_V7_STREAM_IDLE_TIMEOUT_MS, 180000, 10000, 900000));
   const fullStoryV2CastConfirmationTtlMs = Math.round(clampNumber(
     process.env.FULL_STORY_V2_CAST_CONFIRMATION_TTL_MS,
     30 * 60 * 1000,
@@ -289,6 +296,17 @@ export function getConfig() {
       jsonRetryAttempts: claudeJsonRetryAttempts,
       streamIdleTimeoutMs: claudeStreamIdleTimeoutMs,
       enabled: Boolean(claudeBaseUrl && claudeApiKey)
+    },
+    directorV7: {
+      baseUrl: directorV7BaseUrl,
+      apiKey: directorV7ApiKey,
+      model: process.env.DIRECTOR_V7_MODEL?.trim()
+        || (process.env.GEMINI_API_KEY?.trim() ? "qwen4-director-v7-gemini4-hybrid" : "qwen4-director-v7-dual-brain"),
+      baseModel: directorV7BaseModel,
+      loraModel: directorV7LoraModel,
+      maxCompletionTokens: directorV7MaxCompletionTokens,
+      streamIdleTimeoutMs: directorV7StreamIdleTimeoutMs,
+      enabled: Boolean(directorV7BaseUrl)
     },
     // 参考片仿写（2026-10-24）用到的本机工具。都不设就是「这一步不可用」，页面写明缺什么；
     // 不回退到不去配乐的转写，也不让 whisper 自己去下载模型（src/reference-rewrite-tools.js）。

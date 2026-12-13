@@ -336,7 +336,7 @@ test("人物资料 terms 中写到其他角色名或别名时不会引发跨角�
     ["character:星", "character:银狼", "setting:家里客厅"]
   );
   assert.deepEqual(twoChar.media.map(m => m.name).sort(), ["星.png", "银狼.png"]);
-  assert.ok(twoChar.prompt.includes("不要用资料默认服装覆盖作者本轮指定穿搭"));
+  assert.ok(twoChar.prompt.includes("作者本轮或右侧创作宇宙明确写出的外貌、服装与出场人物优先"));
 
   const aliasOnly = lib.context(series, contextInput("刀哥在厨房泡茶"), true);
   assert.deepEqual(aliasOnly.refs.map(r => `${r.kind}:${r.subject}`), ["character:刃"]);
@@ -785,7 +785,7 @@ test("topicsContext 精简超长圣经、过滤参考音色、轮换梗库并把
   assert.ok(guide.includes("系列定位"));
   assert.ok(guide.includes("常驻角色小传与人设边界"));
   assert.ok(guide.includes("角色小传档案细节"));
-  assert.ok(guide.includes("严禁出现的普通 AI 套路"));
+  assert.ok(!guide.includes("严禁出现的普通 AI 套路"), "预防性反模式清单应从选题圣经中剥离");
   assert.ok(!guide.includes("完整剧本"));
   assert.ok(!guide.includes("标准分场剧本格式"));
 
@@ -854,7 +854,7 @@ test("topicsContext 精简超长圣经、过滤参考音色、轮换梗库并把
   const draftCtx = lib.context(series, { creatorContext, media: [], userInput: { freeText: "流萤出场", answers: [] } }, false);
   assert.ok(draftCtx.prompt.includes("风格参考"));
   assert.ok(draftCtx.prompt.includes("标准分场剧本格式"));
-  assert.ok(draftCtx.prompt.includes("严禁出现的普通 AI 套路"));
+  assert.ok(!draftCtx.prompt.includes("严禁出现的普通 AI 套路"), "预防性反模式清单应从成稿圣经中剥离");
   assert.ok(!draftCtx.prompt.includes("示范剧本甲长段落"));
   assert.ok(!draftCtx.prompt.includes("03_流萤_关于刃.wav"));
   assert.ok(draftCtx.refs.every(r => !/^参考音色/u.test(r.facet)));
@@ -1031,7 +1031,7 @@ test("topic_history 跨会话持久去重、草稿保护、滚动上限与 topic
   const ctx = reopened.topicsContext(series);
   assert.deepEqual([...ctx.characterNames].sort(), ["刃", "流萤", "银狼"]);
   assert.equal(ctx.recentTopics.length, 5);
-  assert.match(ctx.prompt, /已拍标杆.*不要换名复刻旧桥段/u);
+  assert.match(ctx.prompt, /选题风格参考（参考其中的气质、冷热温差、多层推进与收尾力度来构思全新故事）/u);
 
   // 角色 terms 里点名提到的宠物/同伴（如「芝麻酥」）在过滤风格圣经角色小传时必须保留，不被误删
   await reopened.save({ series, kind: "character", subject: "刃", facet: "性格", detail: "极度护短肥猫芝麻酥", terms: ["芝麻酥", "刀哥"] });

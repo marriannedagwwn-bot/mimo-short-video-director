@@ -297,13 +297,12 @@ export function buildStoryEnginesTopicsSection(engines = [], count = 6) {
     coreHumanMisalignment: eng.coreHumanMisalignment,
     roleSlotTraits: eng.roleSlotTraits,
     infoGapPattern: eng.infoGapPattern,
-    rhythmBudget: eng.rhythmBudget,
-    antiCopyGuard: eng.antiCopyGuard
+    rhythmBudget: eng.rhythmBudget
   }));
-  return `## 可选脱皮故事引擎库（已按本系列最少使用优先轮换抽出 ${compact.length} 张；请从中挑选最契合本系列角色真实性格与年龄的引擎，每条选题至多选 1 张且整批 ${count} 条互不重复）：
-使用铁律（违背即废稿）：
-1. **人设适配优先、严禁 OOC**：先看哪张引擎的 roleSlotTraits 天然契合本系列某 2–3 位角色的性格、年龄与说话节奏，再选该引擎！绝不为了硬凑某张引擎把冷面寡言角色写成话痨、或把幼崽写成说成人网语的大人；不贴合本系列人设的候选引擎直接跳过不用。
-2. **绝对反抄袭隔离**：严禁触碰所选引擎 antiCopyGuard 里的 bannedDomains、bannedEventMechanics 与 bannedSurfaceWords！只借核心人性错位与信息差，换成完全不同的日常小场景和生活事件，中后段与收尾从本系列角色自己的软肋自然长出，绝不复刻原片尾声。
-3. **如实标注 engineId 与 engineName**：使用了哪张引擎就填它的 id 和 engineName（纯治愈 slice_of_life 或自由原创可填 ""）。
+  return `## 可选故事引擎库（已按最少使用优先抽出 ${compact.length} 张，供本批 ${count} 条选题按需选用）：
+使用说明：
+1. 优先挑选 roleSlotTraits 与本系列角色性格、年龄契合的引擎，整批 ${count} 条尽量错开选用；不契合的可以直接跳过。
+2. 借用其中的人性错位与信息差来构思全新日常故事，让中后段与收尾从本系列角色自然长出。
+3. 使用了哪张引擎就如实填写它的 engineId 与 engineName（未使用可填 ""）。
 ${JSON.stringify(compact)}`;
 }

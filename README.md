@@ -13,6 +13,8 @@ npm run dev
 
 打开[本机导演台](http://localhost:4173/)。日常运行也可用 `npm start`。本机模型路径、供应商地址和密钥写入仓库根目录的 `.env`，修改后重启服务。页面的「模型设置」用于选择各阶段使用的模型。
 
+使用云端微调模型时，参见 [DirectorV7 单文件启动与连接凭证](scripts/qwen4-director-v7/README.md)。
+
 例如，要用 Google AI Studio 的 Gemini 开始写剧本，可在本机的 `.env` 中设置以下两项，再启动服务。具体型号可在页面按阶段选择。
 
 ```dotenv
@@ -54,7 +56,7 @@ GEMINI_API_KEY=替换为自己的密钥
 1. **确认分场和画幅。** Full Story 记录本片实际发生的事、谁出场、谁说了什么。生成 Animation Plan 4.0 时选用 9:16 或 16:9，分镜把故事组织成逐段可拍的动作、机位、声音和镜头衔接。设计、审阅、修订与终审使用已签发的剧情和角色边界。变更画幅需要重新生成分镜。[分镜设计说明](docs/animation-storyboard-implementation-2026-09-21.md)
 2. **在分镜画布准备素材。** 为角色和场景生成参考图，也可以上传或从资料库选图，再连到对应镜头。替换共享素材时可同步画布中同名、同类型的节点。场景图支持全景取景和宫格切分；有共用样音的说话角色可带入该镜，并可逐项试听、移除。支持的素材类型和数量随视频模型变化。
 3. **编写并确认单镜提示词。** 提示词根据这一镜的分镜、台词和实际引用的素材单独编写。可在视频弹窗编辑，也可运行单镜提示词终审，对照分镜和参考图精修。需要承接上一镜时，可使用上一镜尾帧作为连续性参考。[单镜提示词说明](docs/video-prompt-guide.md)
-4. **生成、挑选和超清。** 核对提示词、参考素材、模型和分辨率后再提交该镜，挑选要采用的视频。LibTV 任务可查看平台进度和失败信息。画布的视频工具栏支持「变超清」，可选分辨率与模型，直接在节点上查看进度、取消或重试。成功后应用到该镜，本机 AI 超清需安装对应引擎与权重。[LibTV 与 Lovart 接入](docs/libtv-media.md)
+4. **生成、挑选和超清。** 核对提示词、参考素材、模型和分辨率后再提交该镜，挑选要采用的视频。LibTV 任务可查看平台进度和失败信息。画布的视频工具栏支持「变超清」，可选分辨率与模型，直接在节点上查看进度、取消或重试。成功后应用到该镜，本机 AI 超清需安装对应引擎与权重。LibTV 积分扩展 1.1.1 支持新旧官网域名，升级后请在 Chrome 扩展程序页重新加载。[LibTV 与 Lovart 接入](docs/libtv-media.md)
 
 选中媒体节点后，工具栏按素材类型显示操作。视频的「抽帧」将播放位置的画面保存为独立图片节点，可再连到其他镜头；「去字幕」可处理单独的字幕轨或指定字幕区域。图片可生成 720° 全景，再从中选取视角。[画布媒体工具](docs/workflow-spec.md#分镜画布媒体工具)
 
@@ -72,7 +74,7 @@ GEMINI_API_KEY=替换为自己的密钥
 
 | 环节 | 已接入的选项 | 配置位置或说明 |
 | --- | --- | --- |
-| 剧情、分析与分镜 | MiMo、Qwen、Gemini、DeepSeek、Claude，具体阶段按模态筛选 | MiMo 用 `MIMO_BASE_URL`、`MIMO_API_KEY`；Qwen 用 `QWEN_BASE_URL` 和 `QWEN_API_KEY` 或 `DASHSCOPE_API_KEY`；其余分别使用 `GEMINI_API_KEY`、`DEEPSEEK_API_KEY`、`CLAUDE_API_KEY`。[配置读取逻辑](src/config.js) |
+| 剧情、分析与分镜 | MiMo、Qwen、Gemini、DeepSeek、Claude，故事规划另支持 DirectorV7（Qwen4 双脑微调服务），具体阶段按模态筛选 | MiMo 用 `MIMO_BASE_URL`、`MIMO_API_KEY`；Qwen 用 `QWEN_BASE_URL` 和 `QWEN_API_KEY` 或 `DASHSCOPE_API_KEY`；双脑导演服务用 `DIRECTOR_V7_BASE_URL`（及可选 `DIRECTOR_V7_API_KEY`）；其余分别使用 `GEMINI_API_KEY`、`DEEPSEEK_API_KEY`、`CLAUDE_API_KEY`。[配置读取逻辑](src/config.js) · [双脑导演接入](docs/qwen4-director-v7-integration-2026-12-12.md) |
 | 角色图与场景图 | 即梦、Gemini 图片、LibTV、Lovart、本地 FLUX | 即梦读取 `JIMENG_API_KEY` 或方舟密钥；Google 生图可单设 `GEMINI_IMAGE_API_KEY` 或复用 Gemini 密钥。平台接入和本地推理各自需要对应服务。 |
 | 单镜视频 | Seedance、MiniMax H3、本地 H3、Meta AI、Gemini Omni、Veo、LibTV、Lovart | 在该镜选择模型、素材和分辨率。本地 H3 有 ComfyUI 和 LightX2V 档位。[本地 H3 接入](docs/local-h3-2026-10-25.md) · [当前 H3 档位](public/local-h3-models.js) · [Gemini Omni](docs/gemini-omni-shot-video.md) · [Veo](docs/veo-shot-video.md) |
 
