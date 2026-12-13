@@ -183,9 +183,9 @@ AI 导演根任务使用 `POST /api/tasks/:taskId/control`（请求体 `projectI
 | --- | --- | --- |
 | pause | running + pausing → paused；queued 可直接 paused | 先阻止新调用/commit，再中断当前 HTTP/SSE；子尝试 interrupted，不自动重试 |
 | resume | 原父任务 running；尚排队的保持 queued | 使用新的 AbortController 与子 taskId/requestId，重新执行首个未完成阶段 |
-| terminate | terminating → cancelled | 中断连接，禁止迟到 commit，释放 claims，保留 Run 与已完成 Artifact |
+| terminate | terminating → cancelled | 中断连接，禁止迟到 commit，释放 claims，保留 Run 与已完成 Artifact（区别于工作区 `reset-run`：后者才清空当前 Run 全部任务、结果与媒体并保留原视频副本） |
 
-暂停期间五个写目标继续被原父任务 claim，创建时输入和 provider/model 仍冻结在当前 Node 内存中。已运行的父任务暂停时保留一个 workflow 槽位；未派发的 queued 任务不会因暂停/继续被提前启动 watchdog。继续时依次复用 current 阶段，revision、digest 与内容不变。当前阶段可能包含不止一次文本调用（例如候选选源与正文）；暂停后重新执行的是整个未完成阶段，可能再次计费。浏览器刷新重新 attach 并显示 paused，不隐式继续；Node 重启不能恢复内存上下文，仍按 v1 reconciliation 变为 interrupted 或已提交结果对应的 completed。
+暂停期间父任务创建时冻结的全部写目标（当前参考视频流水线为六个目标）继续被原父任务 claim，创建时输入和 provider/model 仍冻结在当前 Node 内存中。已运行的父任务暂停时保留一个 workflow 槽位；未派发的 queued 任务不会因暂停/继续被提前启动 watchdog。继续时依次复用 current 阶段，revision、digest 与内容不变。当前阶段可能包含不止一次文本调用（例如候选选源与正文）；暂停后重新执行的是整个未完成阶段，可能再次计费。浏览器刷新重新 attach 并显示 paused，不隐式继续；Node 重启不能恢复内存上下文，仍按 v1 reconciliation 变为 interrupted 或已提交结果对应的 completed。
 
 `fullStory` 根任务也使用同一控制接口与 `progress.controlState`，保留单个 `fullStory:<variantId>` claim。暂停中断当前请求并保留原输入、模型、冻结依赖和目标 expected revision；继续保持 root taskId，用新 requestId 从初轮重新执行整个 Full Story operation，包括 Beat–Scene postpass。每次尝试的已返回 usage 与实际调用数分别收束后累计，不能用新尝试覆盖旧消耗；旧 context 的迟到更新必须被原尝试的 signal/身份拦住。暂停、终止期间旧 Story、Plan 和媒体仍保持原 current 状态，只有新 Full Story 成功提交才使其下游 stale。commit 与 control 共用 Run 锁；本次 request 已成功提交时，控制不再暂停或终止该任务，也不会重跑已提交内容。queued、watchdog、刷新、进程重启、release 与页面清理边界沿用上述规则。浏览器控制绑定当前候选的 root Full Story task，其他候选的活动任务不能被当前页按钮控制，其完成响应也不能覆盖用户新选择。
 
@@ -242,13 +242,13 @@ Artifact 内容独立写入原子替换的 JSON 文件。浏览器只在服务�
 
 同一 Node 进程内，Runner 独立于 HTTP response。刷新或 HTTP 断线后，第二个页面查询同一 Run 即可 attach；旧同步 HTTP 入口只等待同一 Task 终态，断线只结束等待者。角色图片旧 SSE wire 订阅 Task progress，SSE 断线只移除订阅者。
 
-Node 启动 reconciliation 会检查 active Task：current Artifact 已由同一 requestId 成功提交时补记 completed；五个 pipeline 目标均已 current 时父任务补记 completed；其余 queued/running 变为 `interrupted` 并释放 claims，绝不自动重调 provider。浏览器可在同一 Run 从首个未完成阶段继续；需要媒体的阶段使用恢复副本重新采样，副本不存在时必须重新上传 `sourceVideoDigest` 相同的原始文件。
+Node 启动 reconciliation 会检查 active Task：current Artifact 已由同一 requestId 成功提交时补记 completed；父任务冻结的全部 pipeline 目标均已 current 时父任务补记 completed；其余 queued/running 变为 `interrupted` 并释放 claims，绝不自动重调 provider。浏览器可在同一 Run 从首个未完成阶段继续；需要媒体的阶段使用恢复副本重新采样，副本不存在时必须重新上传 `sourceVideoDigest` 相同的原始文件。
 
 当前恢复边界：
 
 - 浏览器工作区持久化原视频二进制副本；不保存 Object URL，抽帧在恢复时重新生成；
 - 不持久化大型请求体，所以 Node 重启后不能恢复内存 Runner；
-- 不保存或查询远端 provider task ID，不具备 provider restart resume/cancel；
+- 通用供应商不保存远端 provider task ID，不具备跨进程远端恢复；例外是分镜画布中的 LibTV（记录远端任务 ID、支持状态查询、结果取回与远端任务取消）和 Lovart（支持按原项目/任务恢复结果与报价处理）；
 - 不提供跨机器共享存储、多 Node worker、lease 或正式 batch queue；
 - 失败/中断时已经落盘但未提交的角色图仍是孤儿文件，等待 T04 quarantine；
 - 已完成的 Story、Plan 和已登记媒体可以恢复并继续下游操作。

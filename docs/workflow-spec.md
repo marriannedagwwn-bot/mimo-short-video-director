@@ -17,6 +17,8 @@
 
 系列梗库存放梗名、出处、适用情境和可采用的动作或台词。作者讲梗、贴链接或提交参考视频时沿用相同的保存与确认交互。B 站视频链接可读标题和简介，YouTube 链接可读标题，其他链接和读取失败的链接只保留作者提供的地址与说明。上传视频作为来源时保存文件名。每轮规划、写成稿和修订成稿时，写稿模型先收到当前系列全部已保存梗的文字卡片，可主动用合适的梗构思尚未确定的场面。匹配本轮内容的卡片优先排列，参考图沿用相关性筛选。作者已定的剧情、基调和锁定台词优先。页面显示本轮提供与采用的梗数；展开「本次参考」可以查看实际采用的梗、出处、理由和本轮原句。视频任务的配乐选项仍由制作阶段决定。
 
+系列还维护可启用或单集暂停的「风格圣经」（`src/director-plan-style-bibles.js`），采纳成稿时会冻结当时启用的圣经供后续拆场、4.0 分镜设计/审阅/修订与单镜写稿使用。内置 36 条脱皮故事引擎种子（`src/director-plan-story-engines-seed.json`、`src/director-plan-story-engines.js`）在普通故事规划选题中按模式与系列配置条件启用并按最少使用优先轮换；当故事规划选用 `DirectorV7`（`src/director-v7-client.js`）时则走独立的 V7 双脑选题、共创与台本成稿链路（详见 `docs/qwen4-director-v7-integration-2026-12-12.md`）。
+
 ## 分镜画布媒体工具
 
 工具栏跟随当前选中的媒体节点。抽帧使用播放器当前解码画面的原始像素，宫格切分按原图尺寸取整并保留边缘像素。两者的结果作为独立图片节点随草稿保存，可按需连到镜头。去字幕可移除独立字幕轨，或用选区上下的画面填补固定字幕区。处理结果可预览并下载为带原声的 MP4 副本。
@@ -27,6 +29,9 @@
 
 ```mermaid
 flowchart LR
+    P[导演助手 故事规划 / 系列资料库 / DirectorV7] -->|采纳填入| S[storySource 从剧情开始]
+    S --> SV[visualGuardrails 文字角色边界]
+    SV --> I
     A[上传参考视频] --> B[浏览器抽取带时间戳关键帧]
     A --> T[sourceTranscript 本机去配乐与转写]
     T --> C
@@ -35,14 +40,15 @@ flowchart LR
     C --> D[sourceScriptReconstruction]
     D --> E[creativeBrief]
     E --> V[visualGuardrails]
-    V --> F[themeVariants]
-    F --> H[选择主题变体]
+    V --> F[themeVariants 剧本仿写]
+    F --> H[选择剧本变体]
     H --> I[fullStory]
     I --> J[animationPlan 4.0 自主分镜]
-    J --> R[characterImages 角色参考图]
-    J --> K[shotVideoPrompt 单镜提示词]
-    K --> L[shotVideo 全能参考]
+    J --> R[分镜画布 角色图 / 场景图 / 全景选机位]
+    J --> K[shotVideoPrompt 单镜提示词 / 终审]
+    K --> L[shotVideo 全能参考镜头视频 / 超清]
     R --> L
+    L --> M[剪辑工作台 FFmpeg 混音导出 MP4]
     G[固定角色与垂直赛道] --> E
     G --> V
     G --> I
@@ -129,7 +135,7 @@ AI 导演的第一步，在本机跑、不调模型：服务端读页面工作�
 
 ### 阶段五：themeVariants / Story Candidates
 
-**2026-10-24 起参考视频 Run 的这一步是剧本格式**（`theme_variants_script/1.0`）：Claude Opus 5.5 看整支视频的接触表、读第〇步的转写稿、按已签发的角色事实写 N 篇完整剧本（方向、概要、分场剧本），上方附原片拆解；选中一篇后完整剧情按剧本拆场，不做展开前体检、候选评审/修订与剧情体检。契约见 `docs/reference-rewrite-2026-10-24.md`。本节下文讲的是旧格式故事候选——旧 Run 里已有的、以及剧情入口「只给角色设定」的那一个。
+**2026-10-24 起浏览器参考视频 Run 的这一步是剧本格式**（`theme_variants_script/1.0`，阶段 `referenceRewrite`）：默认由 Claude Opus 5.5（`effort: "xhigh"`）看整支视频的接触表、读第〇步的转写稿、按已签发的角色事实写 N 篇完整剧本（方向、概要、分场剧本），上方附原片拆解；亦可在模型设置中显式切换为 `MiMo` 或 `Gemini`（选 `Gemini` 且有原视频直传时优先发原生视频，否则发接触表）。选中一篇后完整剧情按剧本拆场，不做展开前体检、候选评审/修订与剧情体检。契约见 `docs/reference-rewrite-2026-10-24.md`。本节下文讲的是结构化 `Story Candidates` 契约——它仍在以下入口运行与受保护：① 剧情入口「只给角色设定」（`characterOnly`）的单个原创候选；② 历史 Run 中已签发的旧格式候选；③ `/api/variants` 直调路由与本地 CLI `npm run run:video`（`workflow.run`）。
 
 `themeVariants` 的 wire shape 与 Artifact 名称保持不变，但其中每个 `variants[]` 项按严格 Story Candidate 契约校验。所有对象递归拒绝未知字段；候选继续复用现有任务、压力、剧情节拍、结尾仪式与保真/原创性字段，只新增五个候选级字符串：`keyChoice`、`climax`、`emotionalPayoff`、`novelty`、`visualPotential`。这些字段是选题层摘要，不包含 Full Story、人物圣经、分场、镜头或 Animation Plan 数据。
 
@@ -251,7 +257,7 @@ Prompt 中关于施动性、因果、人物质感、悬念、承诺和连贯性�
 - `experienceFidelity` 与 `transformationProof`：继续证明同定位、同受众、同情绪、同类驱动力、同款高价值桥段，并记录实际发生的具体改编；复用某个来源表达本身不构成失败。
 - `continuityAndSafetyCheck`：确认固定主角服从签发边界且剧情连续；不得把 `protectedExpressions` 的词面复用本身判为失败。
 
-完整剧情阶段可单独切换文本模型：默认路由由现有 Qwen/MiMo 配置决定（`DEFAULT_LLM_PROVIDER` 可显式指定 Qwen 或 MiMo）；配置 `DEEPSEEK_API_KEY` 后，页面可以显式选择 `deepseek-v4-flash` 或 `deepseek-v4-pro`。DeepSeek 不自动接管默认路由，不允许用于任何带图片或视频输入的阶段。
+完整剧情阶段可单独切换文本模型：默认路由由 `DEFAULT_LLM_PROVIDER`（支持 `Qwen`、`MiMo` 或 `Gemini`；未设置时配了 Qwen 用 Qwen，否则 MiMo）决定；页面还可按阶段显式选择 `Gemini`、`Claude` 或 `DeepSeek`（`deepseek-v4-flash` / `deepseek-v4-pro`）。DeepSeek 与 Claude 不接管全局默认路由。
 
 #### Legacy Full Story 有界子树纠错
 
@@ -317,7 +323,7 @@ Full Story 的完整 completion 观测与上述 repair Debug 是两套互斥职�
 
 服务端签发 `shotId`（`A01`…连续编号）、`productionStrategy`（画幅、目标时长、背景音乐、赛道风格、画风、表情规则、场次与角色名单）与 `characterReferencePrompts`。签发前完整校验：字段与版本、角色全集覆盖、来源场次只能引用本剧情场次、只有首段是 `start`、beat 时间连续并覆盖整段、`onscreen` 说话人必须在本 beat 出镜、每个剧情场次要么被某段承接要么在 `adaptations` 里说明省略、总时长在窗口内。演示模式用确定性 mock 设计，不做审阅与修订。
 
-Plan 不含 `videoPrompt`。用户点某一镜的生成按钮时才创建 `shotVideoPrompt` 任务写这一镜的提示词：独立 Artifact `shotVideoPrompt:<variantId>:<shotId>`，依赖 current Plan，绑定 Plan digest 与视频/写稿模型配置。校验三条：对白逐字保留；关闭背景音乐时以「全片无背景音乐，只保留现场环境声与动作声。」逐字收尾；Plan 签发了画风时逐字写出画风。用户可以查看、编辑、重新生成，确认后才调用视频。
+Plan 不含 `videoPrompt`。用户点某一镜的生成按钮时才创建 `shotVideoPrompt` 任务写这一镜的提示词：独立 Artifact `shotVideoPrompt:<variantId>:<shotId>`，依赖 current Plan，缓存命中同时核对 `planDigest`、目标视频供应商与型号、以及写稿供应商/型号/思考等级。写稿模板按目标视频模型分流为三套：① 通用中文写法（`Seedance`、`MetaAI` 等默认目标）；② Google 视频专用写法（`GeminiOmni`、`Veo`）；③ MiniMax H3 / 本地 H3 三段式英文多模态写法（`integrated_multimodal_description:`、`overall_soundscape:`、`non_diegetic_music:`，对白放入 `<d>[Language] ...</d>` 标签）。确定性校验统一由 `shotVideoPromptViolations` 执行（非空正文、每句对白逐字出现、关闭背景音乐时固定无配乐收尾句、签发画风逐字出现、出镜角色登记名全部写出、禁止手写 `@图片N`/`<Subject N>` 等未绑定素材编号，H3 目标另验三段标题与 `<d>` 对白包裹）。另支持独立的单镜提示词终审（`shotVideoPromptReview`）对照分镜与参考图排雷精修。用户可以查看、编辑、重新生成，确认后才调用视频。
 
 画幅只允许 `9:16` / `16:9`，生成时锁入 `productionStrategy.targetAspectRatio`；页面「设定创作宇宙」里的画幅只是新 Plan 的默认值。已有 Plan 时拨动背景音乐开关必须重新生成整个 Plan，页面先征求同意。
 
@@ -340,7 +346,7 @@ Plan 不含 `videoPrompt`。用户点某一镜的生成按钮时才创建 `shotV
 
 页面内保留单镜头试片链路。`POST /api/generate-shot-video` 一律要求当前 Animation Plan 的 production context；服务端从该 Plan 的 `shotPlan[]` 唯一解析 `shotId`，忽略客户端自报的动作、时长和场景，不能降级到无 lineage 的全局目录。弹窗允许编辑的视频提示词通过独立 `promptOverride` 传入，属于当前媒体请求的显式运行时覆盖，回执记录 `videoPromptSource` 与实际提示词；它不反向修改 Plan 的其他镜头事实。生成分辨率（2026-10-10）同样是运行时字段 `resolution`：只能取所选视频模型在 `public/shot-video-resolutions.js` 里的值，没选时按供应商配置；不在清单里、模型没有这个参数、或配置的默认值不适用于所选模型都在建任务前明确失败；它不是 Plan 字段，不进提示词，每条候选记录实际请求的分辨率与 ffprobe 实测宽高。
 
-`generationMode` 是模式权威字段，只接受 `all_reference`；其他值（包括已删除的 `first_last_frame`）明确失败，不静默改写。供应商有 Seedance 2.0、MiniMax H3 与本地 H3（ComfyUI，2026-10-25），默认 Seedance。请求中的 `referenceAssets[]` 是用户与角色参考素材的权威来源；可选的 `continuityReferenceMode` 只允许 `none | previous_shot_frames`，不能反向推断或改变 `generationMode`。4.0 只有 `transitionIn.type` 为 `continuous` 的片段默认请求上一镜抽帧，首段、硬切与时间省略不默认继承。选择 `previous_shot_frames` 时，“上一镜”只能由当前签发 Plan 的 `shotPlan[]` 紧邻前项确定，服务端再从其 current `shotVideo:<variantId>:<shotId>` Artifact 读取当前选中候选，拒绝客户端自报的绝对路径、远程 URL、旧 namespace 或非相邻 shot。服务端用 ffprobe 检查视频流的显示帧，用 FFmpeg 按序号提取上一镜最后一帧，以一张图像（LibTV 为原尺寸 PNG，其他供应商为 JPEG）作为普通 `reference_image` 追加。回执记录尾帧的实际时间戳。
+`generationMode` 是模式权威字段，只接受 `all_reference`；其他值（包括已删除的 `first_last_frame`）明确失败，不静默改写。当前单镜视频已接入八家供应商：`Seedance`（Seedance 2.0）、`MiniMax`（MiniMax H3）、`LocalH3`（本地 ComfyUI / LightX2V H3）、`MetaAI`（本机 Chrome Meta AI）、`GeminiOmni`（`gemini-omni-1.2-flash`）、`Veo`（Vertex AI Veo 3.1）、`LibTV` 与 `Lovart`；角色图与场景图已接入五家生图供应商：`Jimeng`（即梦 / Seedream）、`GeminiImage`、`LibTV`、`Lovart` 与 `LocalFlux`（`DEFAULT_IMAGE_PROVIDER` 可显式指定）。请求中的 `referenceAssets[]` 是用户与角色/场景参考素材的权威来源；可选的 `continuityReferenceMode` 只允许 `none | previous_shot_frames`，不能反向推断或改变 `generationMode`。4.0 只有 `transitionIn.type` 为 `continuous` 的片段默认请求上一镜抽帧，首段、硬切与时间省略不默认继承。选择 `previous_shot_frames` 时，“上一镜”只能由当前签发 Plan 的 `shotPlan[]` 紧邻前项确定，服务端再从其 current `shotVideo:<variantId>:<shotId>` Artifact 读取当前选中候选，拒绝客户端自报的绝对路径、远程 URL、旧 namespace 或非相邻 shot。服务端用 ffprobe 检查视频流的显示帧，用 FFmpeg 按序号提取上一镜最后一帧，以一张图像（LibTV 为原尺寸 PNG，其他供应商为 JPEG）作为普通 `reference_image` 追加。回执记录尾帧的实际时间戳。
 
 这里的权威优先级按职责而不是按“文字更长”决定：当前签发的 Full Story、exact shot 与 `fixedCharacterBoundary` 控制剧情、身份、动作、时长、场景和声音；冻结参考 manifest 控制素材编号与角色。`promptOverride` 只覆盖本次媒体文本，也不能越过 exact-shot 权威字段。
 
@@ -354,17 +360,23 @@ Plan 不含 `videoPrompt`。用户点某一镜的生成按钮时才创建 `shotV
 
 服务端在 `runtime/production-runs/` 持久化 Run、Stage、Artifact、Checkpoint。页面刷新后可以恢复已完成 JSON artifact，并从最后 checkpoint 继续下游操作；原始上传视频和仍在执行中的远端模型调用不属于 checkpoint，刷新后不能自动续传或接管。完整契约见 `docs/production-lineage-state.md`。
 
-仓库不提供 JSONL 任务队列、完整 production workspace、批量执行器（4.0 没有批量视频；旧 3.0 的 Run 内顺序批量 `shotVideoBatch` 已于 2026-10-11 删除）、本地视觉质检、失败队列自动重试或 ffmpeg 成片合成。
+仓库不提供跨进程 JSONL 任务队列、跨机器完整 production workspace、批量视频执行器（4.0 没有批量视频；旧 3.0 的 `shotVideoBatch` 已于 2026-10-11 删除）、本地自动视觉质检或失败队列自动重试。
+
+#### 剪辑工作台与成片导出
+
+分镜画布内置「剪辑」工作台（前端 `public/timeline-editor.js`、`public/timeline-editor-model.js`，服务端 `src/timeline-editor-service.js`）：自动收集画布各镜已采用视频，也支持上传本地 MP4 素材；时间轴支持预览、分割、入出点裁剪、拖拽排序、播放变速与撤销/重做；音频轨支持上传 MP3/WAV/M4A 背景音乐，配置音量、循环、淡入淡出及指定时间段静音避让对白。导出时可选自动、1080P、2K、4K 规格（横竖画幅跟随项目），服务端执行媒体路径与无符号链接安全校验后调用 FFmpeg 渲染混音并输出成片 MP4。
 
 ## 3. 模型与媒体策略
 
-- 浏览器从本地视频均匀采样 6–10 张关键帧，最长边压缩到 720px；在 MiMo `auto/video` 模式且文件大小允许时，同时用 base64 `video_url` 发送原生视频。应用不持久化视频。
+- 浏览器从本地视频均匀采样 6–10 张关键帧，最长边压缩到 720px；在支持原生视频的模型且文件大小允许时，发送原生视频输入。应用不在 Task Store 中持久化视频。
 - `auto` 模式下，推理服务不接受原生视频时自动回退关键帧；超出大小限制时直接走关键帧。
 - MiMo 多模态视觉输入必须在文本指令之前；用户消息末尾保留 `/no_think`，请求体同时设置 `thinking={"type":"disabled"}`。
-- 默认阶段路由保持 Qwen 优先、MiMo 回退。DeepSeek 只在页面按阶段显式选择后参与创意简报、主题变体、Legacy Full Story 与 Animation Plan；默认模型为 `deepseek-v4-flash`，`deepseek-v4-pro` 为显式可选项，不静默回退。
-- DeepSeek 请求只发送字符串文本，使用官方 OpenAI 兼容 `/chat/completions`、`max_tokens`、`thinking` 和 JSON Output。参考片分析、脚本还原、视觉规则、人物图修正属于媒体输入阶段，前端不提供 DeepSeek，服务端也会在 provider 调用前拒绝绕过请求。
-- Claude（Anthropic，2026-10-19）与 DeepSeek 同一档：只在页面按阶段显式选择后参与纯文本阶段，不能做默认 provider，媒体输入阶段同样由前端、服务端与客户端三道关拒绝。请求走官方 SDK 的 Messages API（流式、只判空闲、SDK 不重试），只发 `model`、`max_tokens`、`system`、一条 user 消息与 `thinking`（默认自适应思考，可选 `output_config.effort`）；不发 temperature 与 server-side fallbacks；结构化输出 Schema 只在 4.0 分镜审阅与终审复查时发一份按 Claude 子集写的（`claudeResponseSchema`，2026-10-21），其余阶段不发。`stop_reason` 的 `max_tokens` / `model_context_window_exceeded` 按截断处理，`refusal` 按内容审核拦截处理且不重试。环境变量只读 `CLAUDE_API_*`。详见 `docs/claude-provider-2026-10-19.md`。
-- 当前实现通过小米 OpenAI 兼容 `/chat/completions` 接口连接 MiMo V2.5；原生视频使用 `video_url`，并携带 `fps=2`、`media_resolution=default`。Qwen 通过阿里云 Model Studio OpenAI 兼容 `/chat/completions` 接收文本、图片或视频。未配置服务时使用明确标注的演示模式。
+- 默认全局工作流路由由 `DEFAULT_LLM_PROVIDER` 控制（支持 `Qwen`、`MiMo`、`Gemini`；未设置时配了 Qwen 优先用 Qwen，否则 MiMo；显式指定的供应商未配置时启动即报错，绝不静默换家）。
+- Google Gemini（`GEMINI_API_KEY`，`src/gemini-client.js`）走官方 `streamGenerateContent` 流式接口，支持文本、图片与内联原生视频理解，按 `public/gemini-models.js` 为各阶段配置 Gemini 4 默认型号与思考等级（`GEMINI_<STAGE>_MODEL` / `GEMINI_<STAGE>_THINKING_LEVEL` 可覆盖），并在故事规划中支持视频前缀缓存与显式上下文缓存。
+- DeepSeek 请求只发送字符串文本，使用官方 OpenAI 兼容 `/chat/completions`、`max_tokens`、`thinking` 和 JSON Output（默认 `deepseek-v4-flash`，可选 `deepseek-v4-pro`），只在页面按阶段显式选择后参与纯文本阶段；参考片分析、脚本还原、视觉规则、人物图修正等媒体输入阶段由前端与服务端双重拒绝。
+- Claude（Anthropic，`src/claude-client.js`，环境变量只读 `CLAUDE_API_*`）不能设为全局 `DEFAULT_LLM_PROVIDER`，上述四个基础多模态取证阶段同样三道关拒绝；但在「主题变体」（`referenceRewrite`，默认 `claude-opus-5-5` + `effort: "xhigh"` 读接触表）和「故事规划」（`storyPlanner` 作者附图/视频抽帧）中支持通过 `frames` 发送图片。请求走官方 SDK Messages API（流式、只判空闲、SDK 不重试），结构化输出 `claudeResponseSchema` 用于分镜审阅/终审复查与主题变体。`stop_reason` 的 `max_tokens` / `model_context_window_exceeded` 按截断处理，`refusal` 按内容审核拦截处理且不重试。详见 `docs/claude-provider-2026-10-19.md`。
+- DirectorV7（`DIRECTOR_V7_BASE_URL`，`src/director-v7-client.js`）专供 `storyPlanner` 与 `storyPlannerReview` 阶段，支持混合双脑 `qwen4-director-v7-gemini4-hybrid`（Gemini 4 编剧 + 云端 A100 V7 LoRA 台本）与纯 A100 双脑 `qwen4-director-v7-dual-brain`。详见 `docs/qwen4-director-v7-integration-2026-12-12.md`。
+- 当前实现通过小米 OpenAI 兼容 `/chat/completions` 接口连接 MiMo；Qwen 通过阿里云百炼 OpenAI 兼容 `/chat/completions` 接收文本、图片或视频。全部真实服务均未配置时使用明确标注的演示模式。
 
 ## 4. 当前边界
 

@@ -85,7 +85,7 @@ GEMINI_API_KEY=替换为自己的密钥
 ## 保存、恢复与排查
 
 - **找回工作。** 从「历史规划」恢复创作对话，从首页「已保存的分镜画布」回到制作中的画布。服务端 Run 保存当前有效的剧情、分镜及其版本依赖。上游修改后，受影响的下游结果会标记为需要更新。暂停完整剧情生成会断开当前请求，继续时会重新生成，可能再次计费。
-- **迁移和回放。** 在剧情页导出或导入签名测试包，可在独立 Run 恢复已签发的规划数据。需要成片时使用剪辑工作台导出 MP4。默认状态目录为 `runtime/production-runs/`；迁移完整运行状态时，应保留其中的依赖文件和签名密钥，包括 `.package-signing-key`、`.grounding-key` 和 `.character-boundary-key`。[生产状态与依赖](docs/production-lineage-state.md) · [任务恢复与导出](docs/task-status-and-export-acceptance-2026-09-09.md)
+- **迁移和回放。** 在剧情页导出或导入签名测试包，可在独立 Run 恢复已签发的规划数据。需要成片时使用剪辑工作台导出 MP4。默认状态目录为 `runtime/production-runs/`；迁移完整运行状态时，应保留其中的依赖文件和签名密钥，包括 `.package-signing-key`、`.grounding-key` 和 `.character-boundary-key`。[生产状态与依赖](docs/production-lineage-state.md)
 - **定位失败。** 先看任务失败的阶段、供应商响应和诊断，再决定是否继续。局部纠错记录与原始模型输出用于回放和排查；业务结果以 Run 中签发的版本为准。[调试目录说明](debug/README.md) · [模型输出纠错](docs/output-degeneration-2026-09-24.md)
 
 ## 开发与验证

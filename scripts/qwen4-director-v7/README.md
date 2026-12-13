@@ -1,6 +1,6 @@
 # Qwen4-35B-A3B V7.2 双脑导演微调推理服务
 
-本目录提供 **V7.2 双脑架构（Stage-1 原生未合并 `Qwen4-35B-A3B` 喜剧编剧脑 + Stage-2 V7 `checkpoint-epoch4` BF16 LoRA 演出台本脑）** 的云端一键启动脚本，向本地 `mimo-short-video-director` 暴露标准 OpenAI 兼容 SSE 流式接口（`/v1/chat/completions`）。
+本目录提供 **V7.2 云端推理服务（默认合并 V7 `checkpoint-epoch4` BF16 LoRA 演出台本脑，可选同时挂载原生未合并 `Qwen4-35B-A3B` 编剧脑）** 的云端一键启动脚本，向本地 `mimo-short-video-director` 暴露标准 OpenAI 兼容 SSE 流式接口（`/v1/chat/completions`）。本地导演台配置 `GEMINI_API_KEY` 时默认使用 `qwen4-director-v7-gemini4-hybrid`（Stage-1 走 Gemini 4 + Stage-2 走本云端 V7 LoRA 服务），详见 [V7.2 接入说明](../../docs/qwen4-director-v7-integration-2026-12-12.md)。
 
 ## 1. 本地权重备份位置
 

@@ -17,7 +17,7 @@
 
 这些文件只用于本机排查，不是 Production Lineage Artifact、业务事实来源、恢复数据或导出包内容；应以正常工作流结果判断是否签发 Artifact。运行记录被 `.gitignore` 排除，禁止提交到 Git。记录不会保存完整 Story/Animation Plan、API Key、HTTP Header、Cookie、Data URL 或 Base64 媒体。
 
-默认目录可通过服务端环境变量 `PARTIAL_REPAIR_DEBUG_DIR` 覆盖。Debug 写入失败只会输出脱敏警告，不会改变原本的纠错成功或失败结论。
+默认目录可通过服务端环境变量 `PARTIAL_REPAIR_DEBUG_DIR` 覆盖。带可信页面工作区归属（`browserWorkspaceId`）的 Durable Task 会把运行期 Debug（局部纠错、模型输出、动画 Prompt 抓取）写入该 Run 自己的 `debug/` 子目录，随页面工作区到期一并清理；无工作区归属的 CLI 或直接调用才落在本根目录 `debug/` 下。Debug 写入失败只会输出脱敏警告，不会改变原本的纠错成功或失败结论。本机留存的 `debug/` 历史输出可供 `scripts/output-degeneration-replay.mjs` 离线回放复读检测（新克隆仓库默认无此本地数据）。
 
 每个文件默认最多 256 KiB；超限 JSON 只保留原始字节数和 SHA-256，超限 Prompt 会按 UTF-8 边界截断并附摘要。当前不会自动删除历史 session，需要释放空间时可以手工删除 `partial-repairs/` 下已完成的时间戳目录。
 

@@ -327,7 +327,7 @@ Phase 1.1 已确认的三个边界：
 
 - [ ] **T05 父任务：异步 Provider 任务恢复与队列全部通过验收**
 
-当前基线（2026-09-01，**不计为 T05 完成**）：已实现单 Node、本地文件状态的 Durable Task v1。浏览器刷新/HTTP 断线可重新 attach 同一进程内 Runner；有真实 queued 状态、分池并发、无进展 watchdog、冻结 lineage、目标 claim、usage 和 restart reconciliation。Node 重启后不能接管 provider，未完成任务只会标 `interrupted` 且不会自动重调。当前没有持久 provider task ID、provider query/resume/cancel、lease、多 worker、正式 batch queue 或 orphan quarantine，因此下列 T05 子项与父项全部继续保持未勾选。
+当前基线（2026-09-01 建立，2026-12 补充现状，**仍不计为 T05 整体完成**）：已实现单 Node、本地文件状态的 Durable Task v1。浏览器刷新/HTTP 断线可重新 attach 同一进程内 Runner；有真实 queued 状态、分池并发、无进展 watchdog、冻结 lineage、目标 claim、usage 和 restart reconciliation。分镜画布中的特定平台已接入单供应商级的远端任务跟踪——`LibTV`（`src/libtv-media.js`）支持记录远端任务 ID、状态查询、结果重新获取与远端任务取消，`Lovart`（`src/lovart-media.js`）支持按原项目/任务恢复结果与有效报价；但其余通用供应商在 Node 重启后仍不能接管远端任务（未完成任务标 `interrupted` 且不自动重调），且跨供应商统一的持久 Attempt、lease、多 worker、正式 batch queue 与 orphan quarantine 尚未实现，因此下列 T05 子项与父项全部继续保持未勾选。
 
 依赖：T04。
 

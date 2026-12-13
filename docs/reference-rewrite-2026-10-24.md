@@ -1,6 +1,6 @@
 # 参考片仿写接进 AI 导演（2026-10-24）
 
-> 状态：代码与自动化测试完成（全量 1774 个通过），第二版的真实整条运行见第 8 节；未提交。分支 `feat/reference-rewrite`。
+> 状态：已合入主线并持续运行。以下保留 2026-10-24 接入时的契约与实测记录；2026-11-22 起 `referenceRewrite`（主题变体）除默认 Claude（Opus 5.5 `xhigh`）与 MiMo 外，还支持显式切换 Gemini（有原视频直传时优先发原生视频与原视频提示词，否则退回接触表）。
 > 第一版（84c0c16）把它做成参考视频入口的独立按钮：写四稿 → 选一稿填进「从剧情开始 · 粘贴完整故事」。用户看过后指出理解错了：去配乐与转写要放在参考片分析之前，仿写就是 AI 导演的「主题变体」这一步。本文按第二版写；第一版的回放与页面实测数据留在第 7 节，提示词只有「设定创作宇宙」那段不同。
 
 ## 1. 为什么要有这一步
@@ -35,7 +35,7 @@
 | 主题变体 `theme_variants_script/1.0` | `runScriptVariants`：`buildContactSheets` 从副本现切接触表（每秒 2 帧、>120 秒 1 帧、6×4）→ `workflow.createScriptVariants`（先验签角色边界；coordinator 最多 2 次、重试只发诊断）→ `sealScriptThemeVariants` 发 id 与 format | 剧本卡、`variant:<id>`、完整剧情、导演助手、「+N」 | `ensureReferenceRewriteContract`：恰好 N 篇、键齐全、非空、标题不重复、「标题＋剧本」≤5000 字、剧本里写出签发的角色名（`SCRIPT_VARIANT_PROTAGONIST_NAME_MISSING`）；`ensureScriptVariant` 在读路径上复核选中的那篇 | `src/reference-rewrite-prompts.js`（golden 锁定） | `test/reference-rewrite-contract.test.js`、`test/reference-rewrite-workflow.test.js` |
 | 按剧本拆场 | `createFullStory` 见 `variant.format === "script"`：`variantScriptSceneScriptPrompt`、`SCRIPT_VARIANT_SYSTEM_PROMPT`，`selectedVariantId` 写成这篇的编号 | 4.0 分镜（锁台词）、台词核对、一句话修改 | 签发校验与视频版同一条（`validateFullStoryForSigning`），角色边界按参考视频那一版验签 | 在 `storySceneScriptPrompt` 输出上逐字锚点替换（golden 锁定），剧情入口那份不动 | `test/script-variants.test.js` |
 | 旧格式才有的工具 | 展开前体检、候选评审、命题修订、剧情体检、按问题修改 | — | 遇到剧本格式 `SCRIPT_VARIANT_NOT_SUPPORTED`，不调模型 | — | `test/script-variants.test.js` |
-| Claude 收图 | `src/claude-client.js` `buildClaudeRequestBody` 的 `frames` → `[image…, text]`；`overrides.effort` 优先于全局 | 只有主题变体传 `frames` | data URL 只收 jpeg/png/gif/webp 的 base64，否则 `MODEL_MEDIA_INVALID`；不传 frames 时请求体逐字不变 | — | `test/claude-client.test.js` |
+| Claude 收图 | `src/claude-client.js` `buildClaudeRequestBody` 的 `frames` → `[image…, text]`；`overrides.effort` 优先于全局 | 参考片生产流水线中只有主题变体传 `frames`（独立的故事规划对话另支持作者附图/抽帧） | data URL 只收 jpeg/png/gif/webp 的 base64，否则 `MODEL_MEDIA_INVALID`；不传 frames 时请求体逐字不变 | — | `test/claude-client.test.js` |
 
 `themeVariants`（剧本格式）的内容：`schemaVersion`、`original`（原片拆解：概要、台词表、好看在哪；只展示，不是事实来源）、`variants[{id, format, title, direction, summary, script}]`、`materials`（帧率、帧数、张数、时长、实际用的剧情时长目标）、`model`（provider、model、effort、调用次数、被拦次数）。接触表图片不入库；Task Store 照旧不存提示词与图片。3.0 测试包不校验 themeVariants 内容，剧本格式照原样带走；包里不带 `sourceTranscript`。
 

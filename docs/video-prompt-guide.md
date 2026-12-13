@@ -1,6 +1,8 @@
 # 视频提示词书写攻略
 
-本文只从 [`notes/raw-examples.md`](../notes/raw-examples.md) 中归纳有教程实例支撑的写法。模板中的方括号表示可替换字段；教程没有明确说明适用模型时，一律标为“未说明”，不把示例自行外推到可灵、即梦、Veo 或 Sora。
+> **当前项目单镜提示词分流说明**：4.0 分镜的单镜提示词（`src/storyboard-prompts.js`）按所选视频模型自动分流为三套规范：① **通用中文规范**（`Seedance`、`MetaAI`、`LibTV`、`Lovart` 等默认分支，基于下文方法论与已签发分镜生成，不手写 `@图片N`，素材编号由服务端清单按登记名绑定）；② **MiniMax H3 / 本地 H3 规范**（三段式英文多模态 + `<d>[Language] ...</d>` 对白标签，详见 [minimax-h3-prompt-and-audio-drive.md](minimax-h3-prompt-and-audio-drive.md)）；③ **Google 视频规范**（`GeminiOmni` / `Veo` 时间戳与正向道具写法，详见 [gemini-omni-shot-video.md](gemini-omni-shot-video.md) 与 [veo-shot-video.md](veo-shot-video.md)）。
+
+本文归纳有教程实例支撑的通用视频提示词写法。模板中的方括号表示可替换字段；教程没有明确说明适用模型时，一律标为“未说明”，不把示例自行外推到未验证的模型。
 
 ## 一、字段记法
 
