@@ -38,3 +38,9 @@ frames/
 # 人工评分记录（问卷原始回答与评分结果）。它们是一次性的调查数据，不是仓库事实来源；
 # 评分方法论本身在 scripts/story-quality-evaluation.mjs 与其 fixture 里，那部分是跟踪的。
 评分系统/
+
+# 本地生成的输出目录、新增离线实验/微调权重备份及 Python 缓存（已跟踪的历史基准报告不受 /reports/* 影响）。
+/outputs/
+/reports/*
+__pycache__/
+*.py[cod]
