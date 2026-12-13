@@ -1,5 +1,5 @@
 // 时长预算行与 storyboard-contract.js 的硬闸门共用同一份常量。
-// 提示词里再写一遍字面量必然漂移，模型会被要求做 A、却按 B 被拒（已删除的分镜定向修订记过这个教训，见历史文档 docs/animation-plan-revision-实施计划.md）。
+// 提示词里再写一遍字面量必然漂移，模型会被要求做 A、却按 B 被拒（已删除的分镜定向修订记过这个教训，归档见 docs/animation-storyboard-implementation-2026-09-21.md）。
 import { DIRECT_SHOT_MAX_DURATION_SECONDS, DIRECT_SHOT_MIN_DURATION_SECONDS } from "./shot-duration-limits.js";
 import { replaceExactlyOnce } from "./prompt-anchors.js";
 import { styleBiblePromptInput } from "./director-plan-style-bibles.js";
@@ -269,7 +269,7 @@ ${seriesShotRule(input)}${artStyleShotRule(input)}只输出 {"videoPrompt":"完�
 // 全集推翻或修正了第 1 集的几条（节奏、单人近景给谁、开场不必都是空镜、撞倒怎么省、出画留多久），
 // 并补上换天空镜组、无声物件空镜跳时间、同构图重复、揭底镜无声、冷场、对话主镜头、真心话、人声位置
 // 与「不放人声的地方」。只换创作写法；「不能丢的约束」与提交前自检逐字沿用 10-19 版。
-// 依据与回放见 docs/storyboard-style-full-series-2026-10-20.md（10-19 版见 docs/storyboard-style-2026-10-19.md）。
+// 依据与回放见 docs/storyboard-style-full-series-2026-10-20.md。
 // 人声写进 soundDesign、不写进 dialogue：锁台词的 Run 也能加，也不会给只出人声的角色附参考样音。
 // 「近景表情」一节 2026-10-26 加入：《借伞》剧本写「眼睛眯成一条缝，嘴抿得紧紧的」，一路照抄到视频模型，
 // 成片画成生气、像在忍着哭的脸；按参考视频里那种睁着眼、认真带一点笑的写法重出才对。

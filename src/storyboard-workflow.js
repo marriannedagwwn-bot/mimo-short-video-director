@@ -64,7 +64,7 @@ export async function storyboardInput(workflow, input, telemetry = null, onStep 
 }
 
 // 允许第一次做错：预算固定 2 次 provider 调用，第二次仍被拦即 fail closed。**禁止第三次。**
-// 依据是 AGENTS.md §2.12b ⑦ 与 docs/animation-plan-review-落地方案.md §4 的实测定论：
+// 依据是 AGENTS.md §2.12b ⑦ 与 docs/animation-storyboard-implementation-2026-09-21.md 的实测定论：
 // 事前在提示词里定规矩没用（三次加码都没用），事后拿诊断打回去重做有用。
 // 传输中断同样吃这 2 次预算——实测失败率约三分之一，其中一类是几秒就断、一个 token 都没烧。
 const STORYBOARD_PROVIDER_CALL_BUDGET = 2;

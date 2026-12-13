@@ -10,7 +10,7 @@
 // 不该承受那个代价（与原来的角色表情规则同一理由）。
 //
 // 起因：4.0 分镜此前没有任何画风，角色参考图提示词里也就没有，固定角色写「八岁女孩……」时
-// 即梦出了写实照片，Seedance 2.0 把它当真人拒收（docs/待解决项.md 第 17 条）。
+// 即梦出了写实照片，Seedance 2.0 把它当真人拒收（docs/agent-guide/storyboard.md「角色画风」）。
 
 // 浏览器侧的存档 key。独立于 directorProfile（那是 creatorProfile 的存档）。
 export const CHARACTER_ART_STYLE_STORAGE_KEY = "directorCharacterArtStyle";
