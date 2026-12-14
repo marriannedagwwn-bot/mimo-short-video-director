@@ -105,3 +105,7 @@ npm run run:video -- ./reference.mp4 \
 ```
 
 `--require-mimo` 要求 MiMo 可连接且所选模型可用。完整参数见 [CLI 实现](src/run-video-command.js)。
+
+## 许可证
+
+本项目采用 [MIT 许可证](LICENSE) 开源。
