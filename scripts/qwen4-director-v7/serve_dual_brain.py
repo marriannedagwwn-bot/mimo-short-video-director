@@ -220,36 +220,54 @@ class Int8GpuQwen4Experts(nn.Module):
     with zero-sync batched `torch.bmm` decode fast-path (dequantizes only the 8 active experts per token).
     """
 
-    def __init__(self, orig_experts: nn.Module) -> None:
+    def __init__(self, orig_experts: nn.Module, target_device: torch.device | None = None) -> None:
         super().__init__()
         self.num_experts = int(orig_experts.num_experts)
         self.hidden_dim = int(orig_experts.hidden_dim)
         self.intermediate_dim = int(orig_experts.intermediate_dim)
         self.act_fn = orig_experts.act_fn
 
-        gu_q, gu_s = self._quantize_3d_per_row(orig_experts.gate_up_proj.data)
-        dn_q, dn_s = self._quantize_3d_per_row(orig_experts.down_proj.data)
+        dev = target_device or orig_experts.gate_up_proj.data.device
+        # Evict BF16 tensors (~1.61 GB/layer) to CPU RAM before allocating INT8 GPU buffers
+        # so PyTorch CUDA caching-allocator fragmentation never spikes above initial 70.1 GB load on 80GB A100.
+        gu_cpu = orig_experts.gate_up_proj.data.to("cpu", copy=True)
+        dn_cpu = orig_experts.down_proj.data.to("cpu", copy=True)
+        orig_experts.gate_up_proj = nn.Parameter(torch.empty(0), requires_grad=False)
+        orig_experts.down_proj = nn.Parameter(torch.empty(0), requires_grad=False)
+        if dev.type == "cuda":
+            torch.cuda.empty_cache()
+
+        gu_q, gu_s = self._quantize_3d_per_row(gu_cpu, target_device=dev)
+        del gu_cpu
+        dn_q, dn_s = self._quantize_3d_per_row(dn_cpu, target_device=dev)
+        del dn_cpu
+        if dev.type == "cuda":
+            torch.cuda.empty_cache()
         self.register_buffer("gate_up_q", gu_q)
         self.register_buffer("gate_up_scale", gu_s)
         self.register_buffer("down_q", dn_q)
         self.register_buffer("down_scale", dn_s)
 
     @staticmethod
-    def _quantize_3d_per_row(weight: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        # Quantize expert-chunks of 32 at a time on GPU so peak scratch VRAM is < 260 MB
+    def _quantize_3d_per_row(
+        weight: torch.Tensor,
+        target_device: torch.device | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        # Quantize expert-chunks of 32 at a time on target_device so peak scratch VRAM is < 270 MB
         num_e, out_dim, in_dim = weight.shape
-        dev = weight.device
+        dev = target_device or weight.device
         q_out = torch.empty((num_e, out_dim, in_dim), dtype=torch.int8, device=dev)
         s_out = torch.empty((num_e, out_dim, 1), dtype=torch.bfloat16, device=dev)
         step = 32
         with torch.no_grad():
             for s in range(0, num_e, step):
                 e = min(num_e, s + step)
-                w_f = weight[s:e].float()
+                w_f = weight[s:e].to(device=dev, dtype=torch.float32)
                 amax = w_f.abs().amax(dim=-1, keepdim=True).clamp_min(1e-8)
                 sc = (amax / 127.0).to(torch.bfloat16)
                 q_out[s:e] = torch.clamp(torch.round(w_f / sc.float()), -127, 127).to(torch.int8)
                 s_out[s:e] = sc
+                del w_f
         return q_out, s_out
 
     def forward(
@@ -370,11 +388,12 @@ def convert_model_to_int8_full_gpu(model: torch.nn.Module, target_device: str = 
     for idx, layer in enumerate(layers):
         if hasattr(layer, "mlp") and hasattr(layer.mlp, "experts"):
             old_experts = layer.mlp.experts
-            layer.mlp.experts = Int8GpuQwen4Experts(old_experts)
+            layer.mlp.experts = Int8GpuQwen4Experts(old_experts, target_device=dev)
             del old_experts
-            if (idx + 1) % 8 == 0 or idx + 1 == len(layers):
+            if dev.type == "cuda":
                 torch.cuda.empty_cache()
-                vram_now = torch.cuda.memory_allocated() / 1e9
+            if (idx + 1) % 8 == 0 or idx + 1 == len(layers):
+                vram_now = torch.cuda.memory_allocated() / 1e9 if dev.type == "cuda" else 0.0
                 print(f"  MoE layer {idx + 1}/{len(layers)} -> GPU VRAM={vram_now:.2f} GB", flush=True)
 
     gc.collect()

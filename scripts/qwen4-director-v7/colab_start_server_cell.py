@@ -236,10 +236,13 @@ def ensure_python_packages():
     torch_pin = 'torch==' + importlib.metadata.version('torch')
     subprocess.run(pip + [torch_pin, 'transformers==5.27.1', 'xgrammar', 'peft', 'accelerate',
                           'safetensors', 'huggingface_hub'], check=True)
-    for extra in ('flash-linear-attention', 'causal-conv1d'):
-        result = subprocess.run(pip + ['--only-binary=:all:', torch_pin, extra])
+    for extra in ('fla-core', 'flash-linear-attention'):
+        result = subprocess.run(pip + [torch_pin, extra])
         if result.returncode:
             print(f'Optional acceleration unavailable: {extra}', flush=True)
+    result = subprocess.run(pip + ['--only-binary=:all:', torch_pin, 'causal-conv1d'])
+    if result.returncode:
+        print('Optional acceleration unavailable: causal-conv1d', flush=True)
     subprocess.run([sys.executable, '-c',
                     'import xgrammar, peft, accelerate, safetensors, transformers; '
                     'from transformers import AutoProcessor, Qwen4MoeForCausalLM; '
