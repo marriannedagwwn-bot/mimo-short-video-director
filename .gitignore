@@ -15,7 +15,9 @@ runtime/demo-runs-browser-workspaces/
 runtime/demo-runs-browser-workspaces-cleanup/
 runtime/production-runs-browser-workspaces/
 runtime/production-runs-browser-workspaces-cleanup/
+runtime/local-qwen3-14b-v7/
 runtime/*.log
+models/
 frames/
 
 # Large local reference videos; keep them out of Git/Codex workspace snapshots.

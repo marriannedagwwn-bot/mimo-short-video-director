@@ -26,6 +26,7 @@
 云端推理脚本与私有权重归档说明位于 [scripts/qwen4-director-v7/README.md](../scripts/qwen4-director-v7/README.md)：
 - **Colab A100 80GB 临时隧道**：运行 `scripts/qwen4-director-v7/colab_start_server_cell.py`（或带 V7 权重的私有单文件启动器，自动管理加载与 `cloudflared` 隧道）。
 - **AutoDL / RunPod 常驻服务**：运行 `scripts/qwen4-director-v7/vllm_start.sh`（支持 `MODE=ple80` 单卡 80GB 或 `MODE=vllm` 多 LoRA 常驻）。
+- **Stage-2 蒸馏至本机 `Qwen3-14B Q4_K_M`（Apple M4 16GB 离线运行）**：参见 [scripts/qwen3-14b-v7-distill/README.md](../scripts/qwen3-14b-v7-distill/README.md)，混合双脑下保持 Stage-1 走 Gemini 4，将 `DIRECTOR_V7_BASE_URL` 指向本机 `llama-server` 即可。
 
 本地 `.env` 配置项：
 ```dotenv
