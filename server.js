@@ -34,7 +34,7 @@ import { GeminiImageClient, GeminiImageConfigError, GeminiImageProviderError } f
 import { isMediaOutputAspectRatio } from "./public/animation-plan-settings.js";
 import { LOCAL_FLUX_MODEL, IMAGE_GENERATION_PROVIDERS, GEMINI_IMAGE_SUPPORTED_ASPECT_RATIOS, CANVAS_IMAGE_RATIOS, canvasGeminiImageSizes, geminiImageAspectRatioFromSize, jimengCanvasDimensions, normalizeImageGenerationProvider } from "./public/gemini-image-models.js";
 import { lovartImageClient, lovartQuotes, decideLovartQuote, recoverLovartShotVideo } from "./src/lovart-media.js";
-import { authorizeLovartGeneration, lovartConnection, canvasAccountStatus, connectLovartAccount, disconnectCanvasAccount, finishLibTvLogin, libTvCatalog, libTvImageFormats, libTvVideoResolutions, localLibTvRequest, startLibTvLogin, switchCanvasAccount } from "./src/libtv-connection.js";
+import { authorizeLovartGeneration, lovartConnection, canvasAccountStatus, connectLovartAccount, disconnectCanvasAccount, useLibTvDirectOnly, libTvDirectAction, libTvCatalog, libTvImageFormats, libTvVideoResolutions, localLibTvRequest, switchCanvasAccount } from "./src/libtv-connection.js";
 import { cancelLibTvTask, libTvImageClient, recoverLibTvShotVideo } from "./src/libtv-media.js";
 import { WorkflowService } from "./src/workflow.js";
 import { DirectorPlanGeminiSessions } from "./src/director-plan-gemini-session.js";
@@ -255,6 +255,7 @@ const jimengClient = config.jimeng.enabled ? new JimengImageClient(config.jimeng
 const geminiImageClient = config.geminiImage.enabled ? new GeminiImageClient(config.geminiImage) : null;
 const localFluxClient = createLocalFluxClient();
 const defaultImageProvider = resolveDefaultImageProvider(config);
+useLibTvDirectOnly();
 const defaultImageModel = defaultImageProvider === "Lovart" ? "" : defaultImageProvider === "LocalFlux" ? LOCAL_FLUX_MODEL : defaultImageProvider === "LibTV" ? "lib-image-2" : defaultImageProvider === "GeminiImage" ? config.geminiImage.model : config.jimeng.model;
 const envStageDefaults = buildStageDefaults(config, { mimoClient, qwenClient });
 const clients = {
@@ -2759,9 +2760,10 @@ const server = http.createServer(async (request, response) => {
     if (url.pathname.startsWith("/api/libtv/")) {
       if (!localLibTvRequest(request)) return json(response, 403, { error: "请在本机打开导演项目连接 LibTV。" });
       response.setHeader("Cache-Control", "no-store");
-      if (url.pathname === "/api/libtv/connect" && request.method === "POST") {
-        const {version} = await readJson(request, {limit:1024});
-        return json(response, 200, { url: await startLibTvLogin(request.socket.localPort, version) });
+      if (url.pathname.startsWith("/api/libtv/direct/") && request.method === "POST") {
+        if (!request.headers["content-type"]?.startsWith("application/json")) return json(response,415,{error:"需要 JSON 请求。"});
+        const action = url.pathname.slice("/api/libtv/direct/".length);
+        return json(response,200,await libTvDirectAction(action,await readJson(request,{limit:16384})));
       }
       if (url.pathname === "/api/libtv/status" && request.method === "GET") return json(response, 200, await libTvCatalog());
       if (url.pathname === "/api/libtv/image-formats" && request.method === "GET") {
@@ -2769,12 +2771,6 @@ const server = http.createServer(async (request, response) => {
       }
       if (url.pathname === "/api/libtv/video-resolutions" && request.method === "GET") {
         return json(response, 200, await libTvVideoResolutions(url.searchParams.get("model")));
-      }
-      if (url.pathname === "/api/libtv/callback" && request.method === "GET") {
-        response.setHeader("Referrer-Policy", "no-referrer");
-        await finishLibTvLogin(url.searchParams);
-        response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-        return response.end("<meta charset=utf-8><title>LibTV 已连接</title><p>LibTV 已连接，可以关闭此页并返回 MiMo 短视频导演。</p>");
       }
       return json(response, 404, { error: "接口不存在" });
     }
@@ -4365,8 +4361,8 @@ async function recoverProviderShotVideoRoute(body, provider) {
   try {
     const recovered = provider === "Lovart"
       ? await recoverLovartShotVideo({accountVersion:body.accountVersion, progress:targetTask.progress, model:modelName, outputPathForCandidate})
-      : await recoverLibTvShotVideo({runId, projectId:targetTask.progress?.libTvProjectId, taskId:targetTask.taskId,
-        shotId, candidateCount:1, outputPathForCandidate});
+        : await recoverLibTvShotVideo({runId, projectId:targetTask.progress?.libTvProjectId, taskId:targetTask.taskId,
+          shotId, candidateCount:targetTask.progress?.libTvProjectId?.startsWith("direct-") ? targetTask.progress?.candidateCount : 1, outputPathForCandidate});
     const aspectRatio = productionMedia.planAspectRatio || "16:9";
     const generatedAt = new Date().toISOString();
     const videos = [];

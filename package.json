@@ -19,6 +19,7 @@
     "@modelcontextprotocol/sdk": "1.32.2",
     "ajv": "^8.20.0",
     "formidable": "3.5.4",
+    "qrcode-generator": "2.0.4",
     "undici": "7.30.1"
   }
 }

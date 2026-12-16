@@ -173,7 +173,7 @@ export function resolveShotVideoSetting(input = {}, env = process.env) {
 export function shotVideoRuntimeConfig(provider, env = process.env, requestedModel = "") {
   const normalized = normalizeShotVideoProvider(provider);
   if (normalized === "Lovart") return {provider:normalized, model:clean(requestedModel), endpoint:"https://lgw.lovart.ai/v1/openapi", pollTimeoutMs:1200000};
-  if (normalized === "LibTV") return { provider: normalized, model: clean(requestedModel) || "star-video2-mini", endpoint: "https://mcp.liblib.tv/mcp", pollTimeoutMs: 20 * 60000 };
+  if (normalized === "LibTV") return { provider: normalized, model: clean(requestedModel) || "star-video2-mini", endpoint: "https://api.liblib.tv/api/task/generation/create", pollTimeoutMs: 20 * 60000 };
   if (normalized === "MetaAI") {
     return { provider: normalized, model: clean(requestedModel) || META_VIDEO_MODEL, endpoint: META_VIDEO_ENDPOINT, localKeyConfigured: existsSync(META_VIDEO_KEY_FILE), pollTimeoutMs: 17 * 60000 };
   }

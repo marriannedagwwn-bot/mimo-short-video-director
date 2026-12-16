@@ -3,7 +3,14 @@ const installHint = "请在此 Chrome 的扩展程序中加载或重新加载 to
 
 export function queryLibTvCredits(account, spec) {
   if (!account) return Promise.reject(Error("请先在画布右上角登录 LibTV。"));
-  return canvasExtensionRequest({action:"libtv-credits", account, spec});
+  if (account.direct) return fetch("/api/libtv/direct/quote",{
+    method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({version:account.version,spec})
+  }).then(async response=>{
+    const data = await response.json();
+    if (!response.ok) throw Error(data.error?.message || data.error || "LibTV 直连报价失败。");
+    return data;
+  });
+  return Promise.reject(Error("请在画布账号里重新扫码连接 LibTV。"));
 }
 
 export function canvasExtensionRequest(message) {

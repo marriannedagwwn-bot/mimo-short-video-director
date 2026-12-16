@@ -1,3 +1,6 @@
+import qrcode from "qrcode-generator";
+import { modelList, modelFormats } from "./libtv-payload.js";
+import { beginDirect, pollDirect, directPrice } from "./libtv-direct.js";
 import { randomBytes, randomUUID, createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -6,6 +9,12 @@ import { ProductionStateError } from "./production-lineage.js";
 
 import { lovartApi, lovartCatalog, verifyLovartKeys } from "./lovart-api.js";
 
+// The web server opts out of the old SDK, including when opening an old account file.
+let directOnly = false;
+export function useLibTvDirectOnly() { directOnly = true; }
+export async function usesDirectLibTv() {
+  return directOnly || (await credentials())?.mode === "direct";
+}
 const origin = "https://mcp.liblib.tv";
 const resource = origin + "/mcp";
 const scope = "libtv:account:read libtv:project:read libtv:project:write libtv:media:write libtv:task:write";
@@ -51,7 +60,7 @@ function normalizeStore(raw) {
   if (!raw || typeof raw !== "object") return { schemaVersion: 2, activeProvider: null, accounts: { LibTV: null, Lovart: null } };
   if (raw.schemaVersion === 2 && raw.accounts && typeof raw.accounts === "object") {
     const accounts = {
-      LibTV: raw.accounts.LibTV?.accessToken ? raw.accounts.LibTV : null,
+      LibTV: raw.accounts.LibTV?.accessToken || raw.accounts.LibTV?.direct?.token ? raw.accounts.LibTV : null,
       Lovart: raw.accounts.Lovart?.user ? raw.accounts.Lovart : null
     };
     const activeProvider = PROVIDERS.includes(raw.activeProvider) && accounts[raw.activeProvider]
@@ -93,10 +102,10 @@ async function credentials() {
 }
 
 function savedSummary(store) {
-  const libtv = store.accounts.LibTV;
+  const libtv = directOnly && !store.accounts.LibTV?.direct?.token ? null : store.accounts.LibTV;
   const lovart = store.accounts.Lovart;
   return {
-    LibTV: libtv ? { connected: true, account: libtv.account || lastLibTvAccount || "" } : null,
+    LibTV: libtv ? { connected: true, ...(libtv.direct ? {hasDirect:true} : {}), account: ((directOnly || libtv.mode === "direct") && libtv.direct?.account) || libtv.account || lastLibTvAccount || "" } : null,
     Lovart: lovart ? {
       connected: true,
       user: lovart.user,
@@ -113,6 +122,7 @@ async function saveTokens(clientId, tokens, version, oldRefreshToken, newLogin =
     const store = await readStore();
     const prev = store.accounts.LibTV;
     saved = {
+      ...(prev?.direct ? {direct:prev.direct} : {}),
       clientId,
       accessToken: tokens.access_token,
       refreshToken: tokens.refresh_token || oldRefreshToken,
@@ -132,7 +142,7 @@ export async function canvasAccountStatus() {
   const store = await readStore();
   checkVersion(version);
   const saved = savedSummary(store);
-  if (!store.activeProvider) return { version, provider: null, saved };
+  if (!store.activeProvider || (store.activeProvider === "LibTV" && !saved.LibTV)) return { version, provider: null, saved };
   if (store.activeProvider === "Lovart") {
     const stored = store.accounts.Lovart;
     const status = { version, provider: "Lovart", user: stored.user, account: stored.account, saved };
@@ -146,6 +156,9 @@ export async function canvasAccountStatus() {
   try { catalog = await libTvCatalog(); }
   catch (error) { catalog = { connected: false, reason: error.message }; }
   checkVersion(version);
+  const active = store.accounts.LibTV;
+  const modes = {direct:!!active.direct};
+  if (directOnly || active.mode === "direct") return {version,provider:"LibTV",mode:"direct",modes,account:active.direct.account,catalog,saved};
   if (catalog.account) {
     lastLibTvAccount = catalog.account;
     saved.LibTV = { connected: true, account: catalog.account };
@@ -160,7 +173,7 @@ export async function canvasAccountStatus() {
       }, false).catch(() => {});
     }
   }
-  return { version, provider: "LibTV", account: catalog.account || store.accounts.LibTV?.account || "", catalog, saved };
+  return { version, provider: "LibTV", modes, account: catalog.account || store.accounts.LibTV?.account || "", catalog, saved };
 }
 
 export async function switchCanvasAccount({ version, provider }) {
@@ -169,6 +182,7 @@ export async function switchCanvasAccount({ version, provider }) {
   }
   await writeAccount(version, async () => {
     const store = await readStore();
+    if (directOnly && provider === "LibTV" && !store.accounts.LibTV?.direct?.token) throw authError("请扫码连接 LibTV。");
     if (!store.accounts[provider]) {
       throw new ProductionStateError(`尚未连接 ${provider} 账号。`, { httpStatus: 404 });
     }
@@ -305,7 +319,7 @@ async function session({ forceRefresh = false, minTtlMs = 120000 } = {}) {
   const store = await readStore();
   checkVersion(version);
   const s = store.activeProvider === "LibTV" ? store.accounts.LibTV : null;
-  if (!s?.accessToken) throw authError("请先在画布右上角登录 LibTV。");
+  if (s?.mode === "direct" || !s?.accessToken) throw authError("请先在画布右上角登录 LibTV。");
   if (!forceRefresh && s.expiresAt > Date.now() + minTtlMs) return s;
   if (!s.refreshToken) throw authError("LibTV 授权已过期，请重新登录。");
   refreshing ??= postOAuth("/token", { grant_type: "refresh_token", refresh_token: s.refreshToken,
@@ -323,6 +337,7 @@ async function refreshSessionFrom(failedAccessToken) {
   return session({ forceRefresh: true });
 }
 export async function withLibTv(operation, { signal } = {}) {
+  if (directOnly) throw authError("旧版项目订单不能使用直连接口操作，请在官网核对。");
   signal?.throwIfAborted();
   const version = accountVersion;
   const [{ Client }, { StreamableHTTPClientTransport }] = await Promise.all([
@@ -421,7 +436,13 @@ export async function withLibTv(operation, { signal } = {}) {
 }
 export async function libTvCatalog() {
   const version = accountVersion;
-  if (!(await credentials())?.accessToken) return { connected: false, images: [], videos: [] };
+  const saved = await credentials();
+  checkVersion(version);
+  if ((directOnly || saved?.mode === "direct") && saved?.direct?.token) {
+    return {connected:true,canvasRun:true,account:saved.direct.account,
+      billingAccount:{direct:true,user:saved.direct.user,version}, images:modelList("image"), videos:modelList("video")};
+  }
+  if (directOnly || !saved?.accessToken) return { connected: false, images: [], videos: [] };
   checkVersion(version);
   if (cachedCatalog?.until > Date.now()) return cachedCatalog.value;
   loadingCatalog ??= withLibTv(async call => {
@@ -449,6 +470,10 @@ function outputFormats(schema) {
 }
 
 export async function libTvVideoResolutions(model) {
+  if (await usesDirectLibTv()) {
+    const generate=modelFormats("video",model,false), reference=modelFormats("video",model,true);
+    return {generate:generate.flatMap(f=>f.sizes),reference:reference.flatMap(f=>f.sizes),formats:{generate,reference}};
+  }
   if (!model || model.length > 150) throw new ProductionStateError("请选择 LibTV 视频模型。", { httpStatus: 400 });
   const { inputContract } = await withLibTv(call => call("get_model", { model }));
   if (inputContract?.modality !== "video") throw new ProductionStateError("所选模型不支持视频。", { httpStatus: 400 });
@@ -461,6 +486,7 @@ export async function libTvVideoResolutions(model) {
   return result;
 }
 export async function libTvImageFormats(model, reference) {
+  if (await usesDirectLibTv()) return modelFormats("image",model,reference);
   if (!model || model.length > 150) throw new ProductionStateError("请选择 LibTV 图片模型。", { httpStatus: 400 });
   const { inputContract } = await withLibTv(call => call("get_model", { model }));
   if (inputContract?.modality !== "image") throw new ProductionStateError("所选模型不支持生图。", { httpStatus: 400 });
@@ -474,4 +500,46 @@ export function localLibTvRequest(request) {
     const local = new URL("http://" + request.headers.host);
     return localNames.includes(local.hostname) && (!request.headers.origin || request.headers.origin === local.origin);
   } catch { return false; }
+}
+
+export async function directSession(signal) {
+  const version = accountVersion;
+  const store = await readStore();
+  checkVersion(version);
+  const saved = store.accounts.LibTV;
+  if (store.activeProvider !== "LibTV" || (!directOnly && saved?.mode !== "direct") || !saved?.direct?.token)
+    throw authError("请在画布账号中选择 LibTV API 直连。");
+  return {auth:saved.direct,dir:credentialDir(),signal:AbortSignal.any([signal,accountLifetime.signal])};
+}
+
+export async function libTvDirectAction(action,{version,flowId,spec,mode}) {
+  checkVersion(version);
+  if (action === "start") return beginDirect(version);
+  if (action === "quote") {
+    const {auth,signal} = await directSession(AbortSignal.timeout(35000));
+    checkVersion(version);
+    const result = await directPrice(auth,spec,signal);
+    checkVersion(version);
+    return result;
+  }
+  if (action === "cancel") {
+    await pollDirect(version,flowId,true);
+    return {status:"cancelled"};
+  }
+  if (action === "switch" && mode !== "direct") throw Error("LibTV 只支持直连。");
+  if (!["poll","switch"].includes(action)) throw Error("未知直连操作。");
+  const direct = action === "poll" ? await pollDirect(version,flowId,false) : null;
+  if (action === "poll" && !direct) return {status:"pending"};
+  await writeAccount(version,async()=>{
+    const store = await readStore();
+    const saved = store.accounts.LibTV || {};
+    if (direct) saved.direct = direct;
+    if (!saved.direct?.token)
+      throw authError("请先连接所选的 LibTV 账号。");
+    saved.mode = "direct";
+    store.accounts.LibTV = saved;
+    store.activeProvider = "LibTV";
+    await saveStore(store);
+  },true);
+  return {status:"authorized",account:await canvasAccountStatus()};
 }

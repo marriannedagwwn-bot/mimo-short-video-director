@@ -41,6 +41,8 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
     if (!open || !button.isConnected) return;
     const rect = button.getBoundingClientRect();
     popover.style.top = Math.round(rect.bottom + 8) + "px";
+    popover.style.maxHeight = "calc(100dvh - "+Math.round(rect.bottom + 20)+"px)";
+    popover.style.overflowY = "auto";
     popover.style.right = Math.round(Math.max(12, window.innerWidth - rect.right)) + "px";
   }
 
@@ -93,18 +95,14 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
 
   function renderPendingAuth() {
     if (!pendingAuth) return "";
-    const isRelogin = pendingAuth.mode === "relogin";
-    if (pendingAuth.provider === "LibTV") {
-      const msg = isRelogin
-        ? "已打开 LibTV 登录窗，完成新账号授权后自动替换；取消不影响当前账号。"
-        : "请在弹出的 LibTV 窗口完成授权…";
-      return `<div class="sc-acc-auth-progress">
-        <p>${msg}</p>
-        <div class="sc-acc-inline-row">
-          <button type="button" data-auth-cancel>取消</button>
-        </div>
+    if (pendingAuth.provider === "LibTVDirect") {
+      return `<div class="sc-acc-auth-progress" role="status">
+        <p>请用会员微信扫码，确认登录 LibTV。二维码约两分钟有效。</p>
+        <img src="${escapeHtml(pendingAuth.qr)}" width="180" height="180" style="display:block;margin:8px auto" alt="LibTV 微信登录二维码">
+        <div class="sc-acc-inline-row"><button type="button" data-auth-cancel>取消扫码</button></div>
       </div>`;
     }
+    const isRelogin = pendingAuth.mode === "relogin";
     const msg = isRelogin
       ? "请在打开的 Lovart 官网切换并登录新账号，完成后点下方确认；取消不影响当前账号。"
       : "请在打开的 Lovart 官网完成登录，再回到这里点「我已完成登录」。";
@@ -150,7 +148,7 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
           </div>
         </div>
         <div class="sc-acc-choices">
-          ${renderEmptyChoice("LibTV", "连接账号与生成积分")}
+          ${renderEmptyChoice("LibTV", "微信扫码直连 · 支持图片、视频和参考素材")}
           ${renderEmptyChoice("Lovart", "连接官网账号与个人积分")}
         </div>
         ${renderPendingAuth()}
@@ -172,7 +170,7 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
       : (modelCount > 0 ? `${modelCount} 个模型可用` : "已连接");
     const otherDesc = savedOther
       ? [savedOther.account || other, other === "Lovart" && !savedOther.generationAuthorized ? "待填密钥" : "已保存凭证"].filter(Boolean).join(" · ")
-      : (other === "Lovart" ? "连接官网账号与个人积分" : "连接账号与生成积分");
+      : (other === "Lovart" ? "连接官网账号与个人积分" : "微信扫码直连 · 支持图片、视频和参考素材");
 
     const akVal = popover.querySelector("[data-ak]")?.value || "";
     const skVal = popover.querySelector("[data-sk]")?.value || "";
@@ -270,6 +268,7 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
       confirmAction = null;
       if (data.provider !== "Lovart" || data.generationAuthorized) editLovartKeys = false;
     }
+    if (data.provider === "LibTV" && data.mode === "direct") credits = {pending:true};
     current = data;
     onCatalog(data.catalog || {connected:false, images:[], videos:[]}, data.version, data.lovartCatalog, data.generationAuthorized);
     paint();
@@ -313,6 +312,9 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
   }
 
   function cancelPendingAuth(message = "") {
+    if (pendingAuth?.provider === "LibTVDirect") {
+      void accountRequest("/api/libtv/direct/cancel",{version:current.version,flowId:pendingAuth.flowId}).catch(()=>{});
+    }
     attempt++;
     tabId = null;
     pendingAuth = null;
@@ -488,31 +490,26 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
       const isRelogin = Boolean(control.dataset.relogin);
 
       if (loginProvider === "LibTV") {
-        popup = window.open("about:blank", "_blank", "popup,width=640,height=780");
-        if (!popup) throw Error("请允许浏览器打开 LibTV 登录窗口，再重试。");
-        popup.opener = null;
-        const {url} = await accountRequest("/api/libtv/connect", {version:current?.version});
+        if (runningCountFor(current?.provider)) throw Error("请等当前平台生成结束后再切换连接。");
+        const version = current?.version;
+        let result;
+        const started = await accountRequest("/api/libtv/direct/start",{version});
         if (!active()) return;
-        popup.location.replace(url);
-        pendingAuth = {provider:"LibTV", mode:isRelogin ? "relogin" : "connect"};
+        pendingAuth = {provider:"LibTVDirect",flowId:started.flowId,qr:started.qr};
         paint();
-        const until = Date.now() + 600000;
-        const startVersion = current?.version;
-        while (Date.now() < until && active()) {
-          await new Promise(resolve => setTimeout(resolve, 1500));
+        popover.querySelector(".sc-acc-auth-progress")?.scrollIntoView?.({block:"nearest"});
+        while (active() && Date.now()<started.until) {
+          await new Promise(resolve=>setTimeout(resolve,2000));
           if (!active()) return;
-          const data = await accountRequest("/api/canvas-account");
-          if (!active()) return;
-          if (data.provider === "LibTV" && data.version !== startVersion) {
-            pendingAuth = null;
-            adopt(data);
-            notice = isRelogin ? "已更换 LibTV 账号。" : "已连接并切换至 LibTV。";
-            void refreshQuote();
-            return;
-          }
-          if (popup.closed) break;
+          result = await accountRequest("/api/libtv/direct/poll",{version,flowId:started.flowId});
+          if (result.status === "authorized") break;
         }
-        throw Error(isRelogin ? "已取消换号，继续使用原账号。" : "LibTV 授权尚未完成，可以重新连接。");
+        if (!active()) return;
+        if (!result?.account) throw Error("二维码已过期，请重新扫码。");
+        pendingAuth = null;
+        adopt(result.account);
+        notice = "已直连 LibTV。";
+        void refreshQuote();
       } else if (loginProvider === "Lovart") {
         const opened = await canvasExtensionRequest({action:"lovart-open"});
         if (!active()) return;
@@ -554,7 +551,7 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
       }
     } catch (error) {
       if (active()) {
-        if (pendingAuth?.provider === "LibTV") pendingAuth = null;
+        if (pendingAuth?.provider === "LibTVDirect") pendingAuth = null;
         notice = error.message;
       }
     } finally {
@@ -574,7 +571,7 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
 
   let checkingQuotes = false;
   const quoteInterval = window.setInterval(async () => {
-    if (disposed || checkingQuotes || document.hidden || !current?.generationAuthorized || !runId?.()) return;
+    if (disposed || checkingQuotes || document.hidden || current?.provider !== "Lovart" || !current?.generationAuthorized || !runId?.()) return;
     const version = current.version, scope = runId();
     checkingQuotes = true;
     try {

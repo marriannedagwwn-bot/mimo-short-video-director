@@ -4,7 +4,8 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { currentDurableTaskContext, beforeDurableProviderCall } from "./durable-task-context.js";
-import { withLibTv } from "./libtv-connection.js";
+import { stopDirect, directResult } from "./libtv-direct.js";
+import { usesDirectLibTv, directSession, withLibTv } from "./libtv-connection.js";
 import { ProductionStateError } from "./production-lineage.js";
 import { ModelPipelineError } from "./model-errors.js";
 import { geminiImageAspectRatioFromSize } from "../public/gemini-image-models.js";
@@ -375,6 +376,10 @@ async function writeResponseStreamWithProgress(response, outputPath, signal, onP
 export async function cancelLibTvTask(projectId, taskId, { localTaskId = "", shotId = "", candidateIndex = 0 } = {}) {
   const pid = String(projectId || "").trim();
   let tid = String(taskId || "").trim();
+  if (pid.startsWith("direct-")) {
+    if (!tid) return {requested:false,ok:false,error:"未记录远端订单号。"};
+    return stopDirect(await directSession(AbortSignal.timeout(12000)),pid,tid);
+  }
   if (!pid) return { requested: false, ok: false };
   const signal = AbortSignal.timeout(8000);
   if (!tid) {
@@ -426,10 +431,43 @@ function controls(schema, requested) {
   }
   return out;
 }
+async function fetchDirectMedia(result, signal) {
+  const response = await fetch(remoteUrl(result.url),{signal,redirect:"error"});
+  if (!response.ok) throw Error("LibTV 直连素材下载失败，HTTP "+response.status);
+  return response;
+}
+
+async function directImages(request,onEvent,key,signal) {
+  const session = await directSession(signal);
+  const spec = {type:"image",model:request.model,reference:!!(request.referenceImageDataUrl || request.requireReferenceEdit),
+    ratio:isMediaOutputAspectRatio(request.size) ? request.size : geminiImageAspectRatioFromSize(request.size),
+    resolution:request.imageSize};
+  const {model,count,prompt} = request;
+  const assets=[],cache=new Map();
+  if (spec.reference) {
+    const match=/^data:(image\/(?:png|jpeg|webp));base64,(.+)$/isu.exec(request.referenceImageDataUrl || "");
+    if (!match) throw Error("请提供 PNG、JPEG 或 WebP 参考图。");
+    assets.push({mediaType:"image",mimeType:match[1],bytes:Buffer.from(match[2],"base64")});
+  }
+  for (let index=0;index<count;index++) {
+    const result = await directResult(session,{spec,prompt,key:key+"-image-"+index,index,count,assets,cache,assertCurrent:()=>session.signal.throwIfAborted()});
+    const response = await fetchDirectMedia(result,session.signal);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    const mime = bytes.subarray(0,4).equals(Buffer.from([137,80,78,71])) ? "image/png" : bytes[0]===255 && bytes[1]===216
+      ? "image/jpeg" : bytes.toString("ascii",8,12)==="WEBP" ? "image/webp" : "";
+    if (!mime) throw Error("LibTV 直连图片格式无效。");
+    session.signal.throwIfAborted();
+    await onEvent({type:"image_generation.partial_succeeded",provider:"LibTV",model,image_index:index,
+      b64_json:bytes.toString("base64"),mime_type:mime});
+  }
+  await onEvent({type:"image_generation.completed",provider:"LibTV",model});
+}
+
 export const libTvImageClient = {
   async generateImagesStream(request, onEvent) {
     const { key, signal } = execution();
     signal.throwIfAborted();
+    if (await usesDirectLibTv()) return directImages(request,onEvent,key,signal);
     return withLibTv(async callTool => {
       const call = (name, args) => callTool(name, args, { signal });
       signal.throwIfAborted();
@@ -507,6 +545,19 @@ function libTvReferenceFilename(asset) {
 export async function generateLibTvVideo(request, runId, uploaded = new Map(), assertCurrent = async () => {}) {
   const { key, signal } = execution();
   signal.throwIfAborted();
+  if (await usesDirectLibTv()) {
+    const session = await directSession(signal);
+    const {durationSeconds:duration,aspectRatio:ratio,resolution,candidateIndex:index=0,candidateCount:count=1} = request.parameters;
+    const assets = request.inputArtifacts;
+    const durations = type => assets.filter(a=>a.mediaType===type).map(a=>a.durationSeconds);
+    const spec = {type:"video",model:request.model,reference:assets.length>0,duration,ratio,resolution,
+      imageCount:assets.filter(a=>a.mediaType==="image").length,videoDurations:durations("video"),audioDurations:durations("audio")};
+    const result = await directResult(session,{spec,prompt:request.prompt,key:key+"-video-"+index,index,count,assets,cache:uploaded,assertCurrent});
+    await assertCurrent();
+    const response = await fetchDirectMedia(result,session.signal);
+    await writeResponseStreamWithProgress(response,request.outputPath,session.signal);
+    return result.receipt;
+  }
   return withLibTv(async callTool => {
     const call = (name, args, opts = {}) => callTool(name, args, { signal, ...opts });
     signal.throwIfAborted();
@@ -673,6 +724,22 @@ export async function recoverLibTvShotVideo({
   const signal = AbortSignal.timeout(120_000);
   const key = "mimo-" + String(taskId || "").trim();
   const count = Math.max(1, Math.min(4, Math.round(Number(candidateCount) || 1)));
+  if (originalProjectId?.startsWith("direct-")) {
+    const session = await directSession(signal);
+    if (originalProjectId !== "direct-"+session.auth.user) throw Error("请切回原 LibTV 直连账号再获取。");
+    const videos = [];
+    for (let index=0;index<count;index++) {
+      const result = await directResult(session,{spec:{type:"video"},
+        index,count,key:key+"-video-"+index,recover:true});
+      if (!result) continue;
+      const outputPath = outputPathForCandidate(index);
+      const response = await fetchDirectMedia(result,session.signal);
+      await writeResponseStreamWithProgress(response,outputPath,session.signal);
+      videos.push({candidateIndex:index,outputPath,receipt:result.receipt});
+    }
+    if (!videos.length) throw Error("未找到本次直连任务回执。");
+    return {projectId:originalProjectId,videos};
+  }
   return withLibTv(async callTool => {
     const call = async (name, args) => {
       // Only read operations reach this recovery path.

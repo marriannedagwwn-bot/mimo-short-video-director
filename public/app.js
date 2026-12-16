@@ -7948,7 +7948,10 @@ async function cancelShotVideoTaskForCanvas(variantId, shotId) {
     updateShotVideoResult(shotId);
     renderShotVideoModalResults();
     syncShotVideoTaskStatus({ shotId });
-    const remoteNote = response?.remoteCancel?.requested
+    const remoteNote = response?.remoteCancel?.alreadyFinished ? "（官网任务已结束，未撤销扣费）"
+      : response?.remoteCancel?.requested === false && response.remoteCancel.error
+      ? "（仅停止本地等待，官网仍可能生成并扣分）"
+      : response?.remoteCancel?.requested
       ? (response.remoteCancel.ok ? "（已通知 LibTV 取消）" : "（本机已释放，远端取消未确认）")
       : response?.remoteCancel?.stoppedBeforeSubmit
         ? "（已在远端提交前中止）"
@@ -10425,7 +10428,7 @@ function modelOptionsForStage(stage, provider, selectedModel = "", defaultSettin
   if (!providerAllowedForStage(provider, key)) return [];
   const catalog = modelCatalogFor(provider, key);
   if (provider === "Lovart") return catalog;
-  if (provider === "LibTV") return uniqueModels([selectedModel, ...catalog]);
+  if (provider === "LibTV") return catalog;
   const providerModels = Array.isArray(state.providers?.[provider]?.modelIds) ? state.providers[provider].modelIds : [];
   const candidates = [
     selectedModel,
