@@ -13,9 +13,11 @@ import {
   DIRECTOR_V7_PROVIDER,
   DIRECTOR_V7_UI_MODEL,
   buildDirectorV7LibraryBundle,
+  buildStage2ScopedAuthorityBlock,
   lintDirectorV7Script,
   lintDirectorV7TopicCandidate,
-  parseDirectorV7Screenplay
+  parseDirectorV7Screenplay,
+  stripStage1PromptMetaTags
 } from "../src/director-v7-client.js";
 import { buildPlanStateFromTopic } from "../public/director-plan-state.js";
 import { WorkflowService } from "../src/workflow.js";
@@ -849,6 +851,7 @@ test("DirectorV7 throws explicit ModelPipelineError instead of masking failure w
         }),
       (err) => err instanceof ModelPipelineError && err.code === "STAGE_CONTRACT_EXHAUSTED"
     );
+    assert.equal(mockServer.requests.length, 3, "Stage-2 should retry up to 3 attempts before failing closed");
   } finally {
     await mockServer.close();
     library.db?.close();
@@ -1036,7 +1039,10 @@ test("Hybrid cross-stage prompts eliminate 2-3 person turn conflict, reconstruct
     });
     const turnCall = geminiPrompts.find((p) => p.schemaName === "director_v7_stage1_turn");
     assert.ok(turnCall, "Hybrid turn should call Gemini with director_v7_stage1_turn schema");
-    assert.match(turnCall.systemPrompt, /至少 4 名角色/u);
+    assert.match(turnCall.systemPrompt, /2–4 名角色/u);
+    assert.match(turnCall.systemPrompt, /五种轮换喜剧骨架/u);
+    assert.match(turnCall.systemPrompt, /严禁编造「高频率肌肉热身」/u);
+    assert.doesNotMatch(turnCall.systemPrompt, /至少 4 名角色/u);
     assert.match(turnCall.prompt, /"reply":/u, "Prompt itself must specify explicit JSON keys because GeminiClient only sets responseMimeType=application/json");
     assert.match(turnCall.prompt, /"fourBeats":/u);
     assert.doesNotMatch(turnCall.systemPrompt, /2–3 位核心人物/u);
@@ -1144,6 +1150,838 @@ test("Hybrid turn replays missing-reply JSON key failure sample and recovers via
     assert.equal(res.planTurn.planState.beatPreview.length, 4);
     assert.match(res.planTurn.reply, /逗猫棒/u);
   } finally {
+    library.db?.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+// 2026-12-14 真实线上哥伦比娅失败样本原样回放（6 场碎切 + 漏掉「不准离开椅子」规矩载体 + 爱诺客厅→厨房→客厅瞬移 + 跨集照搬 ep03 菲林斯「今天的参观到此为止吧」）
+const COLUMBINA_REAL_FAILURE_SCREENPLAY = `**1　内　客厅　夜　（0–20 秒）**
+
+近景，木桌上摆着一盘刚裱好奶油的草莓蛋糕，旁边坐着乖巧的哥伦比娅。菈乌玛站在桌前，神情严肃地按住哥伦比娅的双肩。
+
+> 菈乌玛：草莓蛋糕要等奶油定型之后才能动哦。
+
+哥伦比娅眨眨眼，乖巧点头。
+
+> 哥伦比娅：嗯。
+
+> 菈乌玛：记住了吗？
+
+> 哥伦比娅：记住了。
+
+菈乌玛松手，转身走向画面右侧。
+
+> 菈乌玛：我去找找伊涅芙，回来再陪你玩。
+
+菈乌玛走后，哥伦比娅低头盯着蛋糕，头顶弹出极简思考气泡：左边画一把木椅，中间画一条虚线连接哥伦比娅的屁股，右边画木椅直接贴在屁股上。
+
+> 哥伦比娅：嗯……
+
+哥伦比娅起身，双手牢牢扣住木椅两侧扶手，像背龟壳一样把椅子顶在屁股上，撅着屁股一步一步蹭向餐桌。
+
+**2　内　客厅　夜　（20–45 秒）**
+
+客厅全景。哥伦比娅正背着木椅慢慢挪到餐桌旁，刚把椅腿落地，左侧半开的窗户传来动静。爱诺扒着窗框探出脑袋，两眼放光。
+
+> 爱诺：哥伦比娅，帮我拿一下桌上的草莓蛋糕好不好？
+
+哥伦比娅回头愣住，头顶冒出白色问号气泡。
+
+> 哥伦比娅：嗯？
+
+爱诺咧嘴一笑，翻身钻进窗户，轻手轻脚绕到哥伦比娅背后，双手抵住木椅靠背猛地一推。
+
+> 爱诺：嘿嘿嘿。
+
+木椅滑过地板发出摩擦声，哥伦比娅双脚悬空蹬了两下，整个人连同背上的椅子被一路推到蛋糕盘前。
+
+**3　内　厨房　夜　（45–52 秒）**
+
+厨房内，伊涅芙拿着平板认真记录，爱诺从画面左侧探头进来。
+
+> 伊涅芙：根据统计，年幼的人类平均每五分钟就会提出一个问题，但其中只有百分之二是在询问知识。
+
+> 爱诺：嗯嗯，那剩下百分之九十八呢？
+
+> 伊涅芙：百分之九十八都是在要求陪伴。
+
+爱诺眼睛一亮，转身跑出画面。伊涅芙刚要继续往下念，鼻子抽动了一下，眼神突然凝固。
+
+> 伊涅芙：诶？不对……
+
+**4　内　客厅　夜　（52–68 秒）**
+
+客厅餐桌旁，爱诺举着叉子喂哥伦比娅。哥伦比娅张嘴咬下叉子上的草莓，爱诺顺势把整个顶层大草莓塞进她嘴里。哥伦比娅鼓着腮帮子，头顶冒出金色星星气泡，幸福眯眼咀嚼。
+
+走廊视角，菲林斯端着一杯红茶缓缓推开房门，正好目睹这一幕，停下脚步微微挑眉。
+
+> 菲林斯：嗯？
+
+切回厨房，伊涅芙满脸震惊，鼻尖飘着草莓香气，急匆匆冲向门口。
+
+**5　内　厨房　夜　（68–73 秒）**
+
+厨房内，菈乌玛站在灶台前，双手合十放在胸前，闭眼深吸一口气，神情紧张又虔诚。
+
+> 菈乌玛：呼……希望哥伦比亚乖一点……
+
+菈乌玛转身快步朝门外走去。
+
+**6　内　客厅　夜　（73–85 秒）**
+
+客厅全景。菈乌玛推开房门走进来，视线落在餐桌上——原本堆满草莓蛋糕的盘子此刻空空荡荡。坐在木椅上的哥伦比娅嘴角沾满白色奶油，正一脸满足地舔着嘴唇，双手依然稳稳扶着椅背。
+
+菈乌玛瞬间僵住，瞳孔缩成空白圆圈，周身泛起蓝紫色阴影。
+
+菲林斯端着茶杯走到餐桌旁，微笑着将杯子轻轻放下。他伸手一手夹起哥伦比娅，一手夹起爱诺，大步朝门外走去。
+
+> 菲林斯：好了小朋友们，今天的参观到此为止吧。
+
+两人被夹在菲林斯腋下悬空带走。哥伦比娅双腿悬在半空，双手依然死死抱着木椅腿，淡定咽下最后一口草莓。`;
+
+// 对应的合法反例：4 场紧凑闭环、第 1 场明确立下「不准离开这张木椅」字面规矩、爱诺全程留在客厅零瞬移、结尾原创台词回收「没离开椅子」
+const VALID_COLUMBINA_REPAIRED_SCREENPLAY = `**1　内　客厅　夜　（0–16 秒）**
+
+原木餐桌上摆着刚裱好雪白奶油的草莓蛋糕。哥伦比娅端坐在离桌两步远的扶手木椅上，菈乌玛双手按住她的肩膀郑重叮嘱。
+
+> 菈乌玛：草莓蛋糕要等奶油定型才能吃，在那之前绝对不准离开这张木椅哦。
+
+> 哥伦比娅：嗯，记住了。
+
+菈乌玛松手推开右侧房门走出客厅。门刚合上，哥伦比娅盯着蛋糕眨眨眼，头顶弹出极简气泡：木椅贴在屁股上画着等号。她双手向后反扣住木椅扶手，像背龟壳一样顶着木椅撅屁股一步步蹭向餐桌。
+
+**2　内　客厅　夜　（16–36 秒）**
+
+哥伦比娅背着木椅刚蹭到桌沿半步外卡住，左侧半开的木窗传来敲击声，爱诺扒着窗框探出脑袋两眼放光。
+
+> 爱诺：哥伦比娅，分我一口草莓蛋糕当发明燃料好不好？
+
+> 哥伦比娅：不能下椅子。
+
+爱诺咧嘴一笑翻窗跳进客厅，绕到木椅背后双手抵住椅背用力一推，连人带椅把双脚悬空的哥伦比娅精准推到蛋糕盘正前方，拿起甜品叉喂她一口咬下顶层大草莓。
+
+**3　内　厨房门口　夜　（36–50 秒）**
+
+厨房料理台前，伊涅芙正端着平板核对本周控糖记录，菈乌玛在旁边双手合十轻声祈祷。
+
+> 菈乌玛：呼，这次把椅子摆那么远，哥伦比娅一定乖乖坐着呢。
+
+一缕甜腻草莓奶油香顺着门缝飘进厨房，伊涅芙鼻尖微动，划屏幕的手指骤然停住。
+
+> 伊涅芙：空气糖分浓度异常，客厅有情况。
+
+两人一前一后快步推门冲向客厅。
+
+**4　内　客厅　夜　（50–68 秒）**
+
+房门推开，餐桌中央只剩一只粘着奶油擦痕的空瓷盘。哥伦比娅鼓着沾满奶油的腮帮子，屁股严丝合缝贴在木椅坐垫上。菈乌玛瞳孔骤缩成空白圆圈，原地石化。
+
+端着红茶路过门口的菲林斯微笑着走进来放下茶杯，弯腰一手夹起爱诺、一手夹起哥伦比娅往外走。哥伦比娅双腿悬空，双手依然死死抱紧木椅两条椅腿把整把椅子一起带离地面。
+
+> 菲林斯：甜点时间结束，两位小馋猫该去刷牙了。
+
+> 哥伦比娅：嗯，没下椅子。
+
+门口赶到的伊涅芙看着连人带椅悬空的画面，双眼变成空白圆圈滋滋冒出蓝电火花，干脆定格。`;
+
+test("replays 2026-12-14 Columbina real failure sample (6-scene bloat, missing chair rule anchor, Aino room teleport, ep03 verbatim line plagiarism) and verifies WorkflowService auto-repair + valid counterexample", async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "director-v7-columbina-replay-"));
+  const dbPath = path.join(tmpDir, "library.sqlite");
+  const library = new DirectorPlanLibrary(dbPath, randomBytes(32));
+  library.addSeries("原神");
+  for (const [subject, detail] of [
+    ["哥伦比娅", "天然黑吃货破防大师，台词控制在10字以内短句，专钻字面规则漏洞。"],
+    ["菈乌玛", "温柔操心家长，习惯祈祷幼崽乖巧，发现灾难现场瞬间瞳孔变空白圆圈石化。"],
+    ["爱诺", "行动力极强的发明家小魔丸，常翻窗串门找哥伦比娅合谋。"],
+    ["伊涅芙", "理性机械看护，冷静科普控糖数据，超纲时漏电宕机。"],
+    ["菲林斯", "松弛端茶长辈，微笑控场兜底。"]
+  ]) {
+    library.save({
+      series: "原神",
+      kind: "character",
+      subject,
+      facet: "人设与OOC红线",
+      detail,
+      alwaysInclude: true
+    });
+  }
+
+  const realPlanState = {
+    schemaVersion: "story_plan_state/1.0",
+    workingTitle: "哥伦比娅：不许下椅子，那就带着椅子吧",
+    narrativeMode: "dramatic",
+    premise: "三重错位叠加：一是家长『草莓蛋糕放干前绝对不准离开这张椅子』的字面防偷吃规矩，撞上小魔丸『把椅子绑在屁股上挪走就不算离开』的钻漏洞逻辑；二是搭档翻窗合谋推椅移动；三是家长推门撞见空盘而罪魁祸首至今没下椅子。",
+    openingPremises: [],
+    confirmed: [
+      { id: "D1", topic: "出镜角色", statement: "哥伦比娅、菈乌玛、爱诺、伊涅芙、菲林斯" },
+      { id: "D2", topic: "起手（0–16 秒）", statement: "菈乌玛叮嘱哥伦比娅『奶油定型前绝对不准离开这张木椅』后去厨房，哥伦比娅反扣扶手背椅挪向餐桌。" }
+    ],
+    delegated: [],
+    lockedDialogue: [],
+    openTopics: [],
+    beatPreview: [
+      { order: 1, label: "起手", summary: "菈乌玛叮嘱『奶油定型前绝对不准离开这张木椅』，哥伦比娅背起木椅挪动", status: "confirmed", approxSeconds: 16 },
+      { order: 2, label: "升级", summary: "爱诺翻窗进屋从后面把连人带椅的哥伦比娅推到蛋糕前投喂", status: "confirmed", approxSeconds: 20 },
+      { order: 3, label: "破防", summary: "厨房里伊涅芙闻到草莓味与菈乌玛冲向客厅", status: "confirmed", approxSeconds: 14 },
+      { order: 4, label: "收网", summary: "推门见空盘石化，菲林斯夹走两人时哥伦比娅死抱木椅腿说没下椅子", status: "confirmed", approxSeconds: 18 }
+    ]
+  };
+
+  let stage2Calls = 0;
+  let retryPrompt = "";
+  const mockServer = await startMockDualBrainServer(async (body) => {
+    stage2Calls += 1;
+    if (stage2Calls === 1) {
+      return { content: COLUMBINA_REAL_FAILURE_SCREENPLAY };
+    }
+    retryPrompt = body.messages.find((m) => m.role === "user")?.content || "";
+    return { content: VALID_COLUMBINA_REPAIRED_SCREENPLAY };
+  });
+
+  try {
+    const bundle = buildDirectorV7LibraryBundle({
+      library,
+      series: "原神",
+      creatorContext: { fixedCharacter: "哥伦比娅", vertical: "原神二次元群像日常冷面喜剧" }
+    });
+
+    // 1) 直接回放原始失败样本：4 类病灶必须全部精准命中
+    const failedLint = lintDirectorV7Script(COLUMBINA_REAL_FAILURE_SCREENPLAY, {
+      libraryBundle: bundle,
+      creatorContext: { fixedCharacter: "哥伦比娅" },
+      planState: realPlanState
+    });
+    const codes = failedLint.issues.map((i) => i.code);
+    assert.ok(codes.includes("DIRECTOR_V7_SCENE_COUNT_HIGH"), `expected SCENE_COUNT_HIGH, got ${codes}`);
+    assert.ok(codes.includes("DIRECTOR_V7_BLUEPRINT_RULE_ANCHOR_MISSING"), `expected RULE_ANCHOR_MISSING, got ${codes}`);
+    assert.ok(codes.includes("DIRECTOR_V7_SPATIAL_TELEPORT_CONTINUITY"), `expected SPATIAL_TELEPORT_CONTINUITY, got ${codes}`);
+    assert.ok(codes.includes("DIRECTOR_V7_CORPUS_DIALOGUE_PLAGIARISM"), `expected CORPUS_DIALOGUE_PLAGIARISM, got ${codes}`);
+
+    // 2) 验证合法反例：4 场闭环、说出木椅禁令、零瞬移、原创收尾台词 -> 100% 零误报通过
+    const validLint = lintDirectorV7Script(VALID_COLUMBINA_REPAIRED_SCREENPLAY, {
+      libraryBundle: bundle,
+      creatorContext: { fixedCharacter: "哥伦比娅" },
+      planState: realPlanState
+    });
+    assert.deepEqual(validLint.issues, []);
+
+    // 3) 验证上游授权豁免：若作者显式在 lockedDialogue 指定某句原片台词，不误判为偷懒复读
+    const lockedAuthCheck = lintDirectorV7Script(
+      VALID_COLUMBINA_REPAIRED_SCREENPLAY.replace(
+        "> 菲林斯：甜点时间结束，两位小馋猫该去刷牙了。",
+        "> 菲林斯：好了小朋友们，今天的参观到此为止吧。"
+      ),
+      {
+        libraryBundle: bundle,
+        creatorContext: { fixedCharacter: "哥伦比娅" },
+        planState: {
+          ...realPlanState,
+          lockedDialogue: ["好了小朋友们，今天的参观到此为止吧。"]
+        }
+      }
+    );
+    assert.deepEqual(lockedAuthCheck.issues, []);
+
+    // 4) 从 WorkflowService.createDirectorPlanDraft 实际入口核验自动拦截诊断与次轮修复闭环
+    const v7Client = new DirectorV7Client({
+      baseUrl: mockServer.baseUrl,
+      model: DIRECTOR_V7_HYBRID_MODEL,
+      loraModel: "qwen4-director-v7-lora"
+    });
+    const workflow = new WorkflowService({
+      clients: {
+        Gemini: {
+          generateJson: async () => ({}),
+          async requestCompletion() {
+            const parsed = parseDirectorV7Screenplay(VALID_COLUMBINA_REPAIRED_SCREENPLAY, { targetDurationSeconds: 60 });
+            const columbinaAnchor = "哥伦比娅盯着蛋糕眨眨眼，头顶弹出极简气泡：木椅贴在屁股上画着等号。";
+            const upgraded = VALID_COLUMBINA_REPAIRED_SCREENPLAY.replace(
+              columbinaAnchor,
+              "哥伦比娅黑瞳内三个纯白小高光点微微高频颤动，小嘴微张嘴角垂下一滴亮晶晶口水，耳边回响起刚才温柔叮嘱声身子猛地一僵急刹，随即头顶叮地亮起暖黄小电灯泡开心弯起笑眼，云朵气泡里浮现迷你自己稳坐木椅挪向蛋糕的画面。"
+            );
+            return {
+              content: JSON.stringify({
+                storySoul: {
+                  coreIntent: "哥伦比娅馋草莓蛋糕馋到极致，却把不准离开木椅的禁令按字面死守到荒谬。",
+                  signatureMoment: "被抓包时双手稳稳扶着木椅坐垫、咽下草莓一本正经证明自己没下椅子。"
+                },
+                creativeEdits: [
+                  {
+                    beatLabel: "第 1 场 · 渴望急刹到灵机一动",
+                    beforeAnchor: columbinaAnchor,
+                    diagnosis: "直接端出木椅贴屁股画等号的几何气泡，跳过了嘴馋生理反应与禁令急刹过程。",
+                    upgradePlan: "补齐黑瞳三白点微颤口水馋相、叮嘱回响急刹、亮小电灯泡转喜与坐椅挪动直观气泡。",
+                    expectedEffect: "观众能亲眼看到她从垂涎到克制再到想出歪招的连续趣味。"
+                  }
+                ],
+                cuts: [],
+                auditSummary: "提炼一本正经钻字面空子戏眼，升级第 1 场渴望到灵机一动的四拍微演出",
+                title: "哥伦比娅：不许下椅子，那就带着椅子吧",
+                storyText: upgraded,
+                estimatedSeconds: parsed.estimatedSeconds,
+                suggestedFixedCharacter: "",
+                suggestedVertical: "",
+                dialogueLines: parsed.dialogueLines,
+                aiFilledDetails: ["补充三白点微颤波光馋相与亮灯泡灵机一动"],
+                notes: [],
+                auditItems: [
+                  { dimension: "首尾闭环与连续性", status: "passed", finding: "通过", action: "无须修改" },
+                  { dimension: "外貌、物理设定与 OOC 红线", status: "passed", finding: "通过", action: "无须修改" },
+                  { dimension: "去硬塞老梗与强行道具", status: "passed", finding: "通过", action: "无须修改" },
+                  { dimension: "黄金开场与收尾节奏", status: "passed", finding: "通过", action: "无须修改" },
+                  { dimension: "精简台词与视听翻译", status: "revised", finding: "初稿第 1 场转念过于直给", action: "升级四拍渴望急刹亮灯泡微演出" }
+                ]
+              }),
+              finishReason: "stop",
+              usage: { promptTokens: 120, completionTokens: 190, totalTokens: 310 }
+            };
+          }
+        },
+        DirectorV7: v7Client
+      },
+      directorPlanLibrary: library,
+      stageDefaults: {
+        storyPlanner: { provider: DIRECTOR_V7_PROVIDER, model: DIRECTOR_V7_HYBRID_MODEL, maxCompletionTokens: 16384 },
+        storyPlannerReview: { provider: "Gemini", model: "gemini-4-argon", thinkingLevel: "medium", maxCompletionTokens: 32768 }
+      }
+    });
+
+    const draftResult = await workflow.createDirectorPlanDraft({
+      series: "原神",
+      enableFinalReview: true,
+      creatorContext: { fixedCharacter: "哥伦比娅", vertical: "原神群像冷面喜剧", targetDurationSeconds: 60 },
+      planState: realPlanState
+    });
+
+    assert.equal(stage2Calls, 2, "Should trigger 1 retry after catching the 4 failure modes");
+    assert.match(retryPrompt, /DIRECTOR_V7_SCENE_COUNT_HIGH/u);
+    assert.match(retryPrompt, /DIRECTOR_V7_BLUEPRINT_RULE_ANCHOR_MISSING/u);
+    assert.match(retryPrompt, /DIRECTOR_V7_SPATIAL_TELEPORT_CONTINUITY/u);
+    assert.match(retryPrompt, /DIRECTOR_V7_CORPUS_DIALOGUE_PLAGIARISM/u);
+    assert.match(draftResult.draft.storyText, /绝对不准离开这张木椅哦/u);
+    assert.match(draftResult.draft.storyText, /没下椅子/u);
+    assert.doesNotMatch(draftResult.draft.storyText, /今天的参观到此为止吧/u);
+  } finally {
+    await mockServer.close();
+    library.db?.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("replays 2026-12-15 Stage-1 topic repetition & full-body petrification failure sample (chair->rug loophole reskin + 全身变灰石化 + copied card quote) and verifies auto-retry into fresh topics", async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "director-v7-topic-dedup-"));
+  const dbPath = path.join(tmpDir, "library.sqlite");
+  const library = new DirectorPlanLibrary(dbPath, randomBytes(32));
+  library.addSeries("原神");
+  for (const [subject, facet, detail] of [
+    ["哥伦比娅", "性格与关系", "定位：天然黑吃货破防大师 / 字面逻辑执行者。专钻规则字面漏洞（不走门便翻窗、不许离椅便搬椅跑）。"],
+    ["菈乌玛", "人设与OOC红线", "温和操心家长，叮嘱幼崽乖巧，面对狼藉现场无语破防。"],
+    ["爱诺", "性格与关系", "手痒拆解发明家小魔丸。"],
+    ["伊涅芙", "性格与关系", "理性机械看护，冷静科普控糖数据。"],
+    ["桑多涅", "性格与关系", "傲娇人偶师，嘴硬爱面子。"],
+    ["薇斯纳", "人设与OOC红线", "恶作剧司令，真相揭穿误伤女皇大人瞬间全身变灰石化。"],
+    ["女皇大人", "人设与OOC红线", "极简压轴上司，仅靠轻咳与六字点名（「桑多涅，你出来一下」）控场。"],
+    ["达妮卡", "性格与关系", "稳如泰山的三无女仆。"]
+  ]) {
+    await library.save({
+      series: "原神",
+      kind: "character",
+      subject,
+      facet,
+      detail,
+      alwaysInclude: false
+    });
+  }
+
+  // 写入上一轮已出选题：椅子字面规则
+  library.recordTopicHistory("原神", [
+    {
+      title: "哥伦比娅：不许下椅子，那就带着椅子吧",
+      tagline: "三重错位叠加：一是家长『草莓蛋糕放干前绝对不准离开这张椅子』的字面防偷吃规矩，撞上小魔丸『把椅子绑在屁股上挪走就不算离开』的钻漏洞逻辑。",
+      cast: ["哥伦比娅", "菈乌玛", "爱诺", "伊涅芙"]
+    }
+  ]);
+
+  let geminiTopicCalls = 0;
+  const capturedGeminiPrompts = [];
+  const mockGemini = {
+    config: { model: "gemini-4-argon", thinkingLevel: "medium", stages: {} },
+    async generateJson(opts) {
+      geminiTopicCalls += 1;
+      capturedGeminiPrompts.push(opts.prompt);
+      if (geminiTopicCalls === 1) {
+        // 原样回放 2026-12-15 真实失败输出：T1 把“不准离开椅子”换皮成“双脚绝对不准离开这块圆地毯+绑鞋底带毯远征”，T2 照抄「桑多涅，你出来一下」并以「全身变灰石化」收尾
+        return {
+          blueprints: [
+            {
+              title: "哥伦比娅：地毯没越界，是我让它动的",
+              mechanism: "三重错位叠加：一是哥伦比娅想够蜜饯撞上菈乌玛出门前「双脚绝对不准离开这块圆地毯」的字面铁律；二是爱诺机械爪把茶几推远；三是两人把圆地毯剪成两截绑在鞋底「带毯远征」撞见家长回家。",
+              openingHook: "哥伦比娅盘腿坐在绒毛圆地毯正中央伸手够蜜饯差五厘米。",
+              fourBeats: [
+                "1. 起手／0-20秒：菈乌玛叮嘱「今天双脚绝对不准离开这块圆地毯」后离开。",
+                "2. 升级／20-45秒：爱诺用机械抓手帮忙反把滑轮茶几推远三米。",
+                "3. 破防／45-68秒：哥伦比娅双脚绑着两块裁开的圆地毯滑到茶几旁吃掉蜜饯。",
+                "4. 收网／68-85秒：菈乌玛推门看见地毯大洞，哥伦比娅汇报脚没离开地毯。"
+              ],
+              endingFreeze: "菈乌玛保持微笑但双眼瞬间变成空白圆圈石化，苹果滚落脚边。"
+            },
+            {
+              title: "桑多涅：发条没卡住，我只是懒得拧",
+              mechanism: "桑多涅袖口蕾丝卷进八音盒发条拔不出手却嘴硬假装优雅撑桌，薇斯纳门外偷学，最后八音盒拖倒桑多涅撞见女皇大人。",
+              openingHook: "桑多涅荷叶边袖口死死卡在黄铜八音盒旋转齿轮缝里。",
+              fourBeats: [
+                "1. 起手／0-20秒：桑多涅袖口被咬死却冲哥伦比娅嘴硬说喜欢这个撑桌姿势。",
+                "2. 升级／20-45秒：薇斯纳在门外误以为是执行官威慑坐姿拉着达妮卡模仿。",
+                "3. 破防／45-68秒：薇斯纳进屋请教吓得桑多涅手抖把发条拧到满格。",
+                "4. 收网／68-85秒：女皇大人推门路过，轻咳一声平静开口「桑多涅，你出来一下」。"
+              ],
+              endingFreeze: "门边的薇斯纳全身变灰石化，哥伦比娅淡定咽下最后一口茶定格。"
+            }
+          ]
+        };
+      }
+      // 第 2 轮根据诊断反馈返回两篇全新机制、零全身石化、零资料卡示例抄袭的合法反例选题
+      return {
+        blueprints: [
+          {
+            title: "哥伦比娅：标签写着苦药，我替你喝完了",
+            mechanism: "爱诺怕草莓奶昔被控糖没收特意贴上『特浓苦凉茶』假标签藏进冰箱，哥伦比娅见伊涅芙嗓子冒烟贴心端去孝敬，反让爱诺眼睁睁看着奶昔被一口喝光还得鼓掌夸好喝。",
+            openingHook: "爱诺鬼鬼祟祟往粉红保温壶上贴了一张手写大字条『极苦清火药，闲人勿碰』。",
+            fourBeats: [
+              "1. 起手／0-20秒：爱诺把伪装好的草莓奶昔塞进冰箱，转身向哥伦比娅炫耀绝对安全。",
+              "2. 升级／20-45秒：伊涅芙播报数据太久散热风扇嗡嗡响，哥伦比娅乖巧打开冰箱捧出『清火药』递上。",
+              "3. 破防／45-68秒：爱诺冲出来想拦却不敢承认里面是违禁甜饮，只能僵笑着编瞎话劝伊涅芙慢点喝。",
+              "4. 收网／68-85秒：伊涅芙一口饮尽检测出超高糖分，微笑着把真苦瓜汁倒满保温壶递给爱诺补身体。"
+            ],
+            endingFreeze: "爱诺双手捧着冒绿气的保温壶嘴角狂抽，旁边的哥伦比娅认真竖起大拇指干脆定格。"
+          },
+          {
+            title: "桑多涅：这封道歉信是帮别人审稿的",
+            mechanism: "桑多涅熬夜写了三页给哥伦比娅赔罪的甜点清单却死不承认，谎称是在批改下属的检讨书，结果达妮卡按公文流程直接拿去复印分发到了下午茶桌上。",
+            openingHook: "茶桌一角压着写满草莓塔与马卡龙赔偿条款的信纸，桑多涅一把用茶碟死死按住。",
+            fourBeats: [
+              "1. 起手／0-20秒：哥伦比娅好奇探头看信纸，桑多涅涨红脸谎称这是给笨蛋部下改的公文模板。",
+              "2. 升级／20-45秒：路过的薇斯纳信以为真，虚心借走信纸说要拿去给达妮卡归档学习。",
+              "3. 破防／45-68秒：桑多涅既不敢明抢承认是自己写的，又眼睁睁看着达妮卡端来一摞装订整齐的复印件。",
+              "4. 收网／68-85秒：哥伦比娅翻开复印件第一行念出署名，平静把空盘推到桑多涅面前等兑现。"
+            ],
+            endingFreeze: "桑多涅捏着茶勺的手悬停在半空抖落一撮白糖，达妮卡默默替她翻到第二页清单定格。"
+          }
+        ]
+      };
+    }
+  };
+
+  try {
+    const bundle = buildDirectorV7LibraryBundle({
+      library,
+      series: "原神",
+      creatorContext: { fixedCharacter: "哥伦比娅" }
+    });
+
+    // 单元测试直接核验两条失败候选命中各自精确错误码
+    const t1Issues = lintDirectorV7TopicCandidate(
+      {
+        title: "哥伦比娅：地毯没越界，是我让它动的",
+        tagline: "撞上菈乌玛出门前「双脚绝对不准离开这块圆地毯」的字面铁律，把圆地毯剪成两截绑在鞋底「带毯远征」。",
+        endingTwist: "双眼瞬间变成空白圆圈石化"
+      },
+      { recentTopics: bundle.recentTopics, libraryBundle: bundle, creatorContext: { fixedCharacter: "哥伦比娅" } }
+    );
+    assert.ok(t1Issues.some((i) => i.code === "DIRECTOR_V7_TOPIC_MECHANISM_CLONE"));
+
+    const t2Issues = lintDirectorV7TopicCandidate(
+      {
+        title: "桑多涅：发条没卡住，我只是懒得拧",
+        tagline: "袖口卷进八音盒发条",
+        endingTwist: "女皇大人开口「桑多涅，你出来一下」，门边的薇斯纳全身变灰石化。"
+      },
+      { recentTopics: bundle.recentTopics, libraryBundle: bundle }
+    );
+    assert.ok(t2Issues.some((i) => i.code === "DIRECTOR_V7_TOPIC_PETRIFICATION_CLICHE"));
+    assert.ok(t2Issues.some((i) => i.code === "DIRECTOR_V7_TOPIC_CARD_QUOTE_REPLAY"));
+
+    // 从 WorkflowService.createDirectorPlanTopics 实际入口核验：首轮双双拦截并附带历史机制+反馈自动重想出新选题
+    const workflow = new WorkflowService({
+      clients: {
+        Gemini: mockGemini,
+        DirectorV7: new DirectorV7Client({ model: DIRECTOR_V7_HYBRID_MODEL })
+      },
+      directorPlanLibrary: library,
+      stageDefaults: {
+        storyPlanner: { provider: DIRECTOR_V7_PROVIDER, model: DIRECTOR_V7_HYBRID_MODEL, maxCompletionTokens: 16384 }
+      }
+    });
+
+    const topicsRes = await workflow.createDirectorPlanTopics({
+      series: "原神",
+      count: 2,
+      enableTopicReview: false,
+      creatorContext: { fixedCharacter: "哥伦比娅", vertical: "原神群像轻喜剧" }
+    });
+
+    assert.equal(geminiTopicCalls, 2, "Should reject batch 1 clones/petrification and retry once");
+    assert.match(capturedGeminiPrompts[0], /已用核心机制（严禁同构换皮）：三重错位叠加/u);
+    assert.match(capturedGeminiPrompts[1], /DIRECTOR_V7_TOPIC_MECHANISM_CLONE/u);
+    assert.match(capturedGeminiPrompts[1], /DIRECTOR_V7_TOPIC_PETRIFICATION_CLICHE/u);
+    assert.equal(topicsRes.topics.length, 2);
+    assert.equal(topicsRes.topics[0].title, "哥伦比娅：标签写着苦药，我替你喝完了");
+    assert.doesNotMatch(JSON.stringify(topicsRes.topics), /全身变灰石化|圆地毯/u);
+  } finally {
+    library.db?.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("replays 2026-12-16 Stage-1 skeleton/rubric meta-tag leakage sample across topics->draft entry points and preserves valid in-universe counterexamples", async () => {
+  // 1) 合法反例：剧内真实的「官方头衔」与合理剧情括号补充不得丢失一字
+  const validCounterexample1 =
+    "女皇大人连自己的官方头衔（长达四十个字的至冬礼法全称）都记不住，全靠达妮卡背诵。";
+  const validCounterexample2 =
+    "刃死鸭子嘴硬坚称巨猫芝麻酥体重没变（实为电子秤最高只显示 200 斤上限），银狼当场翻白眼拆台。";
+  assert.equal(stripStage1PromptMetaTags(validCounterexample1), validCounterexample1);
+  assert.equal(stripStage1PromptMetaTags(validCounterexample2), validCounterexample2);
+
+  // 2) 原始失败样本回放（2026-12-16 task-1147.log 真实模型输出）+ WorkflowService 实际入口核验（createDirectorPlanTopics -> buildPlanStateFromTopic -> createDirectorPlanDraft）
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "director-v7-meta-tag-leak-"));
+  const dbPath = path.join(tmpDir, "library.sqlite");
+  const library = new DirectorPlanLibrary(dbPath, randomBytes(32));
+  library.addSeries("原神");
+  await library.save({
+    series: "原神",
+    kind: "character",
+    subject: "茜特菈莉",
+    facet: "性格与关系",
+    detail: "定位：死鸭子嘴硬的长辈派傲娇。重度八重堂轻小说迷，偏爱能单手拿着吃腾手翻书的食物。"
+  });
+  await library.save({
+    series: "原神",
+    kind: "character",
+    subject: "梦见月瑞希",
+    facet: "性格与关系",
+    detail: "定位：温柔冷补刀心理咨询师，端坐桌前慢悠悠品茶设套。"
+  });
+
+  let capturedStage1SystemPrompt = "";
+  let capturedStage2UserPrompt = "";
+  const mockGemini = {
+    config: { model: "gemini-4-argon", thinkingLevel: "medium", stages: {} },
+    async generateJson(opts) {
+      capturedStage1SystemPrompt = opts.systemPrompt || "";
+      return {
+        blueprints: [
+          {
+            title: "茜特菈莉：只留了一只手，还能干嘛",
+            mechanism:
+              "【骨架B·幼稚较劲与高规格博弈型】两重错位叠加：一是心理咨询室里，茜特菈莉为藏住膝盖上摊开的八重堂恋爱新刊（原生小物件），单手死按桌沿装深沉，面对梦见月瑞希递来的双耳大茶碗展开单手端碗较劲；二是她嘴硬否认看书却顺嘴爆出新刊页码（官方日常细节）。",
+            openingHook:
+              "咨询室矮桌特写：茜特菈莉左手死死抠在桌布边缘遮挡膝盖，对面的梦见月瑞希微笑推过双耳宽口瓷碗（单一原生小物件）。",
+            fourBeats: [
+              "1. 起手／0-20秒：【骨架B·幼稚较劲博弈】梦见月瑞希提醒茶碗烫手需双手端稳，茜特菈莉硬撑单手五指劈叉扣碗沿。",
+              "2. 升级／20-45秒：梦见月瑞希体贴往碗里续满热茶增重，茜特菈莉手腕抖出残影仍死不松开左手。",
+              "3. 破防／45-68秒：梦见月瑞希随口聊起新刊剧情说错一处，茜特菈莉脱口抢答精确到第三章第十二页。",
+              "4. 收网／68-85秒：茜特菈莉拍桌纠正的一瞬左手松开，膝头彩色插画轻小说啪嗒滑落到两人脚边。"
+            ],
+            endingFreeze: "梦见月瑞希弯腰拾起轻小说替她夹好书签推回桌面，茜特菈莉双手捂脸缩进椅背定格。"
+          },
+          {
+            title: "梦见月瑞希：这碗甜汤，算作诊疗加餐",
+            mechanism: validCounterexample1,
+            openingHook: "梦见月瑞希端坐木桌前翻开厚厚一叠季度账本轻叹一口气。",
+            fourBeats: [
+              "1. 起手／0-20秒：茜特菈莉推门撞见瑞希对着季度报表揉太阳穴。",
+              "2. 升级／20-45秒：茜特菈莉想反客为主给医生做心理疏导找回场子。",
+              "3. 破防／45-68秒：瑞希顺势把未结清的加钟甜点账单推到茜特菈莉面前请她签字核对。",
+              "4. 收网／68-85秒：茜特菈莉看着一长串甜食明细手抖按住钱包。"
+            ],
+            endingFreeze: "瑞希微笑递过羽毛笔，茜特菈莉捏着笔尖悬在账单上方定格。"
+          }
+        ]
+      };
+    }
+  };
+
+  const validCitlaliScreenplay = `**1　内　心理咨询室　日　（0–28 秒）**
+
+咨询室矮木桌前，茜特菈莉左手死死按住垂落的桌布边缘，膝盖上藏着一本摊开的彩色插画小说。对面的梦见月瑞希微笑着将一只盛满热茶的双耳宽口瓷碗推到她面前。
+
+> 梦见月瑞希：茶刚泡好，有点烫，请双手端稳哦。
+
+茜特菈莉肩膀一僵，左手纹丝不动，右手硬着头皮五指劈叉扣住宽大的瓷碗沿悬空端起，手腕微微发颤。
+
+> 茜特菈莉：不用！一只手就够了！
+
+**2　内　心理咨询室　日　（28–56 秒）**
+
+梦见月瑞希捧着自己的小茶杯慢悠悠抿了一口，目光温和地扫过茜特菈莉紧绷的左臂，提起桌上茶壶又往大瓷碗里添了小半碗热茶。
+
+> 梦见月瑞希：说起来，八重堂那本新刊男主角好像在第五章告白失败了呢。
+
+茜特菈莉端着沉重茶碗的右手抖出残影，闻言瞬间瞪大眼睛抢答。
+
+> 茜特菈莉：胡说！明明是第三章第十二页就双向奔赴了！
+
+**3　内　心理咨询室　日　（56–80 秒）**
+
+话音刚落，咨询室陷入两秒安静。茜特菈莉激动的左手已经拍在了桌面上，膝头失去遮挡的恋爱轻小说啪嗒一声滑落在地毯中央，露出粉红色的封面。
+
+> 梦见月瑞希：原来您连页码都背下来了呀。
+
+> 茜特菈莉：我、我那是路过书摊不小心瞥见的！
+
+梦见月瑞希弯腰优雅拾起轻小说，顺手拿过一张书签替她夹在第三章第十二页，轻轻推回桌角。茜特菈莉把大茶碗往桌上一顿，双手死死捂住通红的脸缩进椅背静止定格。`;
+
+  const mockStage2Server = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => {
+      raw += c;
+    });
+    req.on("end", () => {
+      const body = JSON.parse(raw);
+      capturedStage2UserPrompt = body.messages?.find((m) => m.role === "user")?.content || "";
+      res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: validCitlaliScreenplay }, finish_reason: null }] })}\n\n`);
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [{ delta: {}, finish_reason: "stop" }],
+          usage: { prompt_tokens: 300, completion_tokens: 260, total_tokens: 560 }
+        })}\n\n`
+      );
+      res.end("data: [DONE]\n\n");
+    });
+  });
+  await new Promise((resolve) => mockStage2Server.listen(0, "127.0.0.1", resolve));
+  const port = mockStage2Server.address().port;
+
+  try {
+    const workflow = new WorkflowService({
+      clients: {
+        Gemini: mockGemini,
+        DirectorV7: new DirectorV7Client({
+          baseUrl: `http://127.0.0.1:${port}/v1`,
+          model: DIRECTOR_V7_HYBRID_MODEL
+        })
+      },
+      directorPlanLibrary: library,
+      stageDefaults: {
+        storyPlanner: { provider: DIRECTOR_V7_PROVIDER, model: DIRECTOR_V7_HYBRID_MODEL, maxCompletionTokens: 16384 }
+      }
+    });
+
+    const topicsRes = await workflow.createDirectorPlanTopics({
+      series: "原神",
+      count: 2,
+      enableTopicReview: false,
+      creatorContext: { fixedCharacter: "", vertical: "原神群像轻喜剧" }
+    });
+
+    assert.match(capturedStage1SystemPrompt, /严禁回显提示词标签或破次元元词汇/u);
+    const t1 = topicsRes.topics[0];
+    const t2 = topicsRes.topics[1];
+    assert.doesNotMatch(t1.tagline, /骨架B|原生小物件|官方日常细节/u);
+    assert.doesNotMatch(t1.openingHook, /骨架B|原生小物件/u);
+    assert.match(t1.tagline, /^两重错位叠加：一是心理咨询室里，茜特菈莉为藏住膝盖上摊开的八重堂恋爱新刊，/u);
+    assert.equal(t2.tagline, validCounterexample1, "Valid in-universe counterexample must remain untouched");
+
+    const planStateFromCard = buildPlanStateFromTopic(t1);
+    const draftRes = await workflow.createDirectorPlanDraft({
+      series: "原神",
+      enableFinalReview: false,
+      creatorContext: { fixedCharacter: "", vertical: "原神群像轻喜剧" },
+      planState: planStateFromCard
+    });
+
+    assert.doesNotMatch(capturedStage2UserPrompt, /【骨架B|原生小物件|（官方日常细节）/u);
+    assert.match(capturedStage2UserPrompt, /【核心喜剧机制】两重错位叠加：一是心理咨询室里，茜特菈莉为藏住膝盖上摊开的八重堂恋爱新刊/u);
+    assert.match(draftRes.draft.storyText, /第三章第十二页/u);
+  } finally {
+    await new Promise((resolve) => mockStage2Server.close(resolve));
+    library.db?.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("replays 2026-12-16 11-character Genshin Stage-2 context overflow (7380+812=8192 truncation) by scoping Stage-2 to episode cast while preserving pinned memes and fallback counterexamples", async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "director-v7-stage2-scope-"));
+  const dbPath = path.join(tmpDir, "library.sqlite");
+  const library = new DirectorPlanLibrary(dbPath, randomBytes(32));
+  library.addSeries("原神");
+
+  const elevenCharacters = [
+    ["桑多涅", ["木偶"], "傲娇人偶师，极忌油腻汤汁沾湿纯白袖口。"],
+    ["薇斯纳", ["司令大人"], "贪玩挑食总司令，爱偷把青菜夹进达妮卡盘里。"],
+    ["达妮卡", [], "冷面三无女仆长，按规矩用公筷夹回青菜。"],
+    ["女皇大人", ["冰之女皇", "安娜丝塔夏"], "极简压轴最高统帅，厌恶浪费食材。"],
+    ["哥伦比娅", ["小鸽子", "少女"], "台词控制在 10 字以内短句，天然呆直球吃货。"],
+    ["爱诺", [], "机械天才少女，重度甜食控。"],
+    ["伊涅芙", [], "理性机械看护女仆，怕被拆螺丝。"],
+    ["菈乌玛", ["拉乌玛"], "温柔操心咏月使，角冠沉重。"],
+    ["菲林斯", [], "优雅执灯人绅士，极不擅长机械。"],
+    ["茜特菈莉", [], "死鸭子嘴硬大萨满，重度八重堂轻小说迷。"],
+    ["梦见月瑞希", ["瑞希"], "温柔冷补刀食梦貘心理诊疗师。"]
+  ];
+  for (const [subject, aliases, detail] of elevenCharacters) {
+    await library.save({
+      series: "原神",
+      kind: "character",
+      subject,
+      facet: "人设与OOC红线",
+      detail: `${detail}（补充长设定用于复现多阵营全量拼接时的上下文体积膨胀）`,
+      aliases
+    });
+  }
+
+  const meme1 = await library.save({
+    series: "原神",
+    kind: "meme",
+    subject: "薇斯纳偷夹蔬菜，反手系达妮卡头发",
+    detail: "薇斯纳悄悄把青菜拨进达妮卡盘里，下一秒青菜原路回到她勺上。",
+    terms: ["薇斯纳", "达妮卡", "挑食"],
+    meme: { origin: "薇斯纳官方语音", scene: "餐桌挑食拉锯战", status: "active" }
+  });
+  await library.save({
+    series: "原神",
+    kind: "meme",
+    subject: "茜特菈莉单手翻轻小说，拒吃开胃酸食",
+    detail: "茜特菈莉用厚卷宗挡着八重堂新刊单手抓烤肉。",
+    terms: ["茜特菈莉", "轻小说"],
+    meme: { origin: "茜特菈莉官方语音", scene: "偷看闲书被抓包", status: "active" }
+  });
+
+  // Stage-1 全量 bundle 必须完整保留 11 位角色与未置顶可选生活梗
+  const fullBundle = buildDirectorV7LibraryBundle({ library, series: "原神" });
+  assert.equal(fullBundle.characters.length, 11);
+  assert.match(fullBundle.authorityBlock, /### 茜特菈莉/u);
+  assert.match(fullBundle.authorityBlock, /### 伊涅芙/u);
+  assert.match(fullBundle.authorityBlock, /【本系列可选生活梗/u);
+
+  // 合法反例 1：当策划单尚未点名任何具体角色（匹配角色 < 2）时，无损回退保留全部 11 位角色
+  const fallbackBlock = buildStage2ScopedAuthorityBlock(fullBundle, {
+    activeBlueprint: "围绕一碗红油汤的餐桌推拉",
+    draftInput: { planState: { premise: "餐桌攻防" } }
+  });
+  assert.match(fallbackBlock, /### 茜特菈莉/u);
+  assert.match(fallbackBlock, /### 桑多涅/u);
+  assert.doesNotMatch(fallbackBlock, /【本系列可选生活梗/u);
+
+  // 原始失败样本回放：plan-a1a87cd75b3e4125《桑多涅：拿稳点，离我袖口远点！》经 WorkflowService.createDirectorPlanDraft 实际入口
+  const capturedStage2Prompts = [];
+  const validSoupScreenplay = `**1　内　冬宫小餐厅　夜　（0–26 秒）**
+
+冬宫长木桌中央摆着一碗咕嘟冒红油泡的炖汤。桑多涅双手护着纯白蕾丝袖口往后缩了半尺，对面的薇斯纳鬼鬼祟祟夹起一片淌着红油的青菜叶伸向桌侧达妮卡的盘子。
+
+> 桑多涅：拿稳点！溅到我袖口你就完了！
+
+薇斯纳嘿嘿一笑，手腕故意往前一送，用筷子尖抵着碗沿把红油汤碗往桑多涅方向推过桌面中线。
+
+> 薇斯纳：达妮卡小姐多吃点菜嘛！
+
+**2　内　冬宫小餐厅　夜　（26–56 秒）**
+
+站在桌侧的达妮卡神色如常，拿起公筷精准夹住那片青菜放回薇斯纳碗中，再按餐桌礼仪将汤碗往桌心轻轻一拨。光滑桌面上，汤碗顺着惯性直滑到桑多涅胸前。
+
+> 达妮卡：司令大人，请用公筷。
+
+桑多涅吓得端着椅子往后猛退抵住墙裙，一把扯起白餐巾当盾牌挡在胸口。薇斯纳趁达妮卡低头擦拭公筷，直接抄起大汤勺舀满红油青菜跨桌强塞。
+
+> 桑多涅：烦死了！自己吃！
+
+**3　内　冬宫小餐厅　夜　（56–80 秒）**
+
+桑多涅隔着白餐巾用银叉死死抵住汤勺柄，两人一压一顶在汤碗上方僵持发抖。达妮卡波澜不惊上前一步，指尖礼貌抽走被压弯的汤勺柄换上干净公勺。
+
+> 达妮卡：换公勺。
+
+力道骤然落空，原汤勺在碗沿清脆一磕，青菜叶精准弹进薇斯纳张大嘴吸气的口中，一滴亮红汤油越过餐巾啪地溅上桑多涅鼻尖。薇斯纳鼓着腮帮嚼青菜僵住，桑多涅斗鸡眼死盯鼻尖红油珠手指发抖定格。`;
+
+  const mockStage2Server = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => {
+      raw += c;
+    });
+    req.on("end", () => {
+      const body = JSON.parse(raw);
+      capturedStage2Prompts.push(body.messages?.find((m) => m.role === "user")?.content || "");
+      res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: validSoupScreenplay }, finish_reason: null }] })}\n\n`);
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [{ delta: {}, finish_reason: "stop" }],
+          usage: { prompt_tokens: 1800, completion_tokens: 620, total_tokens: 2420 }
+        })}\n\n`
+      );
+      res.end("data: [DONE]\n\n");
+    });
+  });
+  await new Promise((resolve) => mockStage2Server.listen(0, "127.0.0.1", resolve));
+  const port = mockStage2Server.address().port;
+
+  try {
+    const workflow = new WorkflowService({
+      clients: {
+        Gemini: {
+          config: { model: "gemini-4-argon", thinkingLevel: "medium", stages: {} },
+          async generateJson() {
+            throw new Error("Stage-1 should not be invoked when planState already has 4 beats");
+          }
+        },
+        DirectorV7: new DirectorV7Client({
+          baseUrl: `http://127.0.0.1:${port}/v1`,
+          model: DIRECTOR_V7_HYBRID_MODEL
+        })
+      },
+      directorPlanLibrary: library,
+      stageDefaults: {
+        storyPlanner: { provider: DIRECTOR_V7_PROVIDER, model: DIRECTOR_V7_HYBRID_MODEL, maxCompletionTokens: 16384 }
+      }
+    });
+
+    const soupPlanState = {
+      schemaVersion: "story_plan_state/1.0",
+      workingTitle: "桑多涅：拿稳点，离我袖口远点！",
+      narrativeMode: "dramatic",
+      premise: "冬宫餐桌上围绕一碗滚烫的红油炖汤展开三人错位博弈：薇斯纳把青菜偷渡进达妮卡盘里，桑多涅生怕红油弄脏纯白袖口。",
+      openingPremises: ["冬宫长桌上红油炖汤冒着亮红油泡，桑多涅护着纯白蕾丝袖口往后缩。"],
+      confirmed: [{ id: "D1", topic: "出镜角色", statement: "桑多涅、薇斯纳、达妮卡" }],
+      delegated: [],
+      lockedDialogue: [],
+      openTopics: [],
+      beatPreview: [
+        { order: 1, label: "起手", summary: "薇斯纳偷夹青菜，桑多涅银叉挡碗沿", status: "proposed", approxSeconds: 20 },
+        { order: 2, label: "加码", summary: "达妮卡公筷夹回并摆正汤碗滑向桑多涅", status: "proposed", approxSeconds: 20 },
+        { order: 3, label: "失控", summary: "薇斯纳抄大汤勺强塞，桑多涅用银叉死顶", status: "proposed", approxSeconds: 20 },
+        { order: 4, label: "反转", summary: "达妮卡换公勺卸力，青菜弹进薇斯纳嘴里、红油溅上桑多涅鼻尖", status: "proposed", approxSeconds: 20 }
+      ]
+    };
+
+    // Case A：未置顶梗时，Stage-2 只注入本集 3 位角色，剔除其余 8 位无关阵营角色与未置顶可选梗
+    await workflow.createDirectorPlanDraft({
+      series: "原神",
+      enableFinalReview: false,
+      creatorContext: { fixedCharacter: "桑多涅", vertical: "原神群像轻喜剧" },
+      planState: soupPlanState
+    });
+    const promptUnpinned = capturedStage2Prompts[0];
+    assert.match(promptUnpinned, /### 桑多涅/u);
+    assert.match(promptUnpinned, /### 薇斯纳/u);
+    assert.match(promptUnpinned, /### 达妮卡/u);
+    assert.doesNotMatch(promptUnpinned, /### 茜特菈莉|### 梦见月瑞希|### 爱诺|### 伊涅芙|### 菈乌玛|### 菲林斯/u);
+    assert.doesNotMatch(promptUnpinned, /【本系列可选生活梗/u);
+
+    // 合法反例 2：作者显式置顶梗（pinnedMemeIds）时，Stage-2 必须保留【本集作者置顶必融系列梗】
+    await workflow.createDirectorPlanDraft({
+      series: "原神",
+      libraryControl: { pinnedMemeIds: [meme1.item.id] },
+      enableFinalReview: false,
+      creatorContext: { fixedCharacter: "桑多涅", vertical: "原神群像轻喜剧" },
+      planState: soupPlanState
+    });
+    const promptPinned = capturedStage2Prompts[1];
+    assert.match(promptPinned, /【本集作者置顶必融系列梗】/u);
+    assert.match(promptPinned, /薇斯纳偷夹蔬菜，反手系达妮卡头发/u);
+  } finally {
+    await new Promise((resolve) => mockStage2Server.close(resolve));
     library.db?.close();
     await fs.rm(tmpDir, { recursive: true, force: true });
   }

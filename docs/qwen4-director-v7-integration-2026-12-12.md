@@ -17,8 +17,8 @@
   - 调用预算按子步骤分别控制：选题收集最多 `maxCalls <= 3` 次补齐请求数量；成稿前按需执行 1 次 Stage-1 蓝图补齐；Stage-2 台本生成与 `lintDirectorV7Script` OOC 纠偏合计最多 2 次调用（仍违规显式报 `ModelPipelineError` `502`，绝不静默放行）；开启终审后，交由独立 `storyPlannerReview` 导演模型执行「戏眼提炼（`storySoul`）+ 定制画面表现力升维（`creativeEdits`）+ 节奏瘦身（`cuts`）」，并在终审落笔后**二次过 `ensureDirectorPlanDraftPolishContract`（原文锚点与改动落实校验）及 `lintDirectorV7Script` 角色/分场红线校验**。
 - **权威事实与契约校验**：
   - `src/director-v7-client.js` 直接通过 `DirectorPlanLibrary.current(series)` 读取最新修订版人物与设定卡，不截断关键 OOC 条款；
-  - 纯文本五段蓝图、共创标签块与分场台本在本地确定性结构化后，统一通过既有严格 Schema 契约（`ensureDirectorPlanTopicsContract`、`ensureDirectorPlanTurnContract`、`ensureDirectorPlanDraftContract`、`ensureDirectorPlanDraftPolishContract`）；
-  - `lintDirectorV7Script` 动态提取人物卡中的短句字数上限、「别人抱不动，唯独 X 抱得动」、「坚称没胖/禁 200 斤承重梗」及禁用词，首轮违规时附带精确诊断自动触发最多 1 次重写。
+  - 纯文本五段蓝图、共创标签块与分场台本在本地确定性结构化后，统一通过既有严格 Schema 契约（`ensureDirectorPlanTopicsContract`、`ensureDirectorPlanTurnContract`、`ensureDirectorPlanDraftContract`、`ensureDirectorPlanDraftPolishContract`），且选题阶段额外过 `lintDirectorV7TopicCandidate`（带 `recentTopics` 完整机制摘要防撞车，硬拦截「禁止离开某载体→带载体移动」同构换皮、「全身石化/变灰石化」套路收尾、同批次重复石化及人物卡示例台词原句照抄）；
+  - `lintDirectorV7Script` 动态提取人物卡中的短句字数上限、「别人抱不动，唯独 X 抱得动」、「坚称没胖/禁 200 斤承重梗」及禁用词，并强制核验 **3–5 场紧凑上限（防 6+ 场碎切注水）、蓝图字面禁令物理载体在第 1 场叮嘱台词落地（如「不准离开椅子」绝不缩句丢掉载体词）、平行切场 `A→B→A` 角色零无离场瞬移、以及 82 集训练集高辨识度原话台词防跨集背诵复读**（排除作者 `lockedDialogue` 与上游显式引用），首轮违规时附带精确诊断自动触发最多 1 次重写。
 - **下游无缝衔接**：导演台点「采纳并填入」或「填入并拆镜头」后，分场剧本正文直接回填左侧剧情入口，走既有 `/api/production/run/story/start` → `Visual Guardrails` → `Full Story` → `Animation Plan 4.0`。
 
 ## 3. 云端一键启动与 `.env` 切换
