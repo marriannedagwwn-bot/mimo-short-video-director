@@ -193,6 +193,9 @@ test("生成失败时画布只提供该任务所属平台的查询入口", () =>
   assert.match(markup({provider:"Lovart",remoteProjectId:"project-1"}), /www\.lovart\.ai\/canvas\?projectId=project-1/);
   assert.match(markup({provider:"Lovart",remoteProjectId:"project-1"}), /data-provider="Lovart"/);
   assert.doesNotMatch(markup({provider:"Lovart"}), /data-sc-recover=/);
+  assert.match(markup({provider:"Dreamina",remoteTaskId:"drv-submit-1"}), /jimeng\.jianying\.com\/ai-tool\/home\//);
+  assert.match(markup({provider:"Dreamina",remoteTaskId:"drv-submit-1"}), /data-provider="Dreamina"/);
+  assert.doesNotMatch(markup({provider:"Dreamina"}), /data-sc-recover=/);
   assert.match(markup({provider:"LibTV"}), /data-task-id="task-1"/);
   assert.doesNotMatch(markup({provider:"Veo"}), /data-sc-recover=/);
 });

@@ -32,9 +32,11 @@ import { JimengImageClient, JimengImageConfigError, JimengImageProviderError, bu
 import {createLocalFluxClient} from "./src/local-flux-image.js";
 import { GeminiImageClient, GeminiImageConfigError, GeminiImageProviderError } from "./src/gemini-image-client.js";
 import { isMediaOutputAspectRatio } from "./public/animation-plan-settings.js";
-import { LOCAL_FLUX_MODEL, IMAGE_GENERATION_PROVIDERS, GEMINI_IMAGE_SUPPORTED_ASPECT_RATIOS, CANVAS_IMAGE_RATIOS, canvasGeminiImageSizes, geminiImageAspectRatioFromSize, jimengCanvasDimensions, normalizeImageGenerationProvider } from "./public/gemini-image-models.js";
+import { LOCAL_FLUX_MODEL, IMAGE_GENERATION_PROVIDERS, GEMINI_IMAGE_SUPPORTED_ASPECT_RATIOS, DREAMINA_SUPPORTED_ASPECT_RATIOS, CANVAS_IMAGE_RATIOS, canvasGeminiImageSizes, canvasDreaminaImageSizes, geminiImageAspectRatioFromSize, jimengCanvasDimensions, normalizeImageGenerationProvider } from "./public/gemini-image-models.js";
 import { lovartImageClient, lovartQuotes, decideLovartQuote, recoverLovartShotVideo } from "./src/lovart-media.js";
-import { authorizeLovartGeneration, lovartConnection, canvasAccountStatus, connectLovartAccount, disconnectCanvasAccount, useLibTvDirectOnly, libTvDirectAction, libTvCatalog, libTvImageFormats, libTvVideoResolutions, localLibTvRequest, switchCanvasAccount } from "./src/libtv-connection.js";
+import { dreaminaImageClient, recoverDreaminaShotVideo, dreaminaTaskHistory, dreaminaTaskStatus, withDreaminaDownload } from "./src/dreamina-media.js";
+import { dreaminaImageModelSpec } from "./src/dreamina-cli.js";
+import { authorizeLovartGeneration, lovartConnection, dreaminaConnection, canvasAccountStatus, connectLovartAccount, disconnectCanvasAccount, useLibTvDirectOnly, libTvDirectAction, libTvCatalog, libTvImageFormats, libTvVideoResolutions, localLibTvRequest, cancelDreaminaLogin, pollDreaminaLogin, startDreaminaLogin, switchCanvasAccount } from "./src/libtv-connection.js";
 import { cancelLibTvTask, libTvImageClient, recoverLibTvShotVideo } from "./src/libtv-media.js";
 import { WorkflowService } from "./src/workflow.js";
 import { DirectorPlanGeminiSessions } from "./src/director-plan-gemini-session.js";
@@ -256,7 +258,7 @@ const geminiImageClient = config.geminiImage.enabled ? new GeminiImageClient(con
 const localFluxClient = createLocalFluxClient();
 const defaultImageProvider = resolveDefaultImageProvider(config);
 useLibTvDirectOnly();
-const defaultImageModel = defaultImageProvider === "Lovart" ? "" : defaultImageProvider === "LocalFlux" ? LOCAL_FLUX_MODEL : defaultImageProvider === "LibTV" ? "lib-image-2" : defaultImageProvider === "GeminiImage" ? config.geminiImage.model : config.jimeng.model;
+const defaultImageModel = defaultImageProvider === "Lovart" ? "" : defaultImageProvider === "Dreamina" ? "5.0" : defaultImageProvider === "LocalFlux" ? LOCAL_FLUX_MODEL : defaultImageProvider === "LibTV" ? "lib-image-2" : defaultImageProvider === "GeminiImage" ? config.geminiImage.model : config.jimeng.model;
 const envStageDefaults = buildStageDefaults(config, { mimoClient, qwenClient });
 const clients = {
   MiMo: mimoClient, Qwen: qwenClient, DeepSeek: deepseekClient, Claude: claudeClient,
@@ -582,7 +584,7 @@ const routes = {
       videoModel: setting.model,
       ...(productionMedia ? {
         libTvRunId: productionMedia.runId,
-        ...(setting.provider === "Lovart" ? {runId:productionMedia.runId, accountVersion:body.accountVersion} : {}),
+        ...(["Lovart", "Dreamina"].includes(setting.provider) ? {runId:productionMedia.runId, accountVersion:body.accountVersion} : {}),
         outputRoot: productionMedia.videoOutputRoot,
         publicBasePath: productionMedia.videoPublicBasePath,
         filenamePrefix: productionMedia.filenamePrefix,
@@ -1626,7 +1628,7 @@ function characterReferenceImagesTaskDefinition({ projectId, runId, input }) {
             selectedVariant: requireCurrentArtifact(run, `variant:${variantId}`).content
           }),
           productionContext: productionContextForLineage(projectId, runId, planEntry.lineage),
-          ...(imageSetting.provider === "Lovart" ? {accountVersion:input.accountVersion} : {}),
+          ...(["Lovart", "Dreamina"].includes(imageSetting.provider) ? {accountVersion:input.accountVersion} : {}),
           imageProvider: imageSetting.provider,
           imageModel: imageSetting.model,
           artifactId,
@@ -1637,7 +1639,7 @@ function characterReferenceImagesTaskDefinition({ projectId, runId, input }) {
           count,
           promptDigest: contentDigest(prompt),
           referenceImageDigest: contentDigest(String(input.referenceImageDataUrl || "")),
-          ...(imageSetting.provider === "Lovart" ? {accountVersion:input.accountVersion} : {}),
+          ...(["Lovart", "Dreamina"].includes(imageSetting.provider) ? {accountVersion:input.accountVersion} : {}),
           provider: imageSetting.provider,
           model: imageSetting.model
         },
@@ -1715,7 +1717,7 @@ function locationReferenceImagesTaskDefinition({ projectId, runId, input }) {
           size,
           ...sizeOverride,
           productionContext: productionContextForLineage(projectId, runId, planEntry.lineage),
-          ...(imageSetting.provider === "Lovart" ? {accountVersion:input.accountVersion} : {}),
+          ...(["Lovart", "Dreamina"].includes(imageSetting.provider) ? {accountVersion:input.accountVersion} : {}),
           imageProvider: imageSetting.provider,
           imageModel: imageSetting.model,
           artifactId
@@ -1725,7 +1727,7 @@ function locationReferenceImagesTaskDefinition({ projectId, runId, input }) {
           promptDigest: contentDigest(prompt),
           size,
           ...sizeOverride,
-          ...(imageSetting.provider === "Lovart" ? {accountVersion:input.accountVersion} : {}),
+          ...(["Lovart", "Dreamina"].includes(imageSetting.provider) ? {accountVersion:input.accountVersion} : {}),
           provider: imageSetting.provider,
           model: imageSetting.model,
           ...(referenceSource ? { referenceImageDigest: contentDigest(referenceImageDataUrl) } : {})
@@ -1780,6 +1782,11 @@ function resolveImageGenerationSetting(body = {}) {
     if (!/^generate_image_[a-z0-9_]{1,120}$/.test(overrideModel)) throw new InputError("请选择 Lovart 图片模型。");
     return {provider, model:overrideModel, maxImages:4};
   }
+  if (provider === "Dreamina") {
+    const model = overrideModel || "5.0";
+    if (!dreaminaImageModelSpec(model)) throw new InputError("请选择即梦官网支持的图片模型。");
+    return { provider, model, maxImages: 4 };
+  }
   if (provider === "LibTV") return { provider, model: overrideModel || "lib-image-2", maxImages: 4 };
   if (provider === "GeminiImage") {
     return {
@@ -1798,7 +1805,11 @@ function resolveImageGenerationSetting(body = {}) {
 function canvasImageOutput(input, setting, defaultPixels) {
   const { outputAspectRatio:ratio, imageSize:tier } = input;
   if (ratio === undefined && tier === undefined) return {};
-  const ratios = setting.provider === "GeminiImage" ? GEMINI_IMAGE_SUPPORTED_ASPECT_RATIOS : CANVAS_IMAGE_RATIOS;
+  const ratios = setting.provider === "GeminiImage"
+    ? GEMINI_IMAGE_SUPPORTED_ASPECT_RATIOS
+    : setting.provider === "Dreamina"
+      ? DREAMINA_SUPPORTED_ASPECT_RATIOS
+      : CANVAS_IMAGE_RATIOS;
   if (ratio !== undefined && !(setting.provider === "LibTV" ? isMediaOutputAspectRatio(ratio) : ratios.includes(ratio))) {
     throw new ProductionStateError("图片输出画幅无效。", {code:"IMAGE_RATIO_INVALID", httpStatus:400});
   }
@@ -1808,8 +1819,10 @@ function canvasImageOutput(input, setting, defaultPixels) {
     const size = jimengCanvasDimensions(ratio || geminiImageAspectRatioFromSize(defaultPixels), tier ?? "2K");
     if (size) return {size};
   } else if (tier === undefined || (typeof tier === "string" && tier.length > 0 && tier.length <= 24 &&
-      (setting.provider === "LibTV" || canvasGeminiImageSizes(setting.model).includes(tier)))) {
-    return {...(ratio ? {size:ratio} : {}), ...(tier ? {imageSize:tier} : {})};
+      (setting.provider === "LibTV"
+        || (setting.provider === "Dreamina" && canvasDreaminaImageSizes(setting.model).includes(tier.toUpperCase()))
+        || (setting.provider === "GeminiImage" && canvasGeminiImageSizes(setting.model).includes(tier))))) {
+    return {...(ratio ? {size:ratio} : {}), ...(tier ? {imageSize:setting.provider === "Dreamina" ? tier.toUpperCase() : tier} : {})};
   }
   throw new ProductionStateError("所选生图模型不支持这个分辨率。", {code:"IMAGE_SIZE_INVALID", httpStatus:400});
 }
@@ -1818,6 +1831,7 @@ function requireConfiguredImageClient(provider = defaultImageProvider) {
   if (provider === "LocalFlux") return localFluxClient;
   if (provider === "LibTV") return libTvImageClient;
   if (provider === "Lovart") return lovartImageClient;
+  if (provider === "Dreamina") return dreaminaImageClient;
   if (provider === "GeminiImage") {
     if (!geminiImageClient) {
       throw new GeminiImageConfigError("未配置 Google 生图服务（GEMINI_API_KEY）。请在 .env 中设置 GEMINI_API_KEY。");
@@ -1947,7 +1961,7 @@ async function executeLocationReferenceImagesTask(input, context) {
 
 // 流式/并发出图：收图 → 落盘 → 心跳。角色参考图与场景参考图共用，支持 Jimeng 与 GeminiImage。
 async function streamImageGenerationIntoTask({ client, imageProvider, input, context, productionMedia, request, fileLabel, outputFormat = "", resultFields, codes }) {
-  if (imageProvider === "Lovart") Object.assign(request, {runId:productionMedia.runId, label:fileLabel, accountVersion:input.accountVersion});
+  if (["Lovart", "Dreamina"].includes(imageProvider)) Object.assign(request, {runId:productionMedia.runId, label:fileLabel, accountVersion:input.accountVersion});
   if (imageProvider === "LibTV") request.libTvRunId = productionMedia.runId;
   const ready = [];
   const failed = [];
@@ -2116,8 +2130,8 @@ function canvasImageTaskDefinition({projectId,runId,kind,input}) {
         prompt = ["以参考图为该分镜的取景底图，绘制一张独立的场景机位参考图。保留环境布局、物件位置、光线和原图画风，留出演员表演空间。不要画文字、编号、人物或拼图。",
           beat.framing, beat.camera, input.requirement].filter(Boolean).join("\n");
       }
-      return {input:{...(setting.provider === "Lovart" ? {accountVersion:input.accountVersion} : {}),productionContext:productionContextForLineage(projectId,runId,entry.lineage),imageModel:setting.model,count:1,prompt,size},
-        idempotencyInput:{reference:contentDigest(reference),model:setting.model,provider:setting.provider,...(setting.provider === "Lovart" ? {accountVersion:input.accountVersion} : {}),...(camera ? {prompt,size} : {})}};
+      return {input:{...(["Lovart", "Dreamina"].includes(setting.provider) ? {accountVersion:input.accountVersion} : {}),productionContext:productionContextForLineage(projectId,runId,entry.lineage),imageModel:setting.model,count:1,prompt,size},
+        idempotencyInput:{reference:contentDigest(reference),model:setting.model,provider:setting.provider,...(["Lovart", "Dreamina"].includes(setting.provider) ? {accountVersion:input.accountVersion} : {}),...(camera ? {prompt,size} : {})}};
     },
     execute:async (trusted,context) => {
       const media = await resolveProductionMediaContext(trusted,{required:true});
@@ -2747,6 +2761,33 @@ const server = http.createServer(async (request, response) => {
       if (request.method === "POST" && url.pathname === "/api/canvas-account/lovart/quote") {
         decideLovartQuote(await readJson(request, {limit:1024}));
         return json(response, 200, {ok:true});
+      }
+      if (request.method === "POST" && url.pathname === "/api/canvas-account/dreamina/history") {
+        return json(response, 200, await dreaminaTaskHistory(await readJson(request, {limit:1024})));
+      }
+      if (request.method === "POST" && url.pathname === "/api/canvas-account/dreamina/task") {
+        return json(response, 200, await dreaminaTaskStatus(await readJson(request, {limit:1024})));
+      }
+      if (request.method === "POST" && url.pathname === "/api/canvas-account/dreamina/download") {
+        await withDreaminaDownload(await readJson(request, {limit:1024}), async ({handle,type,size,signal}) => {
+          response.writeHead(200, {"Content-Type":type, "Content-Length":size, "Content-Disposition":"attachment",
+            "X-Content-Type-Options":"nosniff"});
+          try {
+            await pipeline(handle.createReadStream({start:0,autoClose:false}),response,{signal});
+          } catch (error) {
+            if (!response.destroyed) response.destroy(error);
+          }
+        });
+        return;
+      }
+      if (request.method === "POST" && url.pathname === "/api/canvas-account/dreamina/connect") {
+        return json(response, 200, await startDreaminaLogin(await readJson(request, {limit:1024})));
+      }
+      if (request.method === "POST" && url.pathname === "/api/canvas-account/dreamina/cancel") {
+        return json(response, 200, cancelDreaminaLogin(await readJson(request, {limit:1024})));
+      }
+      if (request.method === "POST" && url.pathname === "/api/canvas-account/dreamina/poll") {
+        return json(response, 200, await pollDreaminaLogin(await readJson(request, {limit:1024})));
       }
       if (request.method === "POST" && url.pathname === "/api/canvas-account/switch") {
         return json(response, 200, await switchCanvasAccount(await readJson(request, {limit:1024})));
@@ -3639,6 +3680,10 @@ async function healthByProvider(clients, config, localAccountAccess = false) {
         const info = account.lovartCatalog || {connected:false};
         Object.assign(videoCatalog.Lovart, info, {version:account.version, configured:!!account.generationAuthorized, reachable:info.connected, modelAvailable:info.connected});
       }
+      if (account.provider === "Dreamina") {
+        const info = account.dreaminaCatalog || {connected:false};
+        Object.assign(videoCatalog.Dreamina, info, {version:account.version, configured:!!account.generationAuthorized, reachable:info.connected, modelAvailable:info.connected});
+      }
       const catalog = account.catalog || {connected:false,images:[],videos:[]};
       Object.assign(videoCatalog.LibTV, catalog, { configured: catalog.connected, reachable: catalog.connected, modelAvailable: catalog.connected });
     } catch (error) { videoCatalog.LibTV.reason = error.message; }
@@ -3793,6 +3838,10 @@ async function readJson(request, options = {}) {
     if (!localLibTvRequest(request)) throw new ProductionStateError("请在本机使用已授权的 Lovart 账号。", {httpStatus:403});
     await lovartConnection(input.accountVersion);
   }
+  if (["dreamina", "jimengweb", "jimeng-web", "jimeng_web", "即梦官网"].includes(String(mediaProvider || "").trim().toLowerCase())) {
+    if (!localLibTvRequest(request)) throw new ProductionStateError("请在本机使用已授权的即梦官网账号。", {httpStatus:403});
+    await dreaminaConnection(input.accountVersion);
+  }
   if (String(mediaProvider || "").trim().toLowerCase() === "libtv" && !localLibTvRequest(request)) {
     throw new ProductionStateError("请在本机使用已授权的 LibTV 账户。", { code: "LIBTV_LOCAL_ONLY", httpStatus: 403 });
   }
@@ -3860,8 +3909,8 @@ async function handleProductionStateRequest(pathname, body = {}, request = null)
   if (pathname === "/api/production/shot-video/adopt-upscaled") {
     return adoptUpscaledShotVideo(body);
   }
-  if (pathname === "/api/production/shot-video/libtv-recover" || pathname === "/api/production/shot-video/lovart-recover") {
-    const provider = pathname.endsWith("/lovart-recover") ? "Lovart" : "LibTV";
+  if (pathname === "/api/production/shot-video/libtv-recover" || pathname === "/api/production/shot-video/lovart-recover" || pathname === "/api/production/shot-video/dreamina-recover") {
+    const provider = pathname.endsWith("/lovart-recover") ? "Lovart" : pathname.endsWith("/dreamina-recover") ? "Dreamina" : "LibTV";
     if (request && !localLibTvRequest(request)) {
       throw new ProductionStateError(`请在本机使用已授权的 ${provider} 账户。`, { code: `${provider.toUpperCase()}_LOCAL_ONLY`, httpStatus: 403 });
     }
@@ -4361,6 +4410,8 @@ async function recoverProviderShotVideoRoute(body, provider) {
   try {
     const recovered = provider === "Lovart"
       ? await recoverLovartShotVideo({accountVersion:body.accountVersion, progress:targetTask.progress, model:modelName, outputPathForCandidate})
+      : provider === "Dreamina"
+        ? await recoverDreaminaShotVideo({accountVersion:body.accountVersion, progress:targetTask.progress, model:modelName, outputPathForCandidate})
         : await recoverLibTvShotVideo({runId, projectId:targetTask.progress?.libTvProjectId, taskId:targetTask.taskId,
           shotId, candidateCount:targetTask.progress?.libTvProjectId?.startsWith("direct-") ? targetTask.progress?.candidateCount : 1, outputPathForCandidate});
     const aspectRatio = productionMedia.planAspectRatio || "16:9";
@@ -5231,7 +5282,7 @@ async function streamCharacterReferenceImages(request, response) {
         { taskId: `stream-image-${randomUUID()}`, signal: streamAbort.signal },
         () => client.generateImagesStream({
           ...(imageSetting.provider === "LibTV" ? { libTvRunId: productionMedia.runId } : {}),
-          ...(imageSetting.provider === "Lovart" ? {runId:productionMedia.runId, accountVersion:body.accountVersion} : {}),
+          ...(["Lovart", "Dreamina"].includes(imageSetting.provider) ? {runId:productionMedia.runId, accountVersion:body.accountVersion} : {}),
           referenceImageDataUrl: body.referenceImageDataUrl,
           characterReference: body.characterReference,
           count,

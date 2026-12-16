@@ -107,7 +107,7 @@ import {
 } from "./gemini-models.js";
 import {
   GEMINI_IMAGE_MODELS,
-  CANVAS_IMAGE_RATIOS, GEMINI_IMAGE_SUPPORTED_ASPECT_RATIOS, canvasGeminiImageSizes, geminiImageAspectRatioFromSize, jimengCanvasDimensions,
+  CANVAS_IMAGE_RATIOS, GEMINI_IMAGE_SUPPORTED_ASPECT_RATIOS, DREAMINA_SUPPORTED_ASPECT_RATIOS, canvasGeminiImageSizes, canvasDreaminaImageSizes, geminiImageAspectRatioFromSize, jimengCanvasDimensions,
   GEMINI_IMAGE_MODEL_LABELS,
   GEMINI_IMAGE_PROVIDER,
   IMAGE_GENERATION_PROVIDERS, LOCAL_FLUX_MODEL, localFluxDimensions,
@@ -490,7 +490,7 @@ const MODEL_STAGE_DEFS = [
   { key: REFERENCE_REWRITE_STAGE, label: "主题变体", hint: "看抽帧图和去配乐后的台词，写原片拆解和几篇完整剧本", capability: "看图写稿", capabilityKind: "vision", optional: true },
   { key: "characterReference", label: "人物图修正", hint: "根据上传图片修正角色描述", capability: "视觉模型", capabilityKind: "vision" },
   { key: "imageGeneration", label: "图片生成", hint: "角色参考图、场景空景图", capability: "图片生成", capabilityKind: "image", providers: [...IMAGE_GENERATION_PROVIDERS], optional: true },
-  { key: "shotVideo", label: "镜头视频", hint: "全能参考单镜头视频候选", capability: "视频生成", capabilityKind: "video", providers: ["Seedance", "MiniMax", "LocalH3", "MetaAI", "GeminiOmni", "Veo", "LibTV", "Lovart"], optional: true }
+  { key: "shotVideo", label: "镜头视频", hint: "全能参考单镜头视频候选", capability: "视频生成", capabilityKind: "video", providers: ["Seedance", "MiniMax", "LocalH3", "MetaAI", "GeminiOmni", "Veo", "LibTV", "Lovart", "Dreamina"], optional: true }
 ];
 const mediaModelStages = MODEL_STAGE_DEFS.filter(stage => ["imageGeneration", "shotVideo"].includes(stage.key));
 const globalModelStages = MODEL_STAGE_DEFS.filter(stage => !mediaModelStages.includes(stage));
@@ -504,6 +504,7 @@ const SHOT_VIDEO_PROVIDER_LABELS = {
   GeminiOmni: "Google Gemini Omni",
   Veo: "Google Veo 3.1",
   LocalH3: "本地 H3（ComfyUI）",
+  Dreamina: "即梦官网",
   LocalUpscale: "本地超清"
 };
 const SHOT_VIDEO_PROVIDER_EYEBROWS = {
@@ -513,6 +514,7 @@ const SHOT_VIDEO_PROVIDER_EYEBROWS = {
   GeminiOmni: "GEMINI OMNI",
   Veo: "GOOGLE VEO 3.1",
   LocalH3: "本地 H3",
+  Dreamina: "DREAMINA · 即梦",
   LocalUpscale: "LOCAL UPSCALE"
 };
 const MODEL_OPTION_CATALOG = {
@@ -2009,12 +2011,13 @@ function durableTaskKindForEndpoint(endpoint) {
 
 async function createDurableTask(kind, input) {
   const stage = kind === "shotVideo" ? "shotVideo" : ["characterReferenceImages","locationReferenceImages","canvasCameraImage","canvasPanorama","tailDenoise"].includes(kind) ? "imageGeneration" : "";
-  if (stage && (input.modelOverrides?.[stage]?.provider || effectiveStageSetting(stage).provider) === "Lovart") {
-    if (!state.providers.Lovart?.configured) {
+  const stageProvider = stage ? (input.modelOverrides?.[stage]?.provider || effectiveStageSetting(stage).provider) : "";
+  if (stageProvider === "Lovart" || stageProvider === "Dreamina") {
+    if (!state.providers[stageProvider]?.configured) {
       canvasAccount?.open();
-      throw Error("请在画布账号弹窗连接 Lovart 生成服务。");
+      throw Error(stageProvider === "Dreamina" ? "请在画布账号弹窗连接即梦账号。" : "请在画布账号弹窗连接 Lovart 生成服务。");
     }
-    input = {...input, accountVersion:state.providers.Lovart.version};
+    input = {...input, accountVersion:state.providers[stageProvider].version};
   }
   return api("/api/tasks/create", {
     projectId: state.production.projectId,
@@ -4843,9 +4846,10 @@ function renderStoryboardCanvasPage(data, variantId) {
     const model = String(video?.model || result?.model || "").trim();
     if (!provider && !model) return "";
     if (provider === "LocalUpscale") return model || "本地超清";
-    if (["LibTV", "Lovart"].includes(provider)) {
+    if (["LibTV", "Lovart", "Dreamina"].includes(provider)) {
       const friendly = canvasModelName("shotVideo", provider, model);
-      return friendly ? `${provider} · ${friendly}` : provider;
+      const label = provider === "Dreamina" ? "即梦官网" : provider;
+      return friendly ? `${label} · ${friendly}` : label;
     }
     return shotVideoResultLabel({ provider, model }, { provider, model });
   };
@@ -5121,8 +5125,9 @@ function mountCanvasBilling(root, imageTools) {
         return snap.shotVideo?.provider === provider || snap.imageGeneration?.provider === provider;
       }).length;
     },
-    onCatalog(catalog, version, lovart, generationAuthorized) {
-      state.providers.Lovart = {...lovart, version, configured:!!generationAuthorized, reachable:!!lovart?.connected, modelAvailable:!!lovart?.connected};
+    onCatalog(catalog, version, lovart, generationAuthorized, dreamina) {
+      state.providers.Lovart = {...lovart, version, configured:!!(lovart?.connected && generationAuthorized), reachable:!!lovart?.connected, modelAvailable:!!lovart?.connected};
+      state.providers.Dreamina = {...dreamina, version, configured:!!(dreamina?.connected && generationAuthorized), reachable:!!dreamina?.connected, modelAvailable:!!dreamina?.connected, maxImages:4, roleImageSize:"1728x2304"};
       if (catalogVersion && catalogVersion !== version) libTvResolutions.clear();
       catalogVersion = version;
       state.providers.LibTV = {...state.providers.LibTV, account:null, billingAccount:null, images:[], videos:[],
@@ -5173,11 +5178,11 @@ function canvasImageTools(plan, variantId) {
       }).catch(error => libTvSizes.set(key, {error:error.message})).finally(() => storyboardCanvas?.refreshImageParameters());
     }
     const catalog = libTvSizes.get(key);
-    const ratios = provider === "GeminiImage" ? GEMINI_IMAGE_SUPPORTED_ASPECT_RATIOS : CANVAS_IMAGE_RATIOS;
+    const ratios = provider === "GeminiImage" ? GEMINI_IMAGE_SUPPORTED_ASPECT_RATIOS : provider === "Dreamina" ? DREAMINA_SUPPORTED_ASPECT_RATIOS : CANVAS_IMAGE_RATIOS;
     const platform = canvasFormatOptions(ratios, catalog?.formats, ratio);
     const supported = provider === "LibTV" && !catalog?.formats || platform.supported;
-    const sizes = provider === "LocalFlux" ? [] : provider === "Jimeng" ? ["2K","3K"] : provider === "GeminiImage" ? canvasGeminiImageSizes(model) : platform.sizes;
-    const defaultSize = provider === "LocalFlux" ? (platform.supported ? localFluxDimensions(ratio).join("×") : "不支持") : provider === "Jimeng" ? (settings.ratio || pixels === jimengCanvasDimensions(ratio,"2K") ? "2K" : pixels) : (provider === "GeminiImage" && sizes.length ? defaults.imageSize : "") || "模型默认";
+    const sizes = provider === "LocalFlux" ? [] : provider === "Jimeng" ? ["2K","3K"] : provider === "Dreamina" ? canvasDreaminaImageSizes(model) : provider === "GeminiImage" ? canvasGeminiImageSizes(model) : platform.sizes;
+    const defaultSize = provider === "LocalFlux" ? (platform.supported ? localFluxDimensions(ratio).join("×") : "不支持") : provider === "Jimeng" ? (settings.ratio || pixels === jimengCanvasDimensions(ratio,"2K") ? "2K" : pixels) : provider === "Dreamina" ? "2K" : (provider === "GeminiImage" && sizes.length ? defaults.imageSize : "") || "模型默认";
     const size = settings.model === provider + "/" + model && settings.size && settings.size !== defaultSize &&
       (sizes.includes(settings.size) || (provider === "LibTV" && !catalog?.formats)) ? settings.size : "";
     const sizeChoices = sizes.map(value => ({value:value === defaultSize ? "" : value, label:value}));
@@ -8739,15 +8744,15 @@ async function recoverShotVideoForCanvas(variantId, shotId, taskId, provider) {
   const artifactId = shotVideoArtifactId(variantId, shotId);
   const token = beginArtifactRequest(state.production, artifactId, crypto.randomUUID());
   try {
-    const endpoint = provider === "Lovart" ? "lovart-recover" : "libtv-recover";
+    const endpoint = provider === "Lovart" ? "lovart-recover" : provider === "Dreamina" ? "dreamina-recover" : "libtv-recover";
     const result = await api(`/api/production/shot-video/${endpoint}`, { ...token, variantId, shotId, taskId,
-      ...(provider === "Lovart" && {accountVersion:state.providers.Lovart?.version}) });
+      ...(["Lovart", "Dreamina"].includes(provider) && {accountVersion:state.providers[provider]?.version}) });
     assertCurrentProductionRequest(token);
     acceptProductionCommit(result);
     setShotVideoStateItem(shotId, result.content, variantId);
     updateShotVideoResult(shotId);
     renderShotVideoModalResults();
-    ensureCanvasToasts().show({ key: "shot-video-recover", tone: "ready", message: `已从 ${provider} 找回 ${shotId} 成片` });
+    ensureCanvasToasts().show({ key: "shot-video-recover", tone: "ready", message: `已从 ${provider === "Dreamina" ? "即梦" : provider} 找回 ${shotId} 成片` });
   } catch (error) {
     if (!browserWorkspace.isCurrent(workspaceEpoch)) return;
     ensureCanvasToasts().show({ key: "shot-video-recover", tone: "error", message: error.message || `重新获取 ${shotId} 状态失败` });
@@ -9073,7 +9078,7 @@ function updateTaskSnapshot(task, { render = true } = {}) {
     void answerLovartQuote(quote, task.runId, quote.version).catch(error => setAnimationStatus(error.message, "error"));
   }
   if (!rememberTaskSnapshot(state.taskSnapshots, task)) return;
-  if (task.status === "completed" && [task.modelSnapshot?.imageGeneration,task.modelSnapshot?.shotVideo].some(setting => setting?.provider === "Lovart")) {
+  if (task.status === "completed" && [task.modelSnapshot?.imageGeneration,task.modelSnapshot?.shotVideo].some(setting => ["Lovart", "Dreamina"].includes(setting?.provider))) {
     void canvasAccount?.refresh();
   }
   applyTaskMediaStatus(task, { render });
@@ -9103,7 +9108,9 @@ function applyTaskMediaStatus(task, { render = false } = {}) {
     if (taskForUi({ kinds: [task.kind], artifactId: target.artifactId })?.taskId !== task.taskId) return;
     const view = taskStatusView(task, { lovartVideos: state.providers.Lovart?.videos });
     setShotVideoStateItem(target.shotId, { status: view.busy ? "running" : "error", message: view.message,
-      provider: task.modelSnapshot?.shotVideo?.provider, taskId: task.taskId, remoteProjectId: task.progress?.lovartReceipt?.projectId }, target.variantId);
+      provider: task.modelSnapshot?.shotVideo?.provider, taskId: task.taskId,
+      remoteTaskId: task.progress?.remoteTaskId || "",
+      remoteProjectId: task.progress?.lovartReceipt?.projectId }, target.variantId);
     if (render && target.variantId === state.selectedVariantId) updateShotVideoResult(target.shotId);
   }
 }
@@ -9428,6 +9435,9 @@ function renderShotVideoResolutionControl(resolution = shotVideoResolutionState(
   } else if (resolution.setting.provider === "Veo") {
     hint.textContent = "走 Google Cloud Vertex AI 官方接口，需在 .env 配好 VERTEX_PROJECT_ID 与 Service Account / gcloud 凭据。支持 720p / 1080p、4/6/8 秒（带参考图或 1080p 时必须为 8 秒）、最多 3 张 JPEG/PNG/WebP 参考图；Lite 型号不支持参考图。";
     hint.className = "shot-video-resolution-hint";
+  } else if (resolution.setting.provider === "Dreamina") {
+    hint.textContent = "使用已连接即梦官网账号的积分（全能参考模式）。支持图片、视频和音频参考素材。";
+    hint.className = "shot-video-resolution-hint";
   } else {
     hint.textContent = "分辨率越高，供应商收费越高、生成越慢。";
     hint.className = "shot-video-resolution-hint";
@@ -9498,7 +9508,7 @@ function shotVideoGeneratedAtText(value) {
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 function canvasModelName(stage, provider, model) {
-  if (["LibTV","Lovart"].includes(provider)) {
+  if (["LibTV","Lovart","Dreamina"].includes(provider)) {
     const catalog = stage === "imageGeneration" ? state.providers[provider]?.images : state.providers[provider]?.videos;
     const item = catalog?.find(row => row.id === model);
     return item ? item.name + (item.premium ? " · 会员" : "") : model;
@@ -9522,9 +9532,9 @@ function canvasModelButtonContent(stage, { provider, model }) {
 function canvasMediaModelOptions(stageKey) {
   const stage = mediaModelStages.find(item => item.key === stageKey);
   const current = stageKey === "shotVideo" ? shotVideoSetting() : imageGenerationSetting();
-  const sources = { LocalFlux:"本机", Seedance: "火山方舟", Jimeng: "即梦", GeminiImage: "Google", GeminiOmni: "Google", Veo: "Google", LocalH3: "本地 H3", MetaAI: "Meta AI" };
+  const sources = { LocalFlux:"本机", Seedance: "火山方舟", Jimeng: "即梦", Dreamina: "即梦官网", GeminiImage: "Google", GeminiOmni: "Google", Veo: "Google", LocalH3: "本地 H3", MetaAI: "Meta AI" };
   return modelRoutesForStages([stage])
-    .filter(({ provider, model }) => !["LibTV","Lovart"].includes(provider) || (state.providers[provider]?.connected && modelCatalogFor(provider, stageKey).includes(model)))
+    .filter(({ provider, model }) => !["LibTV","Lovart","Dreamina"].includes(provider) || (state.providers[provider]?.connected && modelCatalogFor(provider, stageKey).includes(model)))
     .map(({ provider, model }) => ({
       provider, model, name: canvasModelName(stageKey, provider, model), source: sources[provider] || provider,
       icon: mediaModelIcon(provider, model, stageKey), current: provider === current.provider && model === current.model
@@ -9537,7 +9547,7 @@ function openCanvasMediaModels(stage, trigger, onSelect) {
     label: stage === "shotVideo" ? "视频模型" : "图片模型",
     options: () => canvasMediaModelOptions(stage),
     select: item => { applyCanvasMediaModel(stage, item); onSelect?.(); },
-    connect: state.providers.LibTV?.connected || state.providers.Lovart?.connected ? null : () => { closeCanvasModelMenu(); canvasAccount?.open(); },
+    connect: state.providers.LibTV?.connected || state.providers.Lovart?.connected || state.providers.Dreamina?.connected ? null : () => { closeCanvasModelMenu(); canvasAccount?.open(); },
     escape
   });
 }
@@ -9846,7 +9856,8 @@ function modelSeriesNeedsCascade(groups = []) {
 function modelPickerText(model) {
   const libTv = state.providers?.LibTV;
   const lovart = state.providers?.Lovart;
-  const remote = [...(libTv?.images || []), ...(libTv?.videos || []), ...(lovart?.images || []), ...(lovart?.videos || [])].find(item => item.id === model);
+  const dreamina = state.providers?.Dreamina;
+  const remote = [...(libTv?.images || []), ...(libTv?.videos || []), ...(lovart?.images || []), ...(lovart?.videos || []), ...(dreamina?.images || []), ...(dreamina?.videos || [])].find(item => item.id === model);
   if (remote) return remote.name;
   const preset = localH3ModelPreset(model);
   if (preset) {
@@ -10182,13 +10193,13 @@ async function saveModelRows(stages, message) {
     if (!row) continue;
     const defaults = state.modelStages[stage.key] || {};
     const provider = row.querySelector("[data-model-provider]")?.value || defaults.provider || "";
-    if (["LibTV","Lovart"].includes(provider) && !state.providers?.[provider]?.connected) {
-      setModelSettingsStatus("请先在画布右上角连接 " + provider + " 生成账号。", "error");
+    if (["LibTV","Lovart","Dreamina"].includes(provider) && !state.providers?.[provider]?.connected) {
+      setModelSettingsStatus("请先在画布右上角连接 " + (provider === "Dreamina" ? "即梦" : provider) + " 生成账号。", "error");
       return;
     }
     const model = row.querySelector("[data-model-name]")?.value.trim() || defaults.model || "";
-    if (["LibTV","Lovart"].includes(provider) && !modelCatalogFor(provider, stage.key).includes(model)) {
-      setModelSettingsStatus("这个模型已不在 " + provider + " 目录中，请重新选择。", "error");
+    if (["LibTV","Lovart","Dreamina"].includes(provider) && !modelCatalogFor(provider, stage.key).includes(model)) {
+      setModelSettingsStatus("这个模型已不在 " + (provider === "Dreamina" ? "即梦" : provider) + " 目录中，请重新选择。", "error");
       return;
     }
     const supportedThinking = provider === "Gemini" ? geminiSupportedThinkingLevels(model) : [];
@@ -10362,7 +10373,7 @@ function isKnownQwenTextOnlyModel(model = "") {
 function imageGenerationSetting() {
   const effective = effectiveStageSetting("imageGeneration");
   const provider = effective.provider || state.imageProvider || "Jimeng";
-  const fallbackModel = provider === "Lovart" ? "" : provider === "LocalFlux" ? LOCAL_FLUX_MODEL : provider === "LibTV" ? "lib-image-2" : provider === GEMINI_IMAGE_PROVIDER ? GEMINI_IMAGE_MODELS[0] : "doubao-seedream-5-0-260128";
+  const fallbackModel = provider === "Lovart" ? "" : provider === "Dreamina" ? "5.0" : provider === "LocalFlux" ? LOCAL_FLUX_MODEL : provider === "LibTV" ? "lib-image-2" : provider === GEMINI_IMAGE_PROVIDER ? GEMINI_IMAGE_MODELS[0] : "doubao-seedream-5-0-260128";
   const model = effective.model
     || (provider === state.imageProvider ? state.imageModel : "")
     || state.providers?.[provider]?.defaultModel
@@ -10379,6 +10390,7 @@ function imageGenerationProviderConfigured(provider = imageGenerationSetting().p
 function imageGenerationMissingKeyHint(provider = imageGenerationSetting().provider) {
   if (provider === "LocalFlux") return state.providers?.LocalFlux?.reason || "请检查本地 FLUX 的模型目录。";
   if (provider === "Lovart") return "请在画布右上角登录 Lovart 并授权生成。";
+  if (provider === "Dreamina") return "请在画布右上角登录即梦官网账号。";
   if (provider === "LibTV") return "请在模型设置中连接 LibTV 账户。";
   return provider === GEMINI_IMAGE_PROVIDER
     ? "未检测到 GEMINI_API_KEY，生成时会提示配置错误。"
@@ -10427,7 +10439,7 @@ function modelOptionsForStage(stage, provider, selectedModel = "", defaultSettin
   const key = typeof stage === "string" ? stage : stage.key;
   if (!providerAllowedForStage(provider, key)) return [];
   const catalog = modelCatalogFor(provider, key);
-  if (provider === "Lovart") return catalog;
+  if (provider === "Lovart" || provider === "Dreamina") return catalog;
   if (provider === "LibTV") return catalog;
   const providerModels = Array.isArray(state.providers?.[provider]?.modelIds) ? state.providers[provider].modelIds : [];
   const candidates = [
@@ -10443,7 +10455,7 @@ function modelOptionsForStage(stage, provider, selectedModel = "", defaultSettin
   return filtered.length ? filtered : uniqueModels(catalog);
 }
 function modelCatalogFor(provider, stageKey) {
-  if (["LibTV","Lovart"].includes(provider)) {
+  if (["LibTV","Lovart","Dreamina"].includes(provider)) {
     const list = stageKey === "imageGeneration" ? state.providers?.[provider]?.images : state.providers?.[provider]?.videos;
     return (list || []).map(item => item.id);
   }
@@ -10454,7 +10466,7 @@ function modelCatalogFor(provider, stageKey) {
 }
 function providerDefaultModel(provider, stageKey) {
   const catalog = modelCatalogFor(provider, stageKey);
-  if (provider === "Lovart") return catalog[0] || "";
+  if (provider === "Lovart" || provider === "Dreamina") return catalog[0] || "";
   if (provider === "LibTV") {
     const tested = stageKey === "imageGeneration" ? "lib-image-2" : "star-video2-mini";
     return catalog.includes(tested) ? tested : catalog[0] || "";
@@ -10465,6 +10477,12 @@ function modelAllowedForStage(model, provider, stageKey) {
   if (!model) return false;
   if (!providerAllowedForStage(provider, stageKey)) return false;
   if (provider === "Lovart") return (stageKey === "imageGeneration" ? /^generate_image_[a-z0-9_]+$/ : /^generate_video_[a-z0-9_]+$/).test(model);
+  if (provider === "Dreamina") {
+    const known = stageKey === "imageGeneration"
+      ? ["5.0", "5.0Pro", "4.7", "4.6", "4.5", "4.1", "4.0", "3.1", "3.0"]
+      : ["seedance2.0", "seedance2.0fast", "seedance2.0mini", "seedance2.5", "seedance2.0_vip", "seedance2.0fast_vip"];
+    return known.includes(model);
+  }
   if (provider === "LibTV") return typeof model === "string" && model.length <= 150;
   if (provider === "LocalFlux") return model === LOCAL_FLUX_MODEL;
   if (provider === "DirectorV7") return modelCatalogFor(provider, stageKey).includes(model);
@@ -10474,7 +10492,7 @@ function modelAllowedForStage(model, provider, stageKey) {
 }
 function providerAllowedForStage(provider, stageKey) {
   if (provider === "DirectorV7") return stageKey === "storyPlanner" || stageKey === "storyPlannerReview";
-  if (["LibTV","Lovart"].includes(provider)) return stageKey === "shotVideo" || stageKey === "imageGeneration";
+  if (["LibTV","Lovart","Dreamina"].includes(provider)) return stageKey === "shotVideo" || stageKey === "imageGeneration";
   if (provider === "Gemini" && ["directorAgent", "imageGeneration", "shotVideo"].includes(stageKey)) return false;
   if (IMAGE_GENERATION_PROVIDERS.includes(provider)) return stageKey === "imageGeneration";
   if (provider === "MetaAI") return stageKey === "shotVideo";

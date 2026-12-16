@@ -182,6 +182,28 @@ test("画布只列出已连接 Lovart 的官方图片和视频模型，选择分
   assert.ok(app.canvasMediaModelOptions("shotVideo").every(row => row.provider !== "Lovart"));
 });
 
+test("画布只列出已连接即梦官网的图片和视频模型，选择分别进入各自的请求", async () => {
+  const app = await loadAppUi();
+  const catalog = {
+    connected: true,
+    images: [{ id: "5.0", name: "图片 5.0" }, { id: "5.0Pro", name: "图片 5.0 Pro" }],
+    videos: [{ id: "seedance2.0", name: "Seedance 2.0" }, { id: "seedance2.5", name: "Seedance 2.5", premium: true }]
+  };
+  app.state.providers.Dreamina = catalog;
+  for (const [stage, kind] of [["imageGeneration", "images"], ["shotVideo", "videos"]]) {
+    const remote = app.canvasMediaModelOptions(stage).filter(row => row.provider === "Dreamina");
+    assert.deepEqual(Array.from(remote, row => row.model), catalog[kind].map(item => item.id));
+    assert.equal(remote[0].source, "即梦官网");
+    await app.applyCanvasMediaModel(stage, remote[0]);
+    assert.equal(app.withModelOverrides({}).modelOverrides[stage].provider, "Dreamina");
+    assert.equal(app.withModelOverrides({}).modelOverrides[stage].model, remote[0].model);
+  }
+  const vipVideo = app.canvasMediaModelOptions("shotVideo").find(row => row.provider === "Dreamina" && row.model === "seedance2.5");
+  assert.equal(vipVideo.name, "Seedance 2.5 · 会员");
+  app.state.providers.Dreamina = { connected: false };
+  assert.ok(app.canvasMediaModelOptions("shotVideo").every(row => row.provider !== "Dreamina"));
+});
+
 test("模型设置里没有静态帧编译器、分镜终审、定向修订阶段；这些阶段的旧覆盖不随请求发出", async () => {
   const app = await loadAppUi({ story: true, plan: true });
   app.openModelSettings();

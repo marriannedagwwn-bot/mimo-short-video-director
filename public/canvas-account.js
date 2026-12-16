@@ -15,7 +15,13 @@ function escapeHtml(value) {
   })[ch]);
 }
 
-const otherProvider = provider => provider === "LibTV" ? "Lovart" : "LibTV";
+const ACCOUNT_PROVIDERS = ["LibTV", "Lovart", "Dreamina"];
+const PROVIDER_META = {
+  LibTV: { label: "LibTV", badge: "LT", badgeClass: "", desc: "微信扫码直连 · 支持图片、视频和参考素材" },
+  Lovart: { label: "Lovart", badge: "LV", badgeClass: " is-lovart", desc: "连接官网账号与个人积分" },
+  Dreamina: { label: "即梦", badge: "JM", badgeClass: " is-dreamina", desc: "手机扫码授权 · 无需保持官网开启" }
+};
+const providerLabel = provider => PROVIDER_META[provider]?.label || provider;
 
 export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, activeTasksCount}) {
   const popover = document.createElement("section");
@@ -27,7 +33,8 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
 
   let current, credits, notice = "", busy = false, refreshing = false, disposed = false;
   let open = false, tabId = null, popup = null;
-  let pendingAuth = null; // { provider: "LibTV" | "Lovart", mode: "connect" | "relogin" }
+  let pendingAuth = null;
+  let recentTasks = null, historyBusy = false;
   let confirmAction = null; // { type: "switch" | "logout", targetProvider?: string }
   let editLovartKeys = false;
   let revision = 0, attempt = 0;
@@ -54,43 +61,108 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
 
   function paintPill() {
     const provider = current?.provider;
-    const name = current?.account || provider;
-    const needsKey = provider === "Lovart" && !current?.generationAuthorized;
+    const displayProvider = providerLabel(provider);
+    const name = current?.account || displayProvider;
+    const needsLovartKey = provider === "Lovart" && !current?.generationAuthorized;
+    const needsDreaminaReconnect = provider === "Dreamina" && current?.generationAuthorized === false;
+    const verifying = pendingAuth?.provider === "Dreamina";
+    const needsAttention = verifying || needsLovartKey || needsDreaminaReconnect;
     const amount = amountText();
 
     const dot = button.querySelector("[data-account-dot]");
     if (dot) {
-      dot.className = "sc-account-dot" + (!provider ? " is-idle" : needsKey ? " is-warn" : "");
+      dot.className = "sc-account-dot" + (!provider ? " is-idle" : needsAttention ? " is-warn" : "");
     }
     const label = button.querySelector("[data-account-label]");
     if (label) {
-      label.textContent = provider ? [provider, current.account].filter(Boolean).join(" · ") : current ? "连接账号" : "账号";
+      label.textContent = verifying ? "即梦 · 等待授权" : provider ? [displayProvider, current.account].filter(Boolean).join(" · ") : current ? "连接账号" : "账号";
     }
     const badge = button.querySelector("[data-account-balance]");
     if (badge) {
-      badge.hidden = !provider;
-      badge.textContent = needsKey ? "待授权" : amount;
-      badge.classList.toggle("is-warn", Boolean(needsKey));
+      badge.hidden = verifying || !provider;
+      badge.textContent = needsDreaminaReconnect ? "待重连" : needsLovartKey ? "待授权" : amount;
+      badge.classList.toggle("is-warn", Boolean(needsAttention));
     }
     button.setAttribute("aria-expanded", String(open));
-    button.title = provider
-      ? provider + " · " + name + (needsKey ? " · 待授权生成" : " · 可用积分 " + amount)
+    button.title = verifying ? "即梦 · 等待授权" : provider
+      ? displayProvider + " · " + name + (needsDreaminaReconnect ? " · 登录已失效，请重新连接" : needsLovartKey ? " · 待授权生成" : " · 可用积分 " + amount)
       : "连接画布账号";
     button.setAttribute("aria-label", button.title);
   }
 
-  function renderEmptyChoice(provider, desc) {
-    const isLovart = provider === "Lovart";
+  function renderEmptyChoice(provider) {
+    const meta = PROVIDER_META[provider] || { label: provider, badge: provider.slice(0, 2).toUpperCase(), badgeClass: "", desc: "" };
     return `<button class="sc-acc-choice" type="button" data-login="${provider}"${busy ? " disabled" : ""}>
       <span class="sc-acc-brand-row">
-        <span class="sc-acc-badge${isLovart ? " is-lovart" : ""}">${isLovart ? "LV" : "LT"}</span>
+        <span class="sc-acc-badge${meta.badgeClass}">${meta.badge}</span>
         <span class="sc-acc-brand-meta">
-          <strong>${provider}</strong>
-          <small>${desc}</small>
+          <strong>${escapeHtml(meta.label)}</strong>
+          <small>${escapeHtml(meta.desc)}</small>
         </span>
       </span>
       <span class="sc-acc-choice-arrow" aria-hidden="true">连接 ↗</span>
     </button>`;
+  }
+
+  function renderDreaminaHistory() {
+    if (!recentTasks) return "";
+    const rows = recentTasks.map((task, i) => {
+      const state = task.status === "fail" ? "失败" : task.status === "success" ? "成功" : "待查询";
+      const label = task.type?.includes("video") ? "视频" : task.type?.includes("image") ? "图片" : "任务";
+      const result = task.checked && task.status === "success" && (task.images || task.videos);
+      const action = result ? "下载" : "详情";
+      const detail = [task.failure, task.queueStatus != null ? "队列 " + task.queueStatus : "",
+        task.estimatedRemainingSeconds != null ? "预计剩余 " + task.estimatedRemainingSeconds + " 秒" : "",
+        task.reportedCredits != null ? "回执 " + task.reportedCredits + " 积分" : "",
+        result && task.images > 1 ? "含 " + task.images + " 张，下载首张" : ""].filter(Boolean).join(" · ");
+      return `<div class="sc-acc-history-row">
+        <span>${label} · ${escapeHtml(task.submitId.slice(-8))} · ${state}</span>
+        <button type="button" class="sc-acc-mini" data-jm-result="${i}"${historyBusy ? " disabled" : ""}>${action}</button>
+        ${detail ? `<small>${escapeHtml(detail)}</small>` : ""}
+      </div>`;
+    });
+    return `<section class="sc-acc-history" aria-label="即梦最近的任务">
+      ${rows.join("") || "暂无历史任务"}
+    </section>`;
+  }
+
+  async function dreaminaHistoryAction(control) {
+    if (historyBusy || busy || current?.provider !== "Dreamina") return;
+    const {version,user} = current;
+    const valid = () => !disposed && current?.version === version && current.user === user;
+    const task = recentTasks?.[Number(control.dataset.jmResult)];
+    const kind = !task?.checked || task.status !== "success" ? null : task.videos ? "video" : task.images ? "image" : null;
+    if (!task && recentTasks) { recentTasks = null; notice = ""; paintPopover(); return; }
+    historyBusy = true;
+    notice = kind ? "正在取回已有结果…" : "正在查询即梦任务…";
+    paintPopover();
+    try {
+      if (!task) {
+        const data = await accountRequest("/api/canvas-account/dreamina/history", {version,limit:10});
+        if (valid()) recentTasks = data.tasks;
+      } else if (kind && task.status === "success") {
+        const response = await fetch("/api/canvas-account/dreamina/download",{
+          method:"POST",headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({version,submitId:task.submitId,kind})
+        });
+        if (!response.ok) throw Error("未能取回即梦结果，请稍后重试。");
+        const file = await response.blob();
+        if (!valid()) return;
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(file);
+        a.download = "即梦-" + task.submitId.slice(-8) + "." + file.type.split("/")[1];
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      } else {
+        const data = await accountRequest("/api/canvas-account/dreamina/task",{version,submitId:task.submitId});
+        if (valid()) Object.assign(task,data,{checked:true,type:data.type || task.type});
+      }
+      if (valid()) notice = "";
+    } catch (error) {
+      if (valid()) notice = error.message;
+    } finally {
+      if (valid()) { historyBusy = false; paintPopover(); }
+    }
   }
 
   function renderPendingAuth() {
@@ -103,6 +175,25 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
       </div>`;
     }
     const isRelogin = pendingAuth.mode === "relogin";
+    if (pendingAuth.provider === "Dreamina") {
+      if (pendingAuth.starting) return '<p role="status">正在检查本机即梦授权…</p>';
+      const msg = isRelogin ? "请用手机扫码确认新账号。" : "请用手机扫码并确认即梦授权。";
+      const codeHtml = pendingAuth.userCode
+        ? `<div class="sc-acc-device-code"><span>授权码</span><code>${escapeHtml(pendingAuth.userCode)}</code></div>`
+        : "";
+      const linkHtml = pendingAuth.verificationUri
+        ? `<button type="button" data-dreamina-verify>在电脑上验证 ↗</button>`
+        : "";
+      return `<div class="sc-acc-auth-progress">
+        <p role="status">${msg}如遇滑块或短信验证，请按即梦提示操作。关闭画布后，本机服务仍会等待确认。</p>
+        ${pendingAuth.qr ? `<img src="${escapeHtml(pendingAuth.qr)}" alt="即梦授权二维码" width="212" height="212" style="display:block;margin:8px auto">` : ""}
+        ${codeHtml}
+        <div class="sc-acc-inline-row">
+          ${linkHtml}
+          <button type="button" data-auth-cancel>取消</button>
+        </div>
+      </div>`;
+    }
     const msg = isRelogin
       ? "请在打开的 Lovart 官网切换并登录新账号，完成后点下方确认；取消不影响当前账号。"
       : "请在打开的 Lovart 官网完成登录，再回到这里点「我已完成登录」。";
@@ -118,9 +209,11 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
   function renderConfirmBox() {
     if (!confirmAction || !current?.provider) return "";
     const count = runningCountFor(current.provider);
+    const activeName = providerLabel(current.provider);
+    const targetName = providerLabel(confirmAction.targetProvider);
     const msg = confirmAction.type === "logout"
-      ? `当前有 ${count} 个 ${current.provider} 任务正在生成。退出会清空本机凭证并中止该平台的在途请求，确定退出吗？`
-      : `当前有 ${count} 个 ${current.provider} 任务正在生成。切到 ${confirmAction.targetProvider} 会保留 ${current.provider} 凭证，但画布模型菜单将切过去，继续吗？`;
+      ? `当前有 ${count} 个 ${activeName} 任务正在生成。退出会清空本机凭证并中止该平台的在途请求，确定退出吗？`
+      : `当前有 ${count} 个 ${activeName} 任务正在生成。切到 ${targetName} 会保留 ${activeName} 凭证，但画布模型菜单将切过去，继续吗？`;
     return `<div class="sc-acc-confirm">
       <p>${escapeHtml(msg)}</p>
       <div class="sc-acc-inline-row">
@@ -130,13 +223,43 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
     </div>`;
   }
 
+  function renderSwitchRow(other) {
+    const meta = PROVIDER_META[other] || { label: other, badge: other.slice(0, 2).toUpperCase(), badgeClass: "", desc: "" };
+    const savedOther = current?.saved?.[other] || null;
+    const otherDesc = savedOther
+      ? [
+        savedOther.account || meta.label,
+        savedOther.vipLevel || "",
+        other === "Lovart" && !savedOther.generationAuthorized ? "待填密钥" : "已保存凭证"
+      ].filter(Boolean).join(" · ")
+      : meta.desc;
+    return `<div class="sc-acc-switch-row">
+      <span class="sc-acc-badge is-sm${meta.badgeClass}">${meta.badge}</span>
+      <div class="sc-acc-switch-meta">
+        <div class="sc-acc-brand-line">
+          <strong>${escapeHtml(meta.label)}</strong>
+          ${savedOther ? `<span class="sc-acc-tag is-saved">已登录</span>` : ""}
+        </div>
+        <small>${escapeHtml(otherDesc)}</small>
+      </div>
+      ${savedOther
+        ? `<button class="sc-acc-switch-btn" type="button" data-switch="${other}"${busy ? " disabled" : ""}>切换</button>`
+        : `<button class="sc-acc-switch-btn is-connect" type="button" data-login="${other}"${busy ? " disabled" : ""}>连接 ↗</button>`}
+    </div>`;
+  }
+
   function paintPopover() {
     popover.hidden = !open;
     if (!open) return;
     position();
 
     const provider = current?.provider;
-    const statusText = notice || current?.lovartCatalog?.reason || current?.catalog?.reason || credits?.error || "";
+    const statusText = notice
+      || current?.dreaminaCatalog?.reason
+      || current?.lovartCatalog?.reason
+      || current?.catalog?.reason
+      || credits?.error
+      || "";
 
     if (!provider) {
       popover.innerHTML = `
@@ -148,8 +271,7 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
           </div>
         </div>
         <div class="sc-acc-choices">
-          ${renderEmptyChoice("LibTV", "微信扫码直连 · 支持图片、视频和参考素材")}
-          ${renderEmptyChoice("Lovart", "连接官网账号与个人积分")}
+          ${ACCOUNT_PROVIDERS.map(renderEmptyChoice).join("")}
         </div>
         ${renderPendingAuth()}
         <p class="sc-acc-status" role="status">${escapeHtml(statusText)}</p>
@@ -157,20 +279,25 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
       return;
     }
 
+    const activeMeta = PROVIDER_META[provider] || { label: provider, badge: provider.slice(0, 2).toUpperCase(), badgeClass: "" };
     const isLovart = provider === "Lovart";
+    const isDreamina = provider === "Dreamina";
     const needsKey = isLovart && !current.generationAuthorized;
-    const other = otherProvider(provider);
-    const savedOther = current.saved?.[other] || null;
+    const needsReconnect = isDreamina && current.generationAuthorized === false;
+    const others = ACCOUNT_PROVIDERS.filter(p => p !== provider);
+    const hasAnySavedOther = others.some(p => Boolean(current.saved?.[p]));
     const amount = amountText();
     const modelCount = isLovart
       ? ((current.lovartCatalog?.images?.length || 0) + (current.lovartCatalog?.videos?.length || 0))
-      : ((current.catalog?.images?.length || 0) + (current.catalog?.videos?.length || 0));
+      : isDreamina
+        ? ((current.dreaminaCatalog?.images?.length || 0) + (current.dreaminaCatalog?.videos?.length || 0))
+        : ((current.catalog?.images?.length || 0) + (current.catalog?.videos?.length || 0));
     const rightSummary = isLovart
       ? (current.generationAuthorized ? "已授权生成" : "未填 API 密钥")
-      : (modelCount > 0 ? `${modelCount} 个模型可用` : "已连接");
-    const otherDesc = savedOther
-      ? [savedOther.account || other, other === "Lovart" && !savedOther.generationAuthorized ? "待填密钥" : "已保存凭证"].filter(Boolean).join(" · ")
-      : (other === "Lovart" ? "连接官网账号与个人积分" : "微信扫码直连 · 支持图片、视频和参考素材");
+      : isDreamina && needsReconnect
+        ? "登录已失效"
+        : (modelCount > 0 ? `${modelCount} 个模型可用` : "已连接");
+    const subline = [current.account || "暂时无法读取", isDreamina && current.vipLevel ? current.vipLevel : ""].filter(Boolean).join(" · ");
 
     const akVal = popover.querySelector("[data-ak]")?.value || "";
     const skVal = popover.querySelector("[data-sk]")?.value || "";
@@ -189,13 +316,13 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
 
       <div class="sc-acc-active-card">
         <div class="sc-acc-brand-row">
-          <span class="sc-acc-badge${isLovart ? " is-lovart" : ""}">${isLovart ? "LV" : "LT"}</span>
+          <span class="sc-acc-badge${activeMeta.badgeClass}">${activeMeta.badge}</span>
           <div class="sc-acc-brand-meta">
             <div class="sc-acc-brand-line">
-              <strong>${provider}</strong>
-              <span class="sc-acc-tag ${needsKey ? "is-warn" : "is-active"}">${needsKey ? "待授权生成" : "当前使用"}</span>
+              <strong>${escapeHtml(activeMeta.label)}</strong>
+              <span class="sc-acc-tag ${(needsKey || needsReconnect) ? "is-warn" : "is-active"}">${needsReconnect ? "待重新授权" : needsKey ? "待授权生成" : "当前使用"}</span>
             </div>
-            <small>${escapeHtml(current.account || "暂时无法读取")}</small>
+            <small>${escapeHtml(subline)}</small>
           </div>
         </div>
 
@@ -205,8 +332,10 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
         </div>
 
         <div class="sc-acc-actions">
-          <button class="sc-acc-mini" type="button" data-relogin="${provider}"${busy ? " disabled" : ""}>换号</button>
+          <button class="sc-acc-mini" type="button" data-relogin="${provider}"${busy ? " disabled" : ""}>${needsReconnect ? "重新连接" : "换号"}</button>
           ${isLovart && current.generationAuthorized ? `<button class="sc-acc-mini" type="button" data-toggle-keys${busy ? " disabled" : ""}>更新密钥</button>` : ""}
+          ${isDreamina && !needsReconnect ? `<button class="sc-acc-mini" type="button" data-jm-history${historyBusy || busy ? " disabled" : ""}>${recentTasks ? "收起" : "任务"}</button>` : ""}
+          ${isDreamina ? `<a class="sc-acc-mini sc-acc-link-btn" href="https://jimeng.jianying.com/ai-tool/home/" target="_blank" rel="noopener noreferrer">官网 ↗</a>` : ""}
           <button class="sc-acc-mini is-danger-ghost" type="button" data-logout${busy ? " disabled" : ""}>退出</button>
         </div>
 
@@ -223,27 +352,18 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
           </section>
         ` : ""}
 
+        ${isDreamina && !needsReconnect && !pendingAuth ? renderDreaminaHistory() : ""}
         ${renderConfirmBox()}
         ${renderPendingAuth()}
       </div>
 
       <div class="sc-acc-section-label">
         <span>切换平台</span>
-        <span>${savedOther ? "已保留登录态，可秒切" : "保留当前登录态"}</span>
+        <span>${hasAnySavedOther ? "已保留登录态，可秒切" : "保留当前登录态"}</span>
       </div>
 
-      <div class="sc-acc-switch-row">
-        <span class="sc-acc-badge is-sm${other === "Lovart" ? " is-lovart" : ""}">${other === "Lovart" ? "LV" : "LT"}</span>
-        <div class="sc-acc-switch-meta">
-          <div class="sc-acc-brand-line">
-            <strong>${other}</strong>
-            ${savedOther ? `<span class="sc-acc-tag is-saved">已登录</span>` : ""}
-          </div>
-          <small>${escapeHtml(otherDesc)}</small>
-        </div>
-        ${savedOther
-          ? `<button class="sc-acc-switch-btn" type="button" data-switch="${other}"${busy ? " disabled" : ""}>切换</button>`
-          : `<button class="sc-acc-switch-btn is-connect" type="button" data-login="${other}"${busy ? " disabled" : ""}>连接 ↗</button>`}
+      <div class="sc-acc-switch-list">
+        ${others.map(renderSwitchRow).join("")}
       </div>
 
       <p class="sc-acc-status" role="status">${escapeHtml(statusText)}</p>
@@ -263,14 +383,29 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
   }
 
   function adopt(data) {
-    if (data.version !== current?.version) {
+    if (data.version !== current?.version || data.user !== current?.user) {
+      recentTasks = null;
+      historyBusy = false;
       credits = null;
       confirmAction = null;
       if (data.provider !== "Lovart" || data.generationAuthorized) editLovartKeys = false;
     }
     if (data.provider === "LibTV" && data.mode === "direct") credits = {pending:true};
+    if (data.provider === "Dreamina") {
+      credits = Number.isFinite(data.balance)
+        ? { balance: data.balance }
+        : data.dreaminaCatalog?.reason
+          ? { error: data.dreaminaCatalog.reason }
+          : null;
+    }
     current = data;
-    onCatalog(data.catalog || {connected:false, images:[], videos:[]}, data.version, data.lovartCatalog, data.generationAuthorized);
+    onCatalog(
+      data.catalog || {connected:false, images:[], videos:[]},
+      data.version,
+      data.lovartCatalog,
+      data.generationAuthorized,
+      data.dreaminaCatalog
+    );
     paint();
   }
 
@@ -282,7 +417,7 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
   }
 
   async function refresh() {
-    if (disposed || busy || tabId != null) return;
+    if (disposed || busy || tabId != null || pendingAuth != null) return;
     const owner = ++revision;
     const active = () => owner === revision && !disposed;
     refreshing = true;
@@ -330,7 +465,7 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
     open = false;
     confirmAction = null;
     editLovartKeys = false;
-    if (pendingAuth || busy) cancelPendingAuth();
+    if ((pendingAuth || busy) && pendingAuth?.provider !== "Dreamina") cancelPendingAuth();
     notice = "";
     paint();
   }
@@ -377,7 +512,7 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
       const data = await accountRequest("/api/canvas-account/switch", {version:current.version, provider:targetProvider});
       if (!active()) return;
       adopt(data);
-      notice = `已切换至 ${targetProvider}（原平台凭证已保留）。`;
+      notice = `已切换至 ${providerLabel(targetProvider)}（原平台凭证已保留）。`;
       void refreshQuote();
       if (data.provider === "Lovart") {
         const result = await canvasExtensionRequest({action:"lovart-account", user:data.user});
@@ -409,8 +544,8 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
       if (!active()) return;
       adopt(data);
       notice = data.provider
-        ? `已退出 ${oldProvider}，自动切回已保存的 ${data.provider}。`
-        : `已退出 ${oldProvider}。`;
+        ? `已退出 ${providerLabel(oldProvider)}，自动切回已保存的 ${providerLabel(data.provider)}。`
+        : `已退出 ${providerLabel(oldProvider)}。`;
       void refreshQuote();
       if (data.provider === "Lovart") {
         const result = await canvasExtensionRequest({action:"lovart-account", user:data.user});
@@ -437,7 +572,37 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
       paintPopover();
       return;
     }
+    if (control.hasAttribute("data-jm-result") || control.hasAttribute("data-jm-history")) {
+      return dreaminaHistoryAction(control);
+    }
+    if (control.hasAttribute("data-dreamina-verify")) {
+      if (pendingAuth?.provider !== "Dreamina" || !pendingAuth.verificationUri) return;
+      if (!popup || popup.closed) {
+        popup = window.open("about:blank", "_blank", "popup,width=640,height=780");
+        if (!popup) {
+          notice = "请允许弹出窗口，再点「在电脑上验证」。";
+          paintPopover();
+          return;
+        }
+        popup.opener = null;
+        popup.location.replace(pendingAuth.verificationUri);
+      }
+      popup.focus();
+      notice = "";
+      paintPopover();
+      return;
+    }
     if (control.hasAttribute("data-auth-cancel")) {
+      if (pendingAuth?.provider === "Dreamina") {
+        const request = {version:current?.version, flowId:pendingAuth.flowId};
+        cancelPendingAuth("正在取消即梦授权…");
+        try {
+          await accountRequest("/api/canvas-account/dreamina/cancel",request);
+          notice = "已取消等待即梦授权。";
+        } catch (error) { notice = error.message; }
+        if (!disposed) { paint(); void refresh(); }
+        return;
+      }
       const wasRelogin = pendingAuth?.mode === "relogin";
       cancelPendingAuth(wasRelogin ? "已取消换号，继续使用原账号。" : "已取消连接。");
       return;
@@ -510,6 +675,54 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
         adopt(result.account);
         notice = "已直连 LibTV。";
         void refreshQuote();
+      } else if (loginProvider === "Dreamina") {
+        if (runningCountFor(current?.provider)) throw Error("请等生成结束后再切换即梦账号。");
+        if (isRelogin && current?.generationAuthorized && !window.confirm("换号会清除即梦客户端的当前登录。取消扫码后仍需重新授权，确定换号吗？")) return;
+        pendingAuth = {provider:"Dreamina",starting:true};
+        paint();
+        const started = await accountRequest("/api/canvas-account/dreamina/connect", {
+          version: current?.version,
+          relogin: isRelogin
+        });
+        if (!active()) return;
+        if (started.status === "authorized" && started.account) {
+          popup?.close();
+          popup = null;
+          pendingAuth = null;
+          adopt(started.account);
+          notice = isRelogin ? "已更换即梦账号。" : "已连接并切换至即梦。";
+          void refreshQuote();
+          return;
+        }
+        pendingAuth = {
+          provider: "Dreamina",
+          mode: isRelogin ? "relogin" : "connect",
+          flowId: started.flowId,
+          qr: started.qr,
+          verificationUri: started.verificationUri,
+          userCode: started.userCode || ""
+        };
+        paint();
+        popover.querySelector(".sc-acc-auth-progress")?.scrollIntoView?.({block:"nearest"});
+        const until = started.until || Date.now() + 600000;
+        const startVersion = current?.version;
+        while (Date.now() < until && active()) {
+          await new Promise(resolve => setTimeout(resolve, 2000));
+          if (!active()) return;
+          const polled = await accountRequest("/api/canvas-account/dreamina/poll", {
+            flowId: started.flowId,
+            version: startVersion
+          });
+          if (!active()) return;
+          if (polled.status === "authorized" && polled.account) {
+            pendingAuth = null;
+            adopt(polled.account);
+            notice = isRelogin ? "已更换即梦账号。" : "已连接并切换至即梦。";
+            void refreshQuote();
+            return;
+          }
+        }
+        throw Error("即梦授权等待超时，可以重新点击连接。");
       } else if (loginProvider === "Lovart") {
         const opened = await canvasExtensionRequest({action:"lovart-open"});
         if (!active()) return;
@@ -551,7 +764,7 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
       }
     } catch (error) {
       if (active()) {
-        if (pendingAuth?.provider === "LibTVDirect") pendingAuth = null;
+        if (["LibTVDirect","Dreamina"].includes(pendingAuth?.provider)) pendingAuth = null;
         notice = error.message;
       }
     } finally {
@@ -565,7 +778,7 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
   }
 
   popover.addEventListener("click", event => {
-    const control = event.target.closest("[data-close],[data-refresh],[data-login],[data-relogin],[data-switch],[data-finish],[data-auth-cancel],[data-toggle-keys],[data-authorize],[data-logout],[data-confirm-cancel],[data-confirm-ok]");
+    const control = event.target.closest("[data-close],[data-refresh],[data-login],[data-relogin],[data-switch],[data-finish],[data-dreamina-verify],[data-jm-history],[data-jm-result],[data-auth-cancel],[data-toggle-keys],[data-authorize],[data-logout],[data-confirm-cancel],[data-confirm-ok]");
     if (control) void act(control);
   });
 

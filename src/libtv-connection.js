@@ -8,6 +8,12 @@ import os from "node:os";
 import { ProductionStateError } from "./production-lineage.js";
 
 import { lovartApi, lovartCatalog, verifyLovartKeys } from "./lovart-api.js";
+import {
+  dreaminaCatalogList,
+  parseDreaminaHeadlessLoginOutput,
+  queryDreaminaUserCredit,
+  runDreaminaCli
+} from "./dreamina-cli.js";
 
 // The web server opts out of the old SDK, including when opening an old account file.
 let directOnly = false;
@@ -21,6 +27,14 @@ const scope = "libtv:account:read libtv:project:read libtv:project:write libtv:m
 const credentialDir = () => process.env.LIBTV_AUTH_DIR || path.join(os.homedir(), ".config", "mimo-director", "libtv");
 const credentialPath = () => path.join(credentialDir(), "authorization.json");
 const pending = new Map();
+// There is one official device session on this machine. Only the server polls it.
+let dreaminaFlow;
+function clearDreaminaFlow() {
+  if (!dreaminaFlow) return;
+  clearTimeout(dreaminaFlow.timer);
+  dreaminaFlow.abort.abort();
+  dreaminaFlow = undefined;
+}
 let refreshing;
 let cachedCatalog;
 let loadingCatalog;
@@ -42,6 +56,7 @@ function writeAccount(version, change, newLogin = false) {
       accountLifetime = new AbortController();
       accountVersion = randomUUID();
       pending.clear();
+      if (!dreaminaFlow?.committing) clearDreaminaFlow();
       cachedCatalog = loadingCatalog = undefined;
     }
   });
@@ -52,29 +67,37 @@ function writeAccount(version, change, newLogin = false) {
 function authError(message) {
   return new ProductionStateError(message, { code: "LIBTV_AUTH_REQUIRED", httpStatus: 401 });
 }
-const PROVIDERS = ["LibTV", "Lovart"];
-const otherProvider = provider => provider === "LibTV" ? "Lovart" : "LibTV";
+const PROVIDERS = ["LibTV", "Lovart", "Dreamina"];
+const fallbackProvider = (target, accounts) => PROVIDERS.find(p => p !== target && accounts[p]) || null;
 let lastLibTvAccount = "";
 
+function emptyAccounts() {
+  return { LibTV: null, Lovart: null, Dreamina: null };
+}
+
 function normalizeStore(raw) {
-  if (!raw || typeof raw !== "object") return { schemaVersion: 2, activeProvider: null, accounts: { LibTV: null, Lovart: null } };
+  if (!raw || typeof raw !== "object") return { schemaVersion: 2, activeProvider: null, accounts: emptyAccounts() };
   if (raw.schemaVersion === 2 && raw.accounts && typeof raw.accounts === "object") {
     const accounts = {
       LibTV: raw.accounts.LibTV?.accessToken || raw.accounts.LibTV?.direct?.token ? raw.accounts.LibTV : null,
-      Lovart: raw.accounts.Lovart?.user ? raw.accounts.Lovart : null
+      Lovart: raw.accounts.Lovart?.user ? raw.accounts.Lovart : null,
+      Dreamina: raw.accounts.Dreamina?.user ? raw.accounts.Dreamina : null
     };
     const activeProvider = PROVIDERS.includes(raw.activeProvider) && accounts[raw.activeProvider]
       ? raw.activeProvider
-      : accounts.LibTV ? "LibTV" : accounts.Lovart ? "Lovart" : null;
+      : PROVIDERS.find(p => accounts[p]) || null;
     return { schemaVersion: 2, activeProvider, accounts };
   }
   if (raw.provider === "Lovart" && raw.user) {
-    return { schemaVersion: 2, activeProvider: "Lovart", accounts: { LibTV: null, Lovart: raw } };
+    return { schemaVersion: 2, activeProvider: "Lovart", accounts: { ...emptyAccounts(), Lovart: raw } };
+  }
+  if (raw.provider === "Dreamina" && raw.user) {
+    return { schemaVersion: 2, activeProvider: "Dreamina", accounts: { ...emptyAccounts(), Dreamina: raw } };
   }
   if (raw.accessToken) {
-    return { schemaVersion: 2, activeProvider: "LibTV", accounts: { LibTV: raw, Lovart: null } };
+    return { schemaVersion: 2, activeProvider: "LibTV", accounts: { ...emptyAccounts(), LibTV: raw } };
   }
-  return { schemaVersion: 2, activeProvider: null, accounts: { LibTV: null, Lovart: null } };
+  return { schemaVersion: 2, activeProvider: null, accounts: emptyAccounts() };
 }
 
 async function readStore() {
@@ -84,7 +107,7 @@ async function readStore() {
 
 async function saveStore(store) {
   const normalized = normalizeStore(store);
-  if (!normalized.accounts.LibTV && !normalized.accounts.Lovart) {
+  if (!PROVIDERS.some(p => normalized.accounts[p])) {
     await fs.rm(credentialPath(), { force: true });
     return;
   }
@@ -104,6 +127,7 @@ async function credentials() {
 function savedSummary(store) {
   const libtv = directOnly && !store.accounts.LibTV?.direct?.token ? null : store.accounts.LibTV;
   const lovart = store.accounts.Lovart;
+  const dreamina = store.accounts.Dreamina;
   return {
     LibTV: libtv ? { connected: true, ...(libtv.direct ? {hasDirect:true} : {}), account: ((directOnly || libtv.mode === "direct") && libtv.direct?.account) || libtv.account || lastLibTvAccount || "" } : null,
     Lovart: lovart ? {
@@ -111,6 +135,12 @@ function savedSummary(store) {
       user: lovart.user,
       account: lovart.account || "",
       generationAuthorized: Boolean(lovart.keys)
+    } : null,
+    Dreamina: dreamina ? {
+      connected: true,
+      user: dreamina.user,
+      account: dreamina.account || "",
+      ...(dreamina.vipLevel ? { vipLevel: dreamina.vipLevel } : {})
     } : null
   };
 }
@@ -151,6 +181,62 @@ export async function canvasAccountStatus() {
     status.generationAuthorized = Boolean(stored.keys);
     checkVersion(version);
     return status;
+  }
+  if (store.activeProvider === "Dreamina") {
+    const stored = store.accounts.Dreamina;
+    let credit = null;
+    let reason = "";
+    try {
+      credit = await queryDreaminaUserCredit({ signal: accountLifetime.signal });
+    } catch (error) {
+      reason = error.message;
+    }
+    checkVersion(version);
+    if (credit) {
+      const accountName = credit.account || stored.account || "";
+      const vipLevel = credit.vipLevel || stored.vipLevel || "";
+      saved.Dreamina = {
+        connected: true,
+        user: credit.user || stored.user,
+        account: accountName,
+        ...(vipLevel ? { vipLevel } : {})
+      };
+      if (stored.account !== accountName || (stored.vipLevel || "") !== vipLevel || stored.user !== saved.Dreamina.user) {
+        await writeAccount(version, async () => {
+          const latest = await readStore();
+          if (latest.accounts.Dreamina) {
+            latest.accounts.Dreamina = {
+              provider: "Dreamina",
+              user: saved.Dreamina.user,
+              account: accountName,
+              ...(vipLevel ? { vipLevel } : {})
+            };
+            await saveStore(latest);
+          }
+        }, false).catch(() => {});
+      }
+      return {
+        version,
+        provider: "Dreamina",
+        user: saved.Dreamina.user,
+        account: accountName,
+        ...(vipLevel ? { vipLevel } : {}),
+        ...(credit.balance !== null ? { balance: credit.balance } : {}),
+        generationAuthorized: true,
+        dreaminaCatalog: { connected: true, ...dreaminaCatalogList() },
+        saved
+      };
+    }
+    return {
+      version,
+      provider: "Dreamina",
+      user: stored.user,
+      account: stored.account || "",
+      ...(stored.vipLevel ? { vipLevel: stored.vipLevel } : {}),
+      generationAuthorized: false,
+      dreaminaCatalog: { connected: false, images: [], videos: [], reason },
+      saved
+    };
   }
   let catalog;
   try { catalog = await libTvCatalog(); }
@@ -243,10 +329,158 @@ export async function lovartConnection(version, signal) {
   }};
 }
 
+async function saveDreaminaAccount(expectedVersion, info) {
+  const user = String(info?.user || "").trim();
+  const account = String(info?.account || user).trim();
+  const vipLevel = String(info?.vipLevel || "").trim();
+  if (!user || user.length > 128 || !account || account.length > 256) {
+    throw new ProductionStateError("即梦未返回有效的账号信息。", { httpStatus: 502 });
+  }
+  await writeAccount(expectedVersion, async () => {
+    const store = await readStore();
+    store.accounts.Dreamina = {
+      provider: "Dreamina",
+      user,
+      account,
+      ...(vipLevel ? { vipLevel } : {})
+    };
+    store.activeProvider = "Dreamina";
+    await saveStore(store);
+  }, true);
+}
+
+export async function startDreaminaLogin({ version: expectedVersion, relogin = false } = {}) {
+  const version = accountVersion;
+  if (expectedVersion !== undefined) checkVersion(expectedVersion);
+  if (dreaminaFlow?.committing || dreaminaFlow?.starting) {
+    throw new ProductionStateError("正在处理即梦授权，请稍后再试。", {httpStatus:409});
+  }
+  if (dreaminaFlow?.pending && dreaminaFlow.until > Date.now()) {
+    if (dreaminaFlow.relogin === relogin) return dreaminaFlow.pending;
+    throw new ProductionStateError("请先取消正在等待的即梦授权。", {httpStatus:409});
+  }
+  clearDreaminaFlow();
+  const flow = {version, relogin, starting:true, abort:new AbortController(), id:randomUUID()};
+  dreaminaFlow = flow;
+  const signal = AbortSignal.any([flow.abort.signal, accountLifetime.signal]);
+  try {
+    const {stdout} = await runDreaminaCli([relogin ? "relogin" : "login", "--headless"], {signal,timeoutMs:30_000});
+    signal.throwIfAborted();
+    checkVersion(version);
+    const parsed = parseDreaminaHeadlessLoginOutput(stdout);
+    if (parsed.status === "authorized") {
+      const info = await queryDreaminaUserCredit({signal});
+      await saveDreaminaAccount(version, info);
+      return {status:"authorized",account:await canvasAccountStatus()};
+    }
+    const until = parsed.expiresAt ? Date.parse(parsed.expiresAt) : Date.now() + 600_000;
+    if (!Number.isFinite(until) || until <= Date.now()) {
+      throw new ProductionStateError("即梦授权码已过期，请核对设备时间并重新连接。", {httpStatus:401});
+    }
+    const qr = qrcode(0, "M");
+    qr.addData(parsed.verificationUri);
+    qr.make();
+    flow.until = until;
+    flow.pending = {status:"pending",flowId:flow.id,verificationUri:parsed.verificationUri,
+      userCode:parsed.userCode,qr:qr.createDataURL(4,16),until,expiresAt:new Date(until).toISOString()};
+    flow.starting = false;
+    scheduleDreaminaCheck(flow, parsed.deviceCode, parsed.pollMs, signal);
+    return flow.pending;
+  } catch (error) {
+    if (dreaminaFlow === flow) clearDreaminaFlow();
+    throw error;
+  }
+}
+
+function scheduleDreaminaCheck(flow, deviceCode, interval, signal) {
+  flow.timer = setTimeout(async () => {
+    if (flow !== dreaminaFlow || signal.aborted) return;
+    if (Date.now() >= flow.until) return clearDreaminaFlow();
+    try {
+      try {
+        await runDreaminaCli(["login","checklogin","--device_code="+deviceCode,"--poll=0"],
+          {signal,timeoutMs:20_000});
+      } catch (error) {
+        if (signal.aborted || flow !== dreaminaFlow) return;
+        const raw = String(error.raw || error.message);
+        if (/登录尚未完成|authorization_pending|login pending|slow_down/iu.test(raw)) {
+          scheduleDreaminaCheck(flow, deviceCode, interval + (/slow_down/i.test(raw) ? 5000 : 0), signal);
+          return;
+        }
+        throw new Error("即梦设备授权未完成，请重新连接。");
+      }
+      signal.throwIfAborted();
+      const info = await queryDreaminaUserCredit({signal});
+      signal.throwIfAborted();
+      checkVersion(flow.version);
+      flow.committing = true;
+      await saveDreaminaAccount(flow.version, info);
+      flow.authorizedVersion = accountVersion;
+    } catch (error) {
+      if (flow !== dreaminaFlow) return;
+      flow.error = error.message;
+    }
+    // Retain only the result, so a delayed client can observe the version change.
+    flow.committing = false;
+    flow.pending = undefined;
+    flow.timer = setTimeout(() => {
+      if (dreaminaFlow === flow) clearDreaminaFlow();
+    }, 600_000);
+    flow.timer.unref();
+  }, Math.min(interval, Math.max(0,flow.until - Date.now())));
+  flow.timer.unref();
+}
+
+function expectedDreaminaFlow({flowId,version}) {
+  const flow = dreaminaFlow;
+  if (!flow || flow.id !== flowId || (version !== undefined && version !== flow.version)) {
+    throw new ProductionStateError("即梦授权请求已过期或已取消，请重新发起连接。", {httpStatus:401});
+  }
+  return flow;
+}
+
+export async function pollDreaminaLogin(request) {
+  const flow = expectedDreaminaFlow(request);
+  if (flow.error) throw new ProductionStateError(flow.error, {httpStatus:401});
+  if (!flow.authorizedVersion) return {status:"pending"};
+  checkVersion(flow.authorizedVersion);
+  return {status:"authorized",account:await canvasAccountStatus()};
+}
+
+export function cancelDreaminaLogin(request) {
+  const flow = expectedDreaminaFlow(request);
+  if (flow.committing || flow.authorizedVersion) {
+    throw new ProductionStateError("即梦已确认授权，请刷新账号。", {httpStatus:409});
+  }
+  clearDreaminaFlow();
+  return {status:"cancelled"};
+}
+
+export async function dreaminaConnection(version, signal) {
+  checkVersion(version);
+  const store = await readStore();
+  checkVersion(version);
+  const current = store.activeProvider === "Dreamina" ? store.accounts.Dreamina : null;
+  if (!current) throw new ProductionStateError("请先在画布右上角登录即梦账号。", { httpStatus: 401 });
+  const lifetime = signal ? AbortSignal.any([accountLifetime.signal, signal]) : accountLifetime.signal;
+  return {
+    version,
+    user: current.user,
+    account: current.account,
+    signal: lifetime,
+    assertCurrent: () => checkVersion(version),
+    exec: (args, options = {}) => {
+      checkVersion(version);
+      return runDreaminaCli(args, { ...options, signal: lifetime });
+    }
+  };
+}
+
 export async function disconnectCanvasAccount(version, provider) {
   if (provider !== undefined && provider !== null && !PROVIDERS.includes(provider)) {
     throw new ProductionStateError("不支持的账号平台。", { httpStatus: 400 });
   }
+  let clearDreaminaCli = false;
   await writeAccount(version, async () => {
     const store = await readStore();
     const target = provider || store.activeProvider;
@@ -254,14 +488,17 @@ export async function disconnectCanvasAccount(version, provider) {
       await fs.rm(credentialPath(), { force: true });
       return;
     }
+    if (target === "Dreamina" && store.accounts.Dreamina) clearDreaminaCli = true;
     store.accounts[target] = null;
     if (target === "LibTV") lastLibTvAccount = "";
     if (store.activeProvider === target) {
-      const fallback = otherProvider(target);
-      store.activeProvider = store.accounts[fallback] ? fallback : null;
+      store.activeProvider = fallbackProvider(target, store.accounts);
     }
     await saveStore(store);
   }, true);
+  if (clearDreaminaCli) {
+    await runDreaminaCli(["logout"], { timeoutMs: 15_000 }).catch(() => {});
+  }
   return canvasAccountStatus();
 }
 async function postOAuth(endpoint, payload, asForm = false) {

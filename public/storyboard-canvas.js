@@ -335,7 +335,7 @@ const copyMiniIcon = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none
 function cleanErrorCardReason(item) {
   const raw = String(item?.message || "").trim();
   if (!raw) return item?.status === "capacity" ? "服务器任务队列已满，请稍后重试" : "生成失败，请调整描述或素材后重试";
-  const stripped = raw.replace(/^(?:LibTV|Lovart|Seedance|MiniMax|Veo|GeminiOmni|MetaAI)\s*生成失败\s*[·:：]\s*/iu, "").trim();
+  const stripped = raw.replace(/^(?:LibTV|Lovart|Dreamina|即梦(?:官网)?|Seedance|MiniMax|Veo|GeminiOmni|MetaAI)\s*生成失败\s*[·:：]\s*/iu, "").trim();
   if (!stripped || /^FAILED$/iu.test(stripped)) return "远端任务生成失败，请调整描述或素材后重试";
   return stripped;
 }
@@ -531,9 +531,13 @@ function requestPreviewBodyHtml(request, e) {
 function recoverButtonHtml(shotId, item, e) {
   if (item?.status !== "error") return "";
   const projectLink = item.provider === "Lovart" && /^[a-zA-Z0-9_-]{1,160}$/.test(item.remoteProjectId || "")
-    ? `<a class="sc-recover-btn" href="https://www.lovart.ai/canvas?projectId=${encodeURIComponent(item.remoteProjectId)}" target="_blank" rel="noopener noreferrer">查看 Lovart 原项目 ↗</a>` : "";
+    ? `<a class="sc-recover-btn" href="https://www.lovart.ai/canvas?projectId=${encodeURIComponent(item.remoteProjectId)}" target="_blank" rel="noopener noreferrer">查看 Lovart 原项目 ↗</a>`
+    : item.provider === "Dreamina" && /^[a-zA-Z0-9._-]{1,160}$/.test(item.remoteTaskId || "")
+      ? `<a class="sc-recover-btn" href="https://jimeng.jianying.com/ai-tool/home/" target="_blank" rel="noopener noreferrer">查看即梦官网 ↗</a>`
+      : "";
   if (!item.taskId || !(item.provider === "LibTV" || projectLink)) return projectLink;
-  return `<button type="button" class="sc-recover-btn" data-sc-recover="${e(shotId)}" data-task-id="${e(item.taskId)}" data-provider="${e(item.provider)}" title="从 ${e(item.provider)} 查询本次任务的结果">↻ 重新获取结果</button>${projectLink}`;
+  const providerTitle = item.provider === "Dreamina" ? "即梦" : item.provider;
+  return `<button type="button" class="sc-recover-btn" data-sc-recover="${e(shotId)}" data-task-id="${e(item.taskId)}" data-provider="${e(item.provider)}" title="从 ${e(providerTitle)} 查询本次任务的结果">↻ 重新获取结果</button>${projectLink}`;
 }
 
 function formatShortTimestamp(value) {

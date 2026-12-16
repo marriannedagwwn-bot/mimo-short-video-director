@@ -30,17 +30,39 @@ export function localFluxDimensions(size = "3:4") {
   throw Error("不支持的本地 FLUX 画幅：" + size);
 }
 
-export const IMAGE_GENERATION_PROVIDERS = Object.freeze(["Jimeng", GEMINI_IMAGE_PROVIDER, "LibTV", "Lovart", "LocalFlux"]);
+export const IMAGE_GENERATION_PROVIDERS = Object.freeze(["Jimeng", GEMINI_IMAGE_PROVIDER, "LibTV", "Lovart", "Dreamina", "LocalFlux"]);
 export const IMAGE_GENERATION_PROVIDER_LABELS = Object.freeze({
   LocalFlux: "本地 FLUX",
   Jimeng: "即梦（Jimeng）",
+  Dreamina: "即梦官网（Dreamina）",
   [GEMINI_IMAGE_PROVIDER]: "Google Nano Banana"
 });
 export const IMAGE_GENERATION_PROVIDER_SHORT_LABELS = Object.freeze({
   LocalFlux: "本地 FLUX",
   Jimeng: "即梦",
+  Dreamina: "即梦官网",
   [GEMINI_IMAGE_PROVIDER]: "Google Nano Banana"
 });
+
+export const DREAMINA_SUPPORTED_ASPECT_RATIOS = Object.freeze([
+  "21:9",
+  "16:9",
+  "3:2",
+  "4:3",
+  "1:1",
+  "3:4",
+  "2:3",
+  "9:16"
+]);
+
+export const DREAMINA_IMAGE_SIZE_TIERS = Object.freeze(["1K", "1.5K", "2K", "4K"]);
+
+export function canvasDreaminaImageSizes(model = "") {
+  const id = String(model || "").trim();
+  if (id === "3.0" || id === "3.1") return ["1K", "2K"];
+  if (id === "5.0Pro") return ["1.5K", "2K", "4K"];
+  return ["2K", "4K"];
+}
 
 export const GEMINI_IMAGE_SUPPORTED_ASPECT_RATIOS = Object.freeze([
   "1:1",
@@ -63,6 +85,7 @@ export function normalizeImageGenerationProvider(value) {
   if (normalized === "localflux") return "LocalFlux";
   if (normalized === "lovart") return "Lovart";
   if (normalized === "libtv") return "LibTV";
+  if (["dreamina", "jimengweb", "jimeng-web", "jimeng_web", "即梦官网"].includes(normalized)) return "Dreamina";
   if (normalized === "jimeng" || normalized === "即梦") return "Jimeng";
   if ([
     "geminiimage",

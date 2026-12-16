@@ -60,8 +60,16 @@ export const MINIMAX_H3_ENDPOINT = "https://api.minimaxi.com/v2/video_generation
 
 // 镜头视频供应商包括云端 API、本地 ComfyUI 和用户选定的 Meta AI 标签页。
 // 2026-10-11 删除的可灵与自定义 VideoHTTP 不在其中；本地 H3 不读自由格式的请求体模板，不是 VideoHTTP 的翻版。
-export const SHOT_VIDEO_PROVIDERS = Object.freeze(["Seedance", "MiniMax", "LocalH3", "MetaAI", "GeminiOmni", "Veo", "LibTV", "Lovart"]);
-export const SHOT_VIDEO_PROVIDER_NAMES_TEXT = "Seedance、MiniMax、LocalH3（本地 H3）、Meta AI、Gemini Omni、Veo、LibTV 或 Lovart";
+export const SHOT_VIDEO_PROVIDERS = Object.freeze(["Seedance", "MiniMax", "LocalH3", "MetaAI", "GeminiOmni", "Veo", "LibTV", "Lovart", "Dreamina"]);
+export const SHOT_VIDEO_PROVIDER_NAMES_TEXT = "Seedance、MiniMax、LocalH3（本地 H3）、Meta AI、Gemini Omni、Veo、LibTV、Lovart 或 Dreamina";
+export const DREAMINA_VIDEO_MODEL_IDS = Object.freeze([
+  "seedance2.0",
+  "seedance2.0fast",
+  "seedance2.0mini",
+  "seedance2.5",
+  "seedance2.0_vip",
+  "seedance2.0fast_vip"
+]);
 
 // 本地 H3 出片前先调 MiniMax 托管的 Context-IR 改写提示词（与云端 H3 同一个预处理），
 // 默认等它 10 分钟；ComfyUI 出片默认等 30 分钟（A100 40G 上 20 步实测 5 秒约 7 分钟、9 秒约 20 分钟，
@@ -99,10 +107,11 @@ export function normalizeShotVideoProvider(value = "") {
   const normalized = String(value || "").trim().toLowerCase();
   if (normalized === "lovart") return "Lovart";
   if (normalized === "libtv") return "LibTV";
+  if (["dreamina", "jimengweb", "jimeng-web", "jimeng_web", "即梦官网"].includes(normalized)) return "Dreamina";
   if (["metaai", "meta ai"].includes(normalized)) return "MetaAI";
   if (["veo", "veo3", "veo-3", "veo-3.1", "veo3.1", "vertex-veo", "vertex_veo", "vertexveo"].includes(normalized)) return "Veo";
   if (["geminiomni", "gemini-omni", "gemini_omni", "gemini-video", "geminivideo", "google", "googlevideo", "google-video"].includes(normalized)) return "GeminiOmni";
-  if (["seedance", "volcengine", "ark", "modelark", "dreamina"].includes(normalized)) return "Seedance";
+  if (["seedance", "volcengine", "ark", "modelark"].includes(normalized)) return "Seedance";
   // 「h3」仍指云端 MiniMax H3；本地 H3 只认带 local 的写法，免得两者混成一家。
   if (["minmax", "minimax", "minimaxi", "hailuo", "hailuoai", "h3"].includes(normalized)) return "MiniMax";
   if (["localh3", "local-h3", "local_h3"].includes(normalized)) return "LocalH3";
@@ -115,6 +124,7 @@ export function inferShotVideoProvider({ model = "", preset = "" } = {}) {
   if (modelName === META_VIDEO_MODEL) return "MetaAI";
   if (VEO_VIDEO_MODELS.includes(modelName) || /^veo-/iu.test(modelName) || presetName === "vertex_veo_predict") return "Veo";
   if (GEMINI_OMNI_VIDEO_MODELS.includes(modelName) || /^gemini-omni-/iu.test(modelName) || presetName === "gemini_omni_interactions") return "GeminiOmni";
+  if (DREAMINA_VIDEO_MODEL_IDS.includes(modelName)) return "Dreamina";
   if (/^(?:doubao|dreamina)-seedance-/iu.test(modelName) || /(?:seedance|modelark|dreamina)/u.test(presetName)) return "Seedance";
   if (LOCAL_H3_VIDEO_MODELS.includes(modelName) || ["local_h3_comfyui", "local_h3_lightx2v"].includes(presetName)) return "LocalH3";
   if (/^minimax-h3$/iu.test(modelName) || /(?:minimax|hailuo|h3_video)/u.test(presetName)) return "MiniMax";
@@ -172,6 +182,7 @@ export function resolveShotVideoSetting(input = {}, env = process.env) {
 
 export function shotVideoRuntimeConfig(provider, env = process.env, requestedModel = "") {
   const normalized = normalizeShotVideoProvider(provider);
+  if (normalized === "Dreamina") return { provider: normalized, model: clean(requestedModel) || "seedance2.0", endpoint: "https://jimeng.jianying.com", pollTimeoutMs: 30 * 60_000 };
   if (normalized === "Lovart") return {provider:normalized, model:clean(requestedModel), endpoint:"https://lgw.lovart.ai/v1/openapi", pollTimeoutMs:1200000};
   if (normalized === "LibTV") return { provider: normalized, model: clean(requestedModel) || "star-video2-mini", endpoint: "https://api.liblib.tv/api/task/generation/create", pollTimeoutMs: 20 * 60000 };
   if (normalized === "MetaAI") {
@@ -404,6 +415,7 @@ export function resolveShotVideoRequestResolution({
 const SHOT_VIDEO_MODELS_BY_PROVIDER = Object.freeze({
   LibTV: [],
   Lovart: [],
+  Dreamina: [],
   Seedance: SEEDANCE_VIDEO_MODELS,
   MiniMax: MINIMAX_VIDEO_MODELS,
   MetaAI: [META_VIDEO_MODEL],
@@ -447,7 +459,13 @@ const SHOT_VIDEO_DURATION_SUPPORT = Object.freeze({
 
 /** 返回该供应商/模型的时长能力；返回 null 表示项目层面不施加约束。 */
 export function shotVideoDurationSupport(provider, model = "") {
-  return SHOT_VIDEO_DURATION_SUPPORT[normalizeShotVideoProvider(provider)] || null;
+  const normalized = normalizeShotVideoProvider(provider);
+  if (normalized === "Dreamina") {
+    return clean(model) === "seedance2.5"
+      ? Object.freeze({ min: 4, max: 30, integer: true })
+      : Object.freeze({ min: 4, max: 15, integer: true });
+  }
+  return SHOT_VIDEO_DURATION_SUPPORT[normalized] || null;
 }
 
 /**
@@ -486,6 +504,7 @@ export function isShotVideoModelAllowed(provider, model) {
   const normalized = normalizeShotVideoProvider(provider);
   const modelName = clean(model);
   // 实际模型、模式与参数在派发之前由 LibTV 的 get_model 校验。
+  if (normalized === "Dreamina") return DREAMINA_VIDEO_MODEL_IDS.includes(modelName);
   if (normalized === "Lovart") return /^generate_video_[a-z0-9_]{1,120}$/.test(modelName);
   if (normalized === "LibTV") return Boolean(modelName) && modelName.length <= 150;
   if (normalized === "MetaAI") return modelName === META_VIDEO_MODEL;

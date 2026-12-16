@@ -43,7 +43,7 @@ test("分槽凭证支持热切换、原子换号、在途 OAuth 作废与按平�
   // 1. 初始为空
   const old = await canvasAccountStatus();
   assert.equal(old.provider, null);
-  assert.deepEqual(old.saved, {LibTV:null, Lovart:null});
+  assert.deepEqual(old.saved, {LibTV:null, Lovart:null, Dreamina:null});
 
   // 2. 退出作废在途 OAuth 回调
   const login = new URL(await startLibTvLogin(4173));
@@ -66,7 +66,8 @@ test("分槽凭证支持热切换、原子换号、在途 OAuth 作废与按平�
     lovartCatalog: {connected:true, images:[{id:"generate_image_test",name:"示例图片模型",premium:false}], videos:[]},
     saved: {
       LibTV: null,
-      Lovart: {connected:true, user:"id", account:"昵称", generationAuthorized:false}
+      Lovart: {connected:true, user:"id", account:"昵称", generationAuthorized:false},
+      Dreamina: null
     }
   });
   assert.equal((await libTvCatalog()).connected, false);
@@ -105,7 +106,7 @@ test("分槽凭证支持热切换、原子换号、在途 OAuth 作废与按平�
 
   const allCleared = await disconnectCanvasAccount(afterLogoutLovart.version, "LibTV");
   assert.equal(allCleared.provider, null);
-  assert.deepEqual(allCleared.saved, {LibTV:null, Lovart:null});
+  assert.deepEqual(allCleared.saved, {LibTV:null, Lovart:null, Dreamina:null});
   assert.deepEqual(await fs.readdir(dir), []);
 });
 
@@ -135,7 +136,8 @@ test("兼容旧版单槽 authorization.json 自动迁移读取", async t => {
   assert.equal(status.generationAuthorized, true);
   assert.deepEqual(status.saved, {
     LibTV: null,
-    Lovart: {connected:true, user:"legacy-u", account:"旧版账号", generationAuthorized:true}
+    Lovart: {connected:true, user:"legacy-u", account:"旧版账号", generationAuthorized:true},
+    Dreamina: null
   });
 });
 

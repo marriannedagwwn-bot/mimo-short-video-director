@@ -445,7 +445,7 @@ export function resolveDefaultImageProvider(config) {
   if (requested) {
     const provider = normalizeImageGenerationProvider(requested);
     if (!provider) {
-      throw new Error(`DEFAULT_IMAGE_PROVIDER 只能是 Jimeng、GeminiImage、LibTV、Lovart 或 LocalFlux，收到「${requested}」。`);
+      throw new Error(`DEFAULT_IMAGE_PROVIDER 只能是 Jimeng、GeminiImage、LibTV、Lovart、Dreamina 或 LocalFlux，收到「${requested}」。`);
     }
     if (!config.jimeng?.enabled && !config.geminiImage?.enabled) return provider;
     if (provider === "Jimeng" && !config.jimeng?.enabled) {

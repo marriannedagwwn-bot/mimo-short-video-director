@@ -44,6 +44,7 @@ import {
 import { ProductionStateError } from "./production-lineage.js";
 import { afterDurableProviderCall, beforeDurableProviderCall, currentDurableTaskContext } from "./durable-task-context.js";
 import { generateLovartVideo } from "./lovart-media.js";
+import { generateDreaminaVideo } from "./dreamina-media.js";
 import { generateLibTvVideo } from "./libtv-media.js";
 import { assertWorkspaceMediaLifetime, requireWorkspaceMediaDirectory } from "./workspace-media-lifetime.js";
 
@@ -148,7 +149,7 @@ export async function generateShotVideo(options = {}) {
     const issue = metaVideoReferenceIssue(options.referenceAssets || []);
     if (issue) throw new ShotVideoConfigError(issue);
     if (!providerRuntime.localKeyConfigured) throw new ShotVideoConfigError("请先启动 Mac 上的 Meta AI 本地视频接口。");
-  } else if (!["LibTV","Lovart"].includes(videoProvider) && !(localH3Runtime && localH3SkipContextIr) && !providerAuthConfigured(config, providerRuntime)) {
+  } else if (!["LibTV","Lovart","Dreamina"].includes(videoProvider) && !(localH3Runtime && localH3SkipContextIr) && !providerAuthConfigured(config, providerRuntime)) {
     throw new ShotVideoConfigError(localH3Runtime
       ? "未配置 MINIMAX_API_KEY：本地 H3 出片前要先调 MiniMax 的 Context-IR 预处理提示词。"
       : videoProvider === "GeminiOmni"
@@ -285,6 +286,7 @@ export async function generateShotVideo(options = {}) {
     let localH3ContextIr = null;
     const libTvUploads = new Map();
     const lovartBatch = {};
+    const dreaminaBatch = {};
     for (let index = 0; index < count; index += 1) {
       // ② 提交这一条候选给供应商之前：过期就不再产生新的付费调用。
       await assertCurrentOrDiscard();
@@ -313,6 +315,7 @@ export async function generateShotVideo(options = {}) {
       const receipt = videoProvider === "LibTV"
         ? await generateLibTvVideo(request, options.libTvRunId, libTvUploads, assertCurrentOrDiscard)
         : videoProvider === "Lovart" ? await generateLovartVideo(request, options, lovartBatch, assertCurrentOrDiscard)
+        : videoProvider === "Dreamina" ? await generateDreaminaVideo(request, options, dreaminaBatch, assertCurrentOrDiscard)
         : await runGenericWorker({ request, outputPath, workDir, configPath, workerRunner: options.workerRunner, lifetimeFile: options.lifetimeFile, signal });
       if (localH3Runtime && !localH3ContextIr && typeof receipt?.contextIr?.expandedPrompt === "string") {
         const { taskId, endpoint, usage, expandedPrompt, expandedPromptSha256 } = receipt.contextIr;

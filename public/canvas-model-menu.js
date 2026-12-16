@@ -15,7 +15,7 @@ const symbols = {
 export function mediaModelIcon(provider, model, stage) {
   let symbol = stage === "imageGeneration" ? symbols.image : symbols.video;
   if (/^magi-/i.test(model)) symbol = symbols.magi;
-  else if (provider === "Seedance" || /^star-video/i.test(model)) symbol = symbols.seedance;
+  else if (provider === "Seedance" || (provider === "Dreamina" && stage === "shotVideo") || /^star-video/i.test(model)) symbol = symbols.seedance;
   else if (/^wanx/i.test(model)) symbol = symbols.wan;
   else if (/^kling-/i.test(model)) symbol = symbols.kling;
   else if (provider === "GeminiImage" || provider === "GeminiOmni" || provider === "Veo") symbol = symbols.gemini;
@@ -94,7 +94,7 @@ export function showCanvasModelMenu(trigger, { label, options, select, connect, 
       '<button type="button" role="menuitemradio" aria-checked="' + item.current + '" tabindex="-1" data-choice="' + index + '" title="' + escape(item.model) + '">' +
       '<span class="sc-model-icon">' + item.icon + '</span><span class="sc-model-name">' + escape(item.name) +
       (item.current ? '<small>当前模型</small>' : '') + '</span><span class="sc-model-source">' + escape(item.source) + '</span></button>'
-    ).join("") + (connect && !items.some(item => ["LibTV","Lovart"].includes(item.provider))
+    ).join("") + (connect && !items.some(item => ["LibTV","Lovart","Dreamina"].includes(item.provider))
       ? '<button type="button" role="menuitem" tabindex="-1" data-connect>连接生成账号</button>' : '');
   }
   render();
@@ -109,7 +109,7 @@ export function showCanvasModelMenu(trigger, { label, options, select, connect, 
       await connect(message => { button.textContent = message; });
       if (signal.aborted) return;
       button.disabled = false;
-      if (options().some(item => ["LibTV","Lovart"].includes(item.provider))) { render(); position(); focusFirst(); }
+      if (options().some(item => ["LibTV","Lovart","Dreamina"].includes(item.provider))) { render(); position(); focusFirst(); }
       return;
     }
     const item = items[Number(button.dataset.choice)];

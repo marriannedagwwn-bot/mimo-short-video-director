@@ -616,6 +616,7 @@ body:not(.storyboard-canvas-mode) :is([data-sc-pick],[data-sc-presets]) { displa
 .sc-acc-brand-row { display:flex; align-items:center; gap:9px; min-width:0; }
 .sc-acc-badge { width:34px; height:34px; border-radius:10px; flex:none; display:grid; place-items:center; font-weight:800; font-size:12.5px; background:#352b25; color:#ffad84; border:1px solid #5c463a; }
 .sc-acc-badge.is-lovart { background:#272d38; color:#a7c7ff; border-color:#3f4d66; }
+.sc-acc-badge.is-dreamina { background:#1d322c; color:#7de2c7; border-color:#335c50; }
 .sc-acc-badge.is-sm { width:30px; height:30px; border-radius:8px; font-size:11.5px; }
 .sc-acc-brand-meta { min-width:0; flex:1; }
 .sc-acc-brand-line { display:flex; align-items:center; gap:6px; }
@@ -637,8 +638,10 @@ body:not(.storyboard-canvas-mode) :is([data-sc-pick],[data-sc-presets]) { displa
 .sc-acc-mini.is-accent:hover:not(:disabled) { background:#47362e; }
 .sc-acc-mini.is-danger-ghost { flex:0 0 auto; color:#b59a98; background:transparent; border-color:transparent; }
 .sc-acc-mini.is-danger-ghost:hover:not(:disabled) { background:#382222; color:#f28b82; border-color:#5e3838; }
+.sc-acc-link-btn { text-decoration:none; }
 .sc-acc-mini:disabled,.sc-acc-switch-btn:disabled,.sc-acc-choice:disabled { opacity:.55; cursor:wait; }
 .sc-acc-section-label { display:flex; align-items:center; justify-content:space-between; margin:12px 4px 7px; font-size:11px; font-weight:600; color:#9e9d98; }
+.sc-acc-switch-list { display:grid; gap:7px; }
 .sc-acc-switch-row { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:9px 10px; border:1px solid #2c2c2c; border-radius:12px; background:#262626; }
 .sc-acc-switch-row:hover { border-color:#4d4d4d; background:#2e2e2e; }
 .sc-acc-switch-meta { min-width:0; flex:1; }
@@ -651,11 +654,19 @@ body:not(.storyboard-canvas-mode) :is([data-sc-pick],[data-sc-presets]) { displa
 .sc-acc-choice { width:100%; display:flex; align-items:center; justify-content:space-between; gap:10px; padding:11px 12px; text-align:left; border:1px solid #383838; border-radius:12px; background:#262626; color:#f4f3ed; cursor:pointer; }
 .sc-acc-choice:hover:not(:disabled) { border-color:#8c624d; background:#2d2926; }
 .sc-acc-choice-arrow { flex:none; font-size:12px; font-weight:600; color:#ffad84; }
+.sc-acc-history { margin-top:10px; max-height:218px; overflow:auto; font-size:12px; }
+.sc-acc-history-row { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:4px; padding:6px 0; border-top:1px solid #49423d; }
+.sc-acc-history-row small { grid-column:1 / -1; color:#c4bdb6; overflow-wrap:anywhere; font-size:11px; }
 .sc-acc-auth-progress,.sc-acc-confirm { margin-top:10px; padding:9px 10px; border-radius:9px; font-size:12px; }
 .sc-acc-auth-progress { background:#23272c; border:1px solid #3c4754; color:#cfe0f5; }
 .sc-acc-confirm { background:#362a1d; border:1px solid #6b4e2b; color:#f6d5aa; }
 .sc-acc-auth-progress p,.sc-acc-confirm p { margin:0 0 8px; line-height:1.45; }
-.sc-acc-inline-row { display:flex; gap:6px; justify-content:flex-end; }
+.sc-acc-device-code { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:0 0 8px; padding:6px 8px; border-radius:7px; background:#181c20; border:1px solid #35414f; }
+.sc-acc-device-code span { font-size:11px; color:#9cb0c5; }
+.sc-acc-device-code code { font:700 13px/1 ui-monospace,SFMono-Regular,Menlo,monospace; letter-spacing:.08em; color:#7de2c7; user-select:all; }
+.sc-acc-auth-link { margin-right:auto; font-size:11.5px; font-weight:600; color:#ffad84; text-decoration:none; align-self:center; }
+.sc-acc-auth-link:hover { text-decoration:underline; }
+.sc-acc-inline-row { display:flex; gap:6px; justify-content:flex-end; align-items:center; }
 .sc-acc-inline-row button { height:26px; padding:0 10px; border-radius:6px; font:600 11.5px/1 inherit; cursor:pointer; border:1px solid #495768; background:#2f3842; color:#f4f3ed; }
 .sc-acc-inline-row button.is-primary { background:#ffad84; border-color:#ffad84; color:#2b1d14; }
 .sc-acc-inline-row button.is-danger { background:#5b2b29; border-color:#8f4743; color:#ffd7d4; }

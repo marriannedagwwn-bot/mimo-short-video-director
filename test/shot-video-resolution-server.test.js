@@ -48,7 +48,7 @@ test("镜头视频：分辨率不合法时在建任务之前就 400；合法值�
     const removedProvider = await post(runtime, shotInput({ modelOverrides: { shotVideo: { provider: "Kling", model: "kling-v2-1" } }, resolution: "720p" }));
     assert.equal(removedProvider.status, 400);
     assert.equal(removedProvider.json.code, "SHOT_VIDEO_CONFIG_INVALID");
-    assert.match(removedProvider.json.error, /不支持镜头视频供应商“Kling”：只支持 Seedance、MiniMax、LocalH3（本地 H3）、Meta AI、Gemini Omni、Veo、LibTV 或 Lovart/u);
+    assert.match(removedProvider.json.error, /不支持镜头视频供应商“Kling”：只支持 Seedance、MiniMax、LocalH3（本地 H3）、Meta AI、Gemini Omni、Veo、LibTV、Lovart 或 Dreamina/u);
     // Gemini Omni（2026-11-24）：支持 360p/720p/1080p（拒绝 4k），且暂不支持音频/视频参考及 >6 张图。
     const geminiOmni = { provider: "GeminiOmni", model: "gemini-omni-1.2-flash" };
     const gemini4k = await post(runtime, shotInput({ modelOverrides: { shotVideo: geminiOmni }, resolution: "4k" }));

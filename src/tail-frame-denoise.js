@@ -21,7 +21,7 @@ export async function editTailFrame({ reference, client, setting, runId, account
     const ratio = geminiImageAspectRatioFromSize(width + "x" + height);
     await assertCurrent();
     await client.generateImagesStream({
-      ...(setting.provider === "Lovart" ? {runId, accountVersion, label:"尾帧降噪"} : {}),
+      ...(["Lovart", "Dreamina"].includes(setting.provider) ? {runId, accountVersion, label:"尾帧降噪"} : {}),
       model: setting.model, count: 1, prompt: tailDenoisePrompt, libTvRunId: runId,
       size: setting.provider === "Jimeng" ? jimengCanvasDimensions(ratio, "2K") : ratio,
       requireReferenceEdit: true, referenceImageDataUrl: "data:image/png;base64," + png.toString("base64")

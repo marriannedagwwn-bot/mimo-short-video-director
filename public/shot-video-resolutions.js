@@ -21,10 +21,13 @@ const MINIMAX_H3 = Object.freeze(["768P", "2K"]);
 const LOCAL_H3 = Object.freeze(["768P"]);
 const GEMINI_OMNI = Object.freeze(["360p", "720p", "1080p"]);
 const VEO = Object.freeze(["720p", "1080p"]);
+const DREAMINA_SEEDANCE_25 = Object.freeze(["480p", "720p", "1080p"]);
+const DREAMINA_SEEDANCE_20_VIP = Object.freeze(["720p", "1080p"]);
+const DREAMINA_SEEDANCE_20 = Object.freeze(["720p"]);
 const NO_RESOLUTION = Object.freeze([]);
 
 // 没配环境变量、也没有供应商配置文件时用的值，与加选项之前 worker 的缺省值相同。
-const CODE_DEFAULTS = Object.freeze({ Seedance: "720p", MiniMax: "2K", LocalH3: "768P", GeminiOmni: "720p", Veo: "720p" });
+const CODE_DEFAULTS = Object.freeze({ Seedance: "720p", MiniMax: "2K", LocalH3: "768P", GeminiOmni: "720p", Veo: "720p", Dreamina: "720p" });
 
 // 本地 H3 768P 在两种画幅下的宽高（像素）。
 const LOCAL_H3_FRAME_SIZES = Object.freeze({
@@ -40,6 +43,11 @@ export function shotVideoResolutionOptions(provider, model) {
   if (provider === "LocalH3") return LOCAL_H3;
   if (provider === "GeminiOmni") return GEMINI_OMNI;
   if (provider === "Veo") return VEO;
+  if (provider === "Dreamina") {
+    if (name === "seedance2.5") return DREAMINA_SEEDANCE_25;
+    if (name === "seedance2.0_vip") return DREAMINA_SEEDANCE_20_VIP;
+    return DREAMINA_SEEDANCE_20;
+  }
   return NO_RESOLUTION;
 }
 

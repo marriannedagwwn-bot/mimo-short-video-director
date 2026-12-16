@@ -75,8 +75,8 @@ GEMINI_API_KEY=替换为自己的密钥
 | 环节 | 已接入的选项 | 配置位置或说明 |
 | --- | --- | --- |
 | 剧情、分析与分镜 | MiMo、Qwen、Gemini、DeepSeek、Claude，故事规划另支持 DirectorV7（Qwen4 双脑微调服务），具体阶段按模态筛选 | MiMo 用 `MIMO_BASE_URL`、`MIMO_API_KEY`；Qwen 用 `QWEN_BASE_URL` 和 `QWEN_API_KEY` 或 `DASHSCOPE_API_KEY`；双脑导演服务用 `DIRECTOR_V7_BASE_URL`（及可选 `DIRECTOR_V7_API_KEY`）；其余分别使用 `GEMINI_API_KEY`、`DEEPSEEK_API_KEY`、`CLAUDE_API_KEY`。[配置读取逻辑](src/config.js) · [双脑导演接入](docs/qwen4-director-v7-integration-2026-12-12.md) |
-| 角色图与场景图 | 即梦、Gemini 图片、LibTV、Lovart、本地 FLUX | 即梦读取 `JIMENG_API_KEY` 或方舟密钥；Google 生图可单设 `GEMINI_IMAGE_API_KEY` 或复用 Gemini 密钥。平台接入和本地推理各自需要对应服务。 |
-| 单镜视频 | Seedance、MiniMax H3、本地 H3、Meta AI、Gemini Omni、Veo、LibTV、Lovart | 在该镜选择模型、素材和分辨率。本地 H3 有 ComfyUI 和 LightX2V 档位。[本地 H3 接入](docs/local-h3-2026-10-25.md) · [当前 H3 档位](public/local-h3-models.js) · [Gemini Omni](docs/gemini-omni-shot-video.md) · [Veo](docs/veo-shot-video.md) |
+| 角色图与场景图 | 即梦（方舟 API）、即梦官网、Gemini 图片、LibTV、Lovart、本地 FLUX | 即梦方舟 API 读取 `JIMENG_API_KEY` 或方舟密钥；即梦官网、LibTV、Lovart 在分镜画布右上角连接账号；Google 生图可单设 `GEMINI_IMAGE_API_KEY` 或复用 Gemini 密钥。平台接入和本地推理各自需要对应服务。 |
+| 单镜视频 | Seedance、MiniMax H3、本地 H3、Meta AI、Gemini Omni、Veo、LibTV、Lovart、即梦官网 | 在该镜选择模型、素材和分辨率。本地 H3 有 ComfyUI 和 LightX2V 档位。[本地 H3 接入](docs/local-h3-2026-10-25.md) · [当前 H3 档位](public/local-h3-models.js) · [Gemini Omni](docs/gemini-omni-shot-video.md) · [Veo](docs/veo-shot-video.md) · [画布账号接入](docs/libtv-media.md) |
 
 [健康接口](http://localhost:4173/api/health)中的 `stageHealth` 给出当前各阶段模型的检查结果，`providers` 列出各供应商的配置和连接状态。首页「模型已配置，但部分阶段不可用」按必需阶段判断。排查时看具体阶段的供应商、型号和状态码；实际生成结果以任务记录为准。
 
@@ -85,6 +85,8 @@ GEMINI_API_KEY=替换为自己的密钥
 ## 保存、恢复与排查
 
 画布账号面板中的 [LibTV](docs/libtv-media.md) 统一使用 API 直连。微信扫码后可查积分、报价、使用参考素材生成和查询原任务。无需安装积分扩展。
+
+即梦会员任务由本机服务调用官方客户端处理，无需保持即梦网页打开。已有授权直接复用，新授权在画布内显示二维码，手机扫码后按即梦提示确认。收起面板或关闭页面后，本机服务继续等待确认。右上角「画布账号 → 即梦 → 任务」可查看最近任务、失败原因和已有结果。详见[即梦后台运行](docs/libtv-media.md#即梦后台运行)。
 
 - **找回工作。** 从「历史规划」恢复创作对话，从首页「已保存的分镜画布」回到制作中的画布。服务端 Run 保存当前有效的剧情、分镜及其版本依赖。上游修改后，受影响的下游结果会标记为需要更新。暂停完整剧情生成会断开当前请求，继续时会重新生成，可能再次计费。
 - **迁移和回放。** 在剧情页导出或导入签名测试包，可在独立 Run 恢复已签发的规划数据。需要成片时使用剪辑工作台导出 MP4。默认状态目录为 `runtime/production-runs/`；迁移完整运行状态时，应保留其中的依赖文件和签名密钥，包括 `.package-signing-key`、`.grounding-key` 和 `.character-boundary-key`。[生产状态与依赖](docs/production-lineage-state.md)
