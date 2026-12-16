@@ -675,3 +675,43 @@ test("单镜提示词终审：自动/手动两步排雷、角色图与尾帧告�
   assert.equal(splitRequests[2].thinkingLevel, "medium");
   assert.equal(splitManual.reviewer.model, "gemini-4-carbon");
 });
+
+test("人器贴身同移防前后颠倒、Q版贴椅半蹲防悬空反端、气泡完整小人图示与收尾动静自洽全链路生效", async () => {
+  const { plan } = await storyboardFixture();
+  const designInput = { durationWindow: { min: 30, max: 45 }, targetDurationSeconds: 36, targetAspectRatio: "16:9", fullStory: {} };
+  for (const design of [storyboardPrompt(designInput), storyboardPromptWithLockedDialogue(designInput)]) {
+    assert.match(design, /人器贴身同移与头身比物理自洽.*显式写清画面左中右「谁在前、谁在后」以及道具自身的朝向/u);
+    assert.match(design, /严禁笼统并列写成「右侧为木椅与某角色」/u);
+    assert.match(design, /屈膝半蹲半坐、臀部持续紧贴椅面不分开.*严禁同时写「直立\/干脆起身」与「向上提使四条椅腿悬空离地」/u);
+    assert.match(design, /layout 须在起始家具与目标桌台之间预留一两步可见地板空隙，不写死零空隙「紧邻摆放」/u);
+  }
+
+  const review = storyboardReviewPrompt({ input: designInput, plan });
+  assert.match(review, /Q 版角色不离座半蹲带椅贴地蹭行后再停稳落定.*严禁为了凑“椅腿落地”字眼强令改成站起把四条椅腿悬空提离地面/u);
+  assert.match(review, /角色贴身带座椅\/载具移动时画面左中右的人器前后排序与椅面\/车头朝向/u);
+  assert.match(review, /需要挪动家具的场次在地点 layout 中是否留出了合理地板空隙/u);
+
+  const projected = singleShotPromptInput(plan, plan.shotPlan[0].shotId, TARGET);
+  for (const provider of ["LibTV", "Veo", "LocalH3"]) {
+    const prompt = shotPrompt({ ...projected, target: { provider, model: "test" } });
+    assert.match(prompt, /人器贴身同移与头身比物理自洽/u, provider);
+    assert.match(prompt, /头顶.*气泡.*留白充足/u, provider);
+    assert.match(prompt, /极简\s?Q\s?版小人.*无头长腿/u, provider);
+    assert.match(prompt, /动作已停稳才写.*仍在连续移动途中切出/u, provider);
+  }
+
+  const defaultPrompt = shotPrompt(projected);
+  assert.match(defaultPrompt, /理顺画面左中右的人器前后顺序与座椅\/载具自身朝向.*并承接前拍\/尾帧「人坐于椅面内」的包裹初态/u);
+  assert.match(defaultPrompt, /禁用「幼女声」.*双唇轻合发出轻柔思考鼻音/u);
+
+  const doctorWithTail = shotPromptFinalReviewPrompt(projected, "草稿", {
+    referenceRoles: ["character", "location", "continuity"],
+    referenceLabels: ["角色参考 · 哥伦比娅", "场景参考 · 客厅", "上一镜尾帧 · A01-尾帧.png"]
+  });
+  assert.match(doctorWithTail, /显式保留「人在前、椅面在身后托住臀部」的包裹初态并在桌旁近距离合理挪动/u);
+  assert.match(doctorWithTail, /严禁把「画面定格在」与「朝某处挪近\/走去」拼成动静矛盾句导致人物原地踏步/u);
+  assert.match(doctorWithTail, /把「幼女声」改为「幼童女声」.*双唇轻合发出轻柔思考鼻音/u);
+  assert.match(doctorWithTail, /头顶气泡弹出方位是否落在画框留白充足一侧.*头身完整的极简Q版小人\+道具轮廓.*严禁保留孤立的「臀部简笔画」/u);
+  assert.match(doctorWithTail, /拦截「人器前后语序颠倒与Q版贴椅悬空反端」矛盾.*角色保持屈膝半蹲臀部持续紧贴椅面不分开/u);
+  assert.match(doctorWithTail, /同镜跨拍手部\/小道具握持状态闭环与承托物理一致性.*绝不同时写出悬空端的剧烈晃荡泼洒与贴桌的器皿碰碟声/u);
+});

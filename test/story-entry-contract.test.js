@@ -207,7 +207,8 @@ test("视频入口的完整剧情、角色边界与 4.0 分镜提示词与改动
   // 2026-12-08（喜剧防慢动作拖沓校准）：区分安静治愈长镜与轻喜剧 2–4 秒利落切换、同一喜剧意图的连贯短动作合镜不拆拍、推近放开喜剧抓包/破防冲击，按同一份输入重算。
   // 2026-12-08 第三轮（动漫喜剧拟音与全员 O_O 校准）：放行清脆动漫气泡轻响「啵」与惊呆重音「噔」（仅禁刺耳综艺木鱼/电子警报），按同一份输入重算。
   // 2026-12-09（A01 门后穿帮 + Q 版 O_O 表情与可爱动作主动加戏）：地点 layout 禁写后续推门空隙、闭合门禁配「钻进门后空隙」；Q 版/轻喜剧分镜与三类单镜写稿改为全片主动分布 O_O/豆豆眼/蚊香眼/星星眼与可爱小动作并全部几何化，按同一份输入重算。
-  assert.equal(sha(storyboardPrompt({ durationWindow: { min: 51, max: 69 }, targetDurationSeconds: 60, targetAspectRatio: "16:9", fullStory: {} })), "e12ac4ea95783c68a7c949648c864a30752e689d901a896ce1a87995ec8f0607");
+  // 2026-12-14（A02 背椅挪步画反实测）：propAndStateGuide 补充人器贴身同移前后排序、Q 版不离座半蹲带椅防直立四腿悬空反端，以及需挪动家具的场次 layout 预留地板空隙，按同一份输入重算。
+  assert.equal(sha(storyboardPrompt({ durationWindow: { min: 51, max: 69 }, targetDurationSeconds: 60, targetAspectRatio: "16:9", fullStory: {} })), "5a84c508d56c4c28a807f67d5971a4c7cd29aee4f6bdb2197d3c49d70e92f749");
 });
 
 test("角色边界的共用判断规则仍逐字出现在视频版提示词里（防漂移）", () => {

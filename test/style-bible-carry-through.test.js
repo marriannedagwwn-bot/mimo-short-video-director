@@ -21,17 +21,17 @@ const base = { durationWindow: { min: 30, max: 45 }, targetDurationSeconds: 36, 
 const editorial = input => ({ input, plan: {}, items: [{ ref: "I1" }], keptContent: [] });
 
 test("disabled and absent attachments preserve the pre-change storySource digest and prompt bytes", () => {
-  // Baseline without a style bible. Updated 2026-12-09 after adding closed-door spatial
-  // self-consistency rules and proactive Q-version comedy expression/cute action guidance
-  // (plus geometric visual descriptions for spiral/star eyes and puffed cheeks).
+  // Baseline without a style bible. Updated 2026-12-14 after adding person-carrier front/back
+  // spatial ordering, Q-version half-squat chair-shuffling physics, full-chibi bubble diagram
+  // rules, and static-vs-moving ending consistency across design, review, and shot writers.
   const golden = {
-    design: "e828882b159ec5de39d578950f34d089cf1010313e57feb849302f595ca74759",
-    locked: "bcaa7c1b905d4d77d960ae5b9bd4ef5e42f6c4a3fe68b2813dbf8c5aef60e6e7",
-    review: "2c0d27913281a5c889cd3a01de0a4d310dbc00345a7ead5b7ebb96ea7d5cd284",
+    design: "0e3d47afd4823c7b4e10bbd6c5566242b88f0259642a637b314fb65b13d3dd60",
+    locked: "3359914ff961a247780d3e673017af260b0db7276340a8fc4839f136d06b4fce",
+    review: "4e2b11f48e1e2a712fa65f329d3dc511bdd3308d4bfe9b1ff3195d2ea0faf306",
     revision: "3fa85ab8e4ce335f87c450ae8ba37f2b65840a2d6c883a30735bc5258590fde1",
-    Seedance: "bcc4cd34464d55cb403d526bfa7669506d1e3ea51b03e2403de23609ac0fd721",
-    MiniMax: "479adb6c852c2446a24546e39a7630b9b909b5a3c92d35d883fbcc6c41e50b64",
-    Veo: "ee402bc327ce4bb1ea4c599ef32ee894448f4b50efe984627c7a489381313238"
+    Seedance: "7ead06e0bfc0140c132ae8a631bf1035c7d6c83effb5e83cdee5cea6dffe7fa0",
+    MiniMax: "49fa4af8b8db97bd3a04c09c844a5dd02e6b49519bd354ab097a07982e77d486",
+    Veo: "221a01083fa8c19f27a34350f4ac6df61e4df55c4cf01f88faeae80746e49bf8"
   };
   for (const optional of [{}, { styleBible: null }, { styleBible: { ...bible, enabled: false } }]) {
     const source = normalizeStorySource({ storyMode: "fullStoryText", storyText: "灯灭了。", ...optional });
