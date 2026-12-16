@@ -1137,19 +1137,99 @@ test("成稿两步终审（Script Doctor）：五维清单校验、锁定台词�
     action: index >= 3 ? `完成第 ${index + 1} 项精修` : "无须修改"
   }));
 
-  // 1. 契约校验：重复维度拒收，合法五维输出按标准顺序归位
+  const baseSoul = {
+    coreIntent: "阿岚在暴雨楼道里嘴上克制简短、动作却先把干毛巾护在怀里递给流浪小猫的反差温柔。",
+    signatureMoment: "小猫迟疑一秒后一头钻进干毛巾、阿岚保持蹲姿屏住呼吸的静音定格。"
+  };
+  const baseCreativeEdits = [
+    {
+      beatLabel: "第 1 场 · 递毛巾与小猫反应",
+      beforeAnchor: "今天雨真大。阿岚递出干毛巾。",
+      diagnosis: "开场天气交代和直白递毛巾偏像流水账说明，缺少雨势压迫与小猫试探的动作细节。",
+      upgradePlan: "改成暴雨砸在屋檐上、阿岚先蹲低身子稳稳递出干毛巾，小猫迟疑一秒才一头钻进去。",
+      expectedEffect: "不用嘴替喊暖心，观众一眼就能从试探到钻进毛巾的停顿里感受到信任建立。"
+    }
+  ];
+  const baseCuts = [
+    {
+      target: "结尾「哇，真是太暖心了！」自夸嘴替台词",
+      reason: "把情绪直接说破会冲淡静音定格余韵，删掉后把时间留给钻毛巾动作。"
+    }
+  ];
+
+  // 1. 契约校验：重复维度拒收、空泛戏眼拒收、虚构初稿锚点拒收、列了升维却未改正文拒收
   assert.throws(
     () => ensureDirectorPlanDraftPolishContract({
       ...initialDraftAnswer,
+      storySoul: baseSoul,
+      creativeEdits: [],
+      cuts: [],
       auditSummary: "完成排雷",
       auditItems: [baseAuditItems[0], baseAuditItems[0], baseAuditItems[2], baseAuditItems[3], baseAuditItems[4]]
     }, { creatorContext, planState }),
     (err) => err instanceof OutputContractError && err.details.some((d) => d.code === "DIRECTOR_PLAN_POLISH_DUPLICATE_DIMENSION")
   );
+  assert.throws(
+    () => ensureDirectorPlanDraftPolishContract({
+      ...initialDraftAnswer,
+      storySoul: { coreIntent: "表现人物的淘气可爱", signatureMoment: "小猫钻进干毛巾定格" },
+      creativeEdits: [],
+      cuts: [],
+      auditSummary: "走过场",
+      auditItems: baseAuditItems
+    }, { creatorContext, planState, initialDraft: initialDraftAnswer }),
+    (err) => err instanceof OutputContractError && err.details.some((d) => d.code === "DIRECTOR_PLAN_POLISH_GENERIC_SOUL")
+  );
+  assert.throws(
+    () => ensureDirectorPlanDraftPolishContract({
+      ...initialDraftAnswer,
+      storyText: "**1　外　楼道口　雨夜　（0–24 秒）**\n\n暴雨砸在屋檐上，阿岚蹲下递出干毛巾。\n\n> 阿岚：别怕，毛巾在这。",
+      dialogueLines: [{ speaker: "阿岚", line: lockedLine }],
+      storySoul: baseSoul,
+      creativeEdits: [{
+        ...baseCreativeEdits[0],
+        beforeAnchor: "初稿里根本不存在的一句假台词"
+      }],
+      cuts: [],
+      auditSummary: "虚构锚点",
+      auditItems: baseAuditItems
+    }, { creatorContext, planState, initialDraft: initialDraftAnswer }),
+    (err) => err instanceof OutputContractError && err.details.some((d) => d.code === "DIRECTOR_PLAN_POLISH_ANCHOR_NOT_FOUND")
+  );
+  assert.throws(
+    () => ensureDirectorPlanDraftPolishContract({
+      ...initialDraftAnswer,
+      storySoul: baseSoul,
+      creativeEdits: baseCreativeEdits,
+      cuts: [],
+      auditSummary: "口头说改了但正文一字未动",
+      auditItems: baseAuditItems
+    }, { creatorContext, planState, initialDraft: initialDraftAnswer }),
+    (err) => err instanceof OutputContractError && err.details.some((d) => d.code === "DIRECTOR_PLAN_POLISH_EDITS_NOT_APPLIED")
+  );
+  // 合法反例：初稿演法确实已饱满时，creativeEdits 与 cuts 为空数组可合法保留原稿（reviewOutcome: "retained", revisedCount: 0）
+  const retainedValid = ensureDirectorPlanDraftPolishContract({
+    ...initialDraftAnswer,
+    storySoul: baseSoul,
+    creativeEdits: [],
+    cuts: [],
+    auditSummary: "初稿动作与台词节奏已饱满，原样保留。",
+    auditItems: DIRECTOR_PLAN_DRAFT_AUDIT_DIMENSIONS.map((dimension) => ({
+      dimension,
+      status: "passed",
+      finding: "通过",
+      action: "无须修改"
+    }))
+  }, { creatorContext, planState, initialDraft: initialDraftAnswer });
+  assert.equal(retainedValid.finalReview.reviewOutcome, "retained");
+  assert.equal(retainedValid.finalReview.revisedCount, 0);
 
   // 2. 真实两步流：第 1 次终审误删锁定台词被拦截并带诊断重试，第 2 次补回并通过
   const polishDropLocked = {
     ...initialDraftAnswer,
+    storySoul: baseSoul,
+    creativeEdits: baseCreativeEdits,
+    cuts: baseCuts,
     auditSummary: "已砍掉废话台词",
     auditItems: baseAuditItems,
     storyText: "**1　外　楼道口　雨夜　（0–24 秒）**\n\n阿岚直接蹲下递出干毛巾，小猫蹭了蹭毛巾定格。",
@@ -1158,7 +1238,10 @@ test("成稿两步终审（Script Doctor）：五维清单校验、锁定台词�
   };
   const polishGood = {
     ...initialDraftAnswer,
-    auditSummary: "砍掉开场天气废话与结尾嘴替总结，保留锁定台词",
+    storySoul: baseSoul,
+    creativeEdits: baseCreativeEdits,
+    cuts: baseCuts,
+    auditSummary: "砍掉开场天气废话与结尾嘴替总结，强化小猫试探钻毛巾微动作并保留锁定台词",
     auditItems: [...baseAuditItems].reverse(),
     storyText: "**1　外　楼道口　雨夜　（0–24 秒）**\n\n暴雨砸在屋檐上，阿岚蹲下递出干毛巾。\n\n> 阿岚：别怕，毛巾在这。\n\n小猫迟疑一秒，一头钻进毛巾里，静音一秒定格。",
     estimatedSeconds: 24,
@@ -1177,7 +1260,11 @@ test("成稿两步终审（Script Doctor）：五维清单校验、锁定台词�
   assert.match(requests[2].prompt, /DIRECTOR_PLAN_LOCKED_DIALOGUE_MISSING/u);
   assert.equal(res.draft.storyText, polishGood.storyText);
   assert.equal(res.draft.initialDraft.storyText, initialDraftAnswer.storyText);
+  assert.equal(res.draft.finalReview.reviewOutcome, "revised");
   assert.equal(res.draft.finalReview.revisedCount, 2);
+  assert.equal(res.draft.finalReview.storySoul.coreIntent, baseSoul.coreIntent);
+  assert.equal(res.draft.finalReview.creativeEdits.length, 1);
+  assert.equal(res.draft.finalReview.cuts.length, 1);
   assert.deepEqual(res.draft.finalReview.auditItems.map((i) => i.dimension), DIRECTOR_PLAN_DRAFT_AUDIT_DIMENSIONS);
   assert.equal(res.metadata.storyPlanner.providerCalls, 3);
   assert.equal(res.metadata.storyPlanner.steps[0].step, "draft");
@@ -1185,23 +1272,28 @@ test("成稿两步终审（Script Doctor）：五维清单校验、锁定台词�
   assert.equal(res.metadata.storyPlanner.steps[1].step, "finalReview");
   assert.equal(res.metadata.storyPlanner.steps[1].providerCalls, 2);
 
-  // 3. 风格圣经自适应：喜剧模式对齐单核递进处境喜剧标尺；非喜剧生活流不强塞喜剧标尺
+  // 3. 风格圣经自适应：喜剧模式突出「这篇文章主要想表现什么 + 定制画面升维工具箱（无固定配额）」；非喜剧生活流不强塞喜剧标尺
   const comedyPrompt = directorPlanDraftPolishPrompt({
     creatorContext,
     planState,
     initialDraft: initialDraftAnswer,
-    styleBible: { presetId: "comedy-contrast-45ep", title: BUILTIN_STYLE_BIBLE_PRESETS[0].title }
+    styleBible: { presetId: "comedy-contrast-45ep", title: BUILTIN_STYLE_BIBLE_PRESETS[0].title },
+    recentDraftBriefs: ["上一集：不许下椅子 —— 标志画面：拍椅面证明一步没下来"]
   });
   assert.match(comedyPrompt, /精修标尺（单核递进处境喜剧）/u);
   assert.match(comedyPrompt, /把荒诞当真事捅到底/u);
   assert.match(comedyPrompt, /Cold Open/u);
   assert.match(comedyPrompt, /压缩冗余台词（约 20%–30%/u);
   assert.match(comedyPrompt, /动作物理因果/u);
-  assert.match(comedyPrompt, /带说话口吻的宣誓、呐喊或名台词从静音气泡改回正式台词行.*无声逻辑等式\/图解/u);
+  assert.match(comedyPrompt, /这篇文章主要想表现什么？（storySoul）/u);
+  assert.match(comedyPrompt, /严禁当成每集必刷的死配额或固定模板/u);
+  assert.doesNotMatch(comedyPrompt, /主动分布 2–4 处/u);
+  assert.match(comedyPrompt, /带说话口吻的宣誓、呐喊或名台词写成正式台词行.*无声逻辑等式\/图解/u);
   assert.match(comedyPrompt, /交代事项或日常嘱托用自然家常口吻.*日常小动作/u);
-  assert.match(comedyPrompt, /空白圆圈眼、蚊香眼/u);
-  assert.match(comedyPrompt, /不要把 O_O 空白圆圈眼和可爱演出全憋到结尾最后 5 秒/u);
+  assert.match(comedyPrompt, /本系列近期已拍成稿参考/u);
   assert.match(comedyPrompt, /伪冷幽默|谜语人尾句/u);
+  assert.match(comedyPrompt, /AI 书面小品腔与伪科学造词挽尊/u);
+  assert.match(DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT, /未被列入 lockedDialogue 的初稿台词/u);
   assert.match(requests[0].prompt, /交代日常事务或定规矩时.*熟人随口托付的家常口吻.*手头正在做的日常小事/u);
   const comedyDraftPrompt = directorPlanDraftPrompt({
     creatorContext,
@@ -1216,7 +1308,7 @@ test("成稿两步终审（Script Doctor）：五维清单校验、锁定台词�
     styleBible: null
   });
   assert.doesNotMatch(quietPrompt, /精修标尺（单核递进处境喜剧）/u);
-  assert.doesNotMatch(quietPrompt, /空白圆圈眼、蚊香眼/u);
+  assert.doesNotMatch(quietPrompt, /动画微演出工具箱/u);
   const quietDraftPrompt = directorPlanDraftPrompt({
     creatorContext: { ...creatorContext, vertical: "写实温情短片", characterArtStyle: "水彩手绘" },
     planState: { ...planState, narrativeMode: "slice_of_life" },
@@ -1446,8 +1538,22 @@ test("剧情终审精修使用独立阶段 storyPlannerReview：初稿跑重模�
   };
   const polishOut = {
     ...draftOut,
-    storyText: "**1　内　电梯　日　（0–30 秒）**\n\n阿岚单手抱猫进电梯，超重红灯立刻连闪三下。",
-    auditSummary: "收紧开场视觉动作",
+    storyText: "**1　内　电梯　日　（0–30 秒）**\n\n阿岚单手抱猫刚迈进电梯半步，超重红灯立刻连闪三下。",
+    storySoul: {
+      coreIntent: "阿岚自信单手抱猫觉得小猫很轻，电梯超重红灯却一秒打脸的体面崩塌。",
+      signatureMoment: "阿岚一只脚悬在电梯门槛内、低头与怀里胖猫面面相觑的红灯闪烁定格。"
+    },
+    creativeEdits: [
+      {
+        beatLabel: "第 1 场 · 迈进电梯触发警报",
+        beforeAnchor: "阿岚抱猫进电梯，超重警报立刻响起。",
+        diagnosis: "初稿平铺直叙缺少动作反差。",
+        upgradePlan: "改成单手轻松抱猫刚迈进半步，红灯立刻连闪三下。",
+        expectedEffect: "强化举重若轻与瞬间被打脸的视觉喜剧感。"
+      }
+    ],
+    cuts: [],
+    auditSummary: "强化进电梯触发红灯的动作反差",
     auditItems: DIRECTOR_PLAN_DRAFT_AUDIT_DIMENSIONS.map((dimension, index) => ({
       dimension,
       status: index === 3 ? "revised" : "passed",

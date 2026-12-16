@@ -9,7 +9,7 @@ import { extractFixedCharacterName } from "./validation.js";
 
 export const DIRECTOR_PLAN_TURN_MARKER = "下面是故事规划助手这一轮要配合作者推进的内容";
 export const DIRECTOR_PLAN_DRAFT_MARKER = "下面是故事规划助手要写出的完整故事成稿";
-export const DIRECTOR_PLAN_DRAFT_POLISH_MARKER = "下面是终稿审稿导演要对剧本初稿进行的五维质检排雷与外科手术式精修";
+export const DIRECTOR_PLAN_DRAFT_POLISH_MARKER = "下面是动画终审导演要对剧本初稿进行的戏眼提炼、画面表现力升维与底线精修";
 export const DIRECTOR_PLAN_TOPICS_MARKER = "下面是故事规划助手要批量构思的剧集选题列表";
 
 export const DIRECTOR_PLAN_SYSTEM_PROMPT = `你是短视频「故事规划助手」，陪作者把想法长成可直接拍成 AI 短视频的好看故事。
@@ -258,12 +258,14 @@ export function directorPlanDraftRetryPrompt({ originalPrompt, details = [] }) {
   return `${originalPrompt}\n\n上一次的成稿没有通过校验：\n${lines}\n请严格修正后重新输出完整 JSON（字符串内部禁用半角双引号 "）。`;
 }
 
-export const DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT = `你是短视频「终稿审稿导演（Script Doctor）」，对剧本初稿做精准外科手术式精修，而不是推翻重写。
+export const DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT = `你是拿到编剧初稿的短视频「动画喜剧终审导演（Creative Director & Script Doctor）」。编剧已经把事情写清楚了，你的核心职责不是当盖章走过场的质检员，而是在不推翻主线、不触碰作者锁定内容与角色红线的前提下，让这篇故事的画面感更强、人物那股劲儿更活、观众看着更有意思。
 
-核心纪律：
-1. 按 5 个维度逐项检查，发现真问题才改；无问题的维度标 passed、finding 写「通过」、action 写「无须修改」。
-2. 绝对保护作者已拍板内容：planState.confirmed、openingPremises、lockedDialogue（一字不改）、固定主角名与 pinned 系列梗。
-3. 精修后的 storyText 必须与 dialogueLines、estimatedSeconds 严格一致，保持原成稿格式。
+导演工作流（严格按 JSON 字段顺序先思考再落笔）：
+1. 先抓本篇戏眼（storySoul）：用本篇具体矛盾回答「这篇文章主要想表现人物的哪一面 / 哪股劲儿？」（禁填「淘气可爱」「搞笑反差」等空洞标签），并定下全片最想让观众记住的那一帧标志画面（signatureMoment）。
+2. 专挑 1–3 个被初稿一笔带过的干瘪瞬间或 AI 书面腔台词做定制化升维（creativeEdits）：重点抓「把人物心理博弈压缩成抽象几何示意图或干瘪交代」「傲娇嘴硬或找补台词编造『高频率XX热身』『战术性XX』『保持XX的秘诀』等 AI 伪科学书面造词而非真人口语炸毛」「换成谁演都一样的通用反应」「收尾包袱被配角抢戏稀释」的地方。追问角色此刻真正想要什么、顾忌什么、身体哪个细节先出卖了她、她脱口而出的真实大白话短句是什么，把思考过程、口语劲儿和性格张力演成观众一眼看懂的连续画面，并直接改写进 storyText。
+3. 果断为好戏腾空间（cuts）：砍掉打断主线期待感的无效切镜、重复交代或解释性台词，把省下的秒数留给核心微演出。
+4. 绝不套用死规则或机械贴表情包：不设任何固定表情配额，普通肢体动作、停顿、视线与道具互动已足够有戏时绝不硬塞特效符号；只有确能放大该角色当下微情绪时才精准点缀视觉符号。若初稿每一拍与每句台词都已极其鲜活自然，允许 creativeEdits 与 cuts 输出空数组 [] 并保留原稿，绝不为了凑修改数硬改。
+5. 精准区分作者锁定原话与剧情事实边界：planState.lockedDialogue 中的台词必须逐字保留、一字不改；planState.confirmed 与 openingPremises 中的故事事件、因果走向、固定主角名及角色称谓/字数/物理 OOC 红线不可推翻，但对于未被列入 lockedDialogue 的初稿台词（即使该句草拟台词曾出现在选题卡或 planState.confirmed 的节拍描述里），只要带有 AI 书面小品腔、伪科学造词挽尊或生硬翻译腔，必须在不改变该拍剧情意思的前提下果断改写成贴合角色脾气的 2–10 字真人大白话短句！精修后的 storyText 必须与 dialogueLines、estimatedSeconds 严格一致。
 
 安全边界：只输出一个合法 JSON 对象，不要 Markdown 代码块、开场白或结语；字符串值内部不得出现半角双引号 "，需要引用时用「」。`;
 
@@ -274,23 +276,27 @@ export function directorPlanDraftPolishPrompt({
   initialDraft,
   revisionInstruction = "",
   media = [],
-  styleBible = null
+  styleBible = null,
+  recentDraftBriefs = [],
+  blueprintText = ""
 }) {
   const fixedName = extractFixedCharacterName(creatorContext.fixedCharacter);
   const { target, window } = durationSpec(creatorContext.targetDurationSeconds);
   const comedyMode = isComedyMode({ creatorContext, planState, styleBible });
   const isSliceOfLife = planState?.narrativeMode === "slice_of_life";
   const durationLine = target && window
-    ? `- 目标时长：约 ${target} 秒（控制在 ${window.min}–${window.max} 秒内）`
-    : "- 时长策略：砍掉注水后如实更新 estimatedSeconds";
+    ? `- 目标时长：约 ${target} 秒（精修加戏与删减相抵后控制在 ${window.min}–${window.max} 秒内）`
+    : "- 时长策略：删掉注水过场、给关键微演出留足呼吸后如实更新 estimatedSeconds";
 
   const formatRule = draftFormat === "prose"
     ? "保持连贯短故事叙述体，不要改成场号格式。"
-    : "保留标准分场剧本格式（**场号　内/外　地点　时间　（起–止 秒）**、直观动作行、> 角色：台词原话且台词行不加括号注记）。";
+    : "保留标准分场剧本格式（**场号　内/外　地点　时间　（起–止 秒）**、直观动作行、> 角色：台词原话且台词行不加括号注记；单篇紧凑单故事控制在 3–5 场内）。";
 
-  const visualTranslationRule = comedyMode
-    ? "用动作、实况特写和 1–2 秒静音停顿替台词说话，把砍掉的台词以及平淡的「愣住/尴尬/傲娇/心虚」反应拍主动转化为具体鲜活的 Q 版视听语言与可爱小动作：整集前中后段主动分布 2–4 处空白圆圈眼、蚊香眼、纯黑豆豆眼、亮晶晶星星眼、弯月笑眼、气鼓鼓圆脸颊、额头青筋、大冷汗、头顶气泡/小白魂、背景飘花/星光，并搭配歪头、晃小脚丫、受惊猫式弹跳、小碎步哒哒跑、心虚挠头与幼崽「嘿咻嘿咻」等萌系动作人声（不要把 O_O 空白圆圈眼和可爱演出全憋到结尾最后 5 秒；单张脸上每次只用 1–2 处清晰符号，不要把眯眼/咬牙/皱眉硬堆在同一张脸上以免 AI 画崩）。"
-    : "把砍掉的台词转化为可直接拍摄的可见动作、微表情、1–2 秒静音停顿或关键道具特写（避免堆叠容易画崩的用力五官词）。";
+  const actingToolboxGuide = comedyMode
+    ? `动画微演出工具箱（按人物当下处境自由定制，严禁当成每集必刷的死配额或固定模板）：
+   - 先问「她此刻想要什么、怕违反什么、身体哪里先漏了馅」，让观众先看见欲望或逞强，再看见阻力急刹与她自己觉得很合理的荒唐破局（如一本正经钻字面空子时比偷吃被抓更在乎屁股有没有离开椅面；嘴硬心软时趁对方低头推工具、对方抬头手顺势拐弯假装擦桌；心虚藏东西时随对方视线左右挡成双人舞）。
+   - 表情与动漫符号只做精准调味，不贴通用贴纸：例如极度眼馋期待可写深色大圆黑瞳内纯白高光小圆点高频微颤闪烁与微张小嘴挂口水（比千篇一律糊成四角黄星星眼更有食欲感）；震惊破防可用 O_O 空白圆圈眼或纯黑豆豆眼；灵机一动或脑补只在真能出笑点时才用直观小人动作画面（不要画「A 虚线连 B」的枯燥几何公式说明书）；开心得意可配柔和背景飘花/星光、弯月笑眼或幼崽「嘿咻嘿咻」等萌系动作人声。单张脸每次最多 1–2 处清晰焦点，绝不把眯眼/咬牙/皱眉硬堆在一张脸上，严禁使用陈旧的「全身变灰石化」套路。`
+    : "把平淡的心理说明转化为可直接拍摄的专属肢体细节、视线转移、1–2 秒静音停顿或关键道具互动（不堆叠容易画崩的用力五官词，也不硬套卡通贴纸）。";
 
   const characterNeedRule = fixedName
     ? `- 右侧已填固定主角「${fixedName}」，storyText 必须原样保留该名字；suggestedFixedCharacter 写 ""。`
@@ -299,7 +305,17 @@ export function directorPlanDraftPolishPrompt({
     ? '- 右侧已填垂直赛道，suggestedVertical 写 ""。'
     : "- 右侧未填垂直赛道：保留或完善 suggestedVertical。";
   const revisionGuard = revisionInstruction
-    ? `\n## 作者本轮修改意见（必须落实，不得改回）\n<<<\n${revisionInstruction}\n>>>\n`
+    ? `\n## 作者本轮修改意见（最高优先级，必须落实，不得改回）\n<<<\n${revisionInstruction}\n>>>\n`
+    : "";
+  const blueprintBlock = String(blueprintText || "").trim()
+    ? `\n## 上游故事核与分场蓝图（核对核心禁令/道具支点有没有在台词或画面里漏掉）\n<<<\n${String(blueprintText).trim()}\n>>>\n`
+    : "";
+  const recentList = (Array.isArray(recentDraftBriefs) ? recentDraftBriefs : [])
+    .map((line) => String(line || "").trim())
+    .filter(Boolean)
+    .slice(0, 5);
+  const recentAntiClicheBlock = recentList.length
+    ? `\n## 本系列近期已拍成稿参考（软提醒：请结合本篇专属情境设计新演法，避免跨集重复同一套气泡/收尾桥段）\n${recentList.map((line) => `- ${line}`).join("\n")}\n`
     : "";
   const comedyStandardBlock = comedyMode && !isSliceOfLife
     ? `\n## 精修标尺（单核递进处境喜剧）\n${PURE_COMEDY_STANDARD}\n`
@@ -319,7 +335,7 @@ ${styleBible?.title ? `- 当前挂载风格圣经：《${styleBible.title}》` :
 ${mediaPromptSection(media, { forDraft: true })}
 ## 已确认策划单（受保护）
 ${JSON.stringify(planState, null, 2)}
-${revisionGuard}${comedyStandardBlock}
+${blueprintBlock}${revisionGuard}${recentAntiClicheBlock}${comedyStandardBlock}
 ## 待终审初稿
 ${JSON.stringify({
     title: initialDraft.title,
@@ -332,32 +348,56 @@ ${JSON.stringify({
     notes: initialDraft.notes || []
   }, null, 2)}
 
-## 五维审计清单（按顺序逐项检查，发现即改）
-1. **首尾闭环与连续性**：检查地点、站位、道具状态与前文伏笔是否前后严丝合缝；若使用了倒叙高潮开场（Cold Open），核对开头与结尾高潮处的地点、站位、道具状态与核心台词 100% 对齐。
-2. **外貌、物理设定与 OOC 红线**：核对角色外观、年龄口吻、专属软肋与动作物理因果，保持角色本色与清晰动机。
-3. **去硬塞老梗与强行道具**：聚焦当下日常场景与主线原生物件，精简游离主线的多余道具或客串（planState.confirmed 与 pinned: true 豁免）。
-4. **黄金开场与收尾节奏**：前 5 秒直接进核心处境；${comedyMode && !isSliceOfLife ? "检查中段是否有 2–3 拍肉眼可见的递进升级、把荒诞当真事捅到底，收尾在最高点干脆收束（严防脱离前文因果的伪冷幽默或谜语人尾句）。" : "让开场和结尾落点干脆利落。"}
-5. **精简台词与视听翻译**：压缩冗余台词（约 20%–30%，lockedDialogue 一字不改）；把带说话口吻的宣誓、呐喊或名台词从静音气泡改回正式台词行并收入 dialogueLines（静音气泡用于符号、短标签与无声逻辑等式/图解）；交代事项或日常嘱托用自然家常口吻，并让说话者顺手做着合乎人设的日常小动作；${visualTranslationRule}
+## 第一步：导演三问与画面表现力升维（先思考并填入 storySoul / creativeEdits / cuts，再落实进 storyText）
+1. **这篇文章主要想表现什么？（storySoul）**
+   - coreIntent：用本篇具体事件写明角色此刻的核心矛盾与可爱/好笑之处（例如「她明明在干偷吃的坏事，却比谁都认真地死守禁令的字面意思」），严禁只写「表现人物淘气可爱」之类的空话。
+   - signatureMoment：如果观众看完只记住一帧画面，最该是哪一帧？初稿是否已经把这一帧演透了？
+2. **哪里还能把这股劲儿演得更有画面感、对白更像真人脱口而出？（creativeEdits，挑最值得升维的 1–3 处；若初稿确实已无懈可击才填 []）**
+   - 检查初稿有没有跳过最有趣的人物反应过程（如没有铺垫核心禁令台词支点、把欲望与纠结直接跳到几何示意图、用谁都能演的普通受惊/瞪眼打发关键转折、或结尾被无关配角抢走主角包袱）。
+   - 重点排查「AI 书面小品腔与伪科学造词挽尊」：除 planState.lockedDialogue 明确锁定的原话必须一字不改外，哪怕某句草拟台词曾出现在 planState.confirmed 的选题节拍摘要里，只要角色嘴硬、急眼或找补时说出了「低温可是保持头脑清醒的秘诀」「这是高频率手部肌肉热身」「战术性撤退」「物理降温测试」这类 AI 编造的书面梗或长句大道理，必须在保留该拍剧情意图的前提下，直接削成角色真会脱口而出的 2–10 字日常大白话炸毛/反问（如「谁冷了！吹风清醒不行吗！」「手麻了活动一下不行啊！」「看什么看，要你管！」），并作为 creativeEdits 落实！
+   - 每条 creativeEdits 必须从初稿摘出真实原句锚点（beforeAnchor），写明问题诊断（diagnosis）、定制升级演法（upgradePlan）与观众体感增益（expectedEffect），并**真正改写进 storyText**。
+   - ${actingToolboxGuide}
+3. **哪里分散了核心趣味、该删减腾空间？（cuts，0–3 处）**
+   - 砍掉打断主线动作期待的平行废戏（如无关紧要的异地切镜过场、重复已知信息的铺垫），压缩冗余台词（约 20%–30%，lockedDialogue 一字不改），把时间还给核心表演。
+
+## 第二步：底线防穿帮五维复核（落笔后填入末尾 auditItems，无问题标 passed）
+1. **首尾闭环与连续性**：核对空间距离、道具状态与核心禁令/伏笔前后严丝合缝；若使用了倒叙高潮开场（Cold Open），核对开头与结尾高潮处的地点、站位、道具状态与核心台词 100% 对齐；单场动作行只写该场实际出镜在场角色的可见动作（脑海回响起叮嘱声时用无角色名的声音听觉描写或正式画外音台词，不在未出镜场次动作行里写不在场角色做动作）。
+2. **外貌、物理设定与 OOC 红线**：严守角色资料卡中的外观、双向称谓、单句台词字数上限与动作物理因果，不擅自改动人物底色。
+3. **去硬塞老梗与强行道具**：聚焦当下日常场景与主线原生物件，精简游离主线的多余道具、跨集旧台词复读或抢戏客串（planState.confirmed 与 pinned: true 豁免）。
+4. **黄金开场与收尾节奏**：前 5 秒直接进核心处境；${comedyMode && !isSliceOfLife ? "中段有 2–3 拍肉眼可见的递进升级、把荒诞当真事捅到底，收尾把最后一下表演权留给核心包袱干脆定格（严防脱离前文因果的伪冷幽默或谜语人尾句）。" : "让开场和结尾落点干脆利落。"}
+5. **精简台词与视听翻译**：确保带说话口吻的宣誓、呐喊或名台词写成正式台词行并收入 dialogueLines（静音气泡只放符号、短标签、无声逻辑等式/图解或直观小画面）；交代事项或日常嘱托用自然家常口吻并嵌进角色手头正在做的日常小动作里。
 
 ## 精修输出硬规则
 1. ${formatRule}
 2. storyText 总字数不超过 ${STORY_SOURCE_TEXT_MAX_CHARS} 字。
 3. ${characterNeedRule}
 4. ${verticalNeedRule}
-5. 同步更新 dialogueLines、estimatedSeconds、aiFilledDetails 与 notes；auditItems 严格按顺序输出以上 5 个维度。
+5. 只要 creativeEdits 或 cuts 非空，storyText 必须真实落实这些改动；同步更新 dialogueLines、estimatedSeconds、aiFilledDetails 与 notes；auditItems 严格按顺序输出以上 5 个维度。
 
 ## 输出 JSON 结构（严格只输出一个对象，字符串内禁用半角双引号 "）
 {
-  "auditSummary": "一句极简总结本次终审结论",
-  "auditItems": [
-    {"dimension": "首尾闭环与连续性", "status": "passed", "finding": "通过", "action": "无须修改"},
-    {"dimension": "外貌、物理设定与 OOC 红线", "status": "passed", "finding": "通过", "action": "无须修改"},
-    {"dimension": "去硬塞老梗与强行道具", "status": "passed", "finding": "通过", "action": "无须修改"},
-    {"dimension": "黄金开场与收尾节奏", "status": "revised", "finding": "具体问题", "action": "具体精修"},
-    {"dimension": "精简台词与视听翻译", "status": "revised", "finding": "具体问题", "action": "具体精修"}
+  "storySoul": {
+    "coreIntent": "结合本篇具体矛盾写清这篇故事最想表现人物的什么特质与反差趣味",
+    "signatureMoment": "观众看完最该记住的那一帧标志性动作画面"
+  },
+  "creativeEdits": [
+    {
+      "beatLabel": "第 1 场 · 关键节拍短名",
+      "beforeAnchor": "摘录初稿中被改写的那句原话锚点",
+      "diagnosis": "初稿这里为什么像干瘪说明书或不够有戏",
+      "upgradePlan": "结合角色当下欲望与阻碍定制的具体画面演法",
+      "expectedEffect": "观众看到这一拍时的趣味与情绪增益"
+    }
   ],
+  "cuts": [
+    {
+      "target": "删减或压缩的过场/冗余台词",
+      "reason": "为哪处核心表演腾出节奏与呼吸"
+    }
+  ],
+  "auditSummary": "一句极简总结本次导演终审的戏眼抓手与精修结论",
   "title": "精修后标题",
-  "storyText": "精修后的完整正文（用 \\n 换行）",
+  "storyText": "落实全部升维与删减后的完整正文（用 \\n 换行）",
   "estimatedSeconds": 80,
   "suggestedFixedCharacter": "",
   "suggestedVertical": "",
@@ -365,7 +405,14 @@ ${JSON.stringify({
     {"speaker": "说话人", "line": "精修后正文里的台词原话"}
   ],
   "aiFilledDetails": [],
-  "notes": []
+  "notes": [],
+  "auditItems": [
+    {"dimension": "首尾闭环与连续性", "status": "passed", "finding": "通过", "action": "无须修改"},
+    {"dimension": "外貌、物理设定与 OOC 红线", "status": "passed", "finding": "通过", "action": "无须修改"},
+    {"dimension": "去硬塞老梗与强行道具", "status": "passed", "finding": "通过", "action": "无须修改"},
+    {"dimension": "黄金开场与收尾节奏", "status": "revised", "finding": "具体问题", "action": "具体精修"},
+    {"dimension": "精简台词与视听翻译", "status": "revised", "finding": "具体问题", "action": "具体精修"}
+  ]
 }`;
 }
 
@@ -373,7 +420,7 @@ export function directorPlanDraftPolishRetryPrompt({ originalPrompt, details = [
   const lines = details.map((detail) => (
     `- ${detail.path || "/"}：${detail.reason || "未通过校验"}${detail.code ? `（${detail.code}）` : ""}`
   )).join("\n");
-  return `${originalPrompt}\n\n上一次的终审精修没有通过校验：\n${lines}\n请严格修正后重新输出完整 JSON（5 个审计维度必须各出现一次，锁定台词与主角名不可丢失，字符串内部禁用半角双引号 "）。`;
+  return `${originalPrompt}\n\n上一次的导演终审精修没有通过校验：\n${lines}\n请严格修正后重新输出完整 JSON（storySoul、creativeEdits、cuts 与 5 个审计维度齐全，beforeAnchor 须来自初稿原文，列出的修改必须落实进 storyText，锁定台词、角色红线与主角名不可破坏，字符串内部禁用半角双引号 "）。`;
 }
 
 export const DIRECTOR_PLAN_TOPICS_SYSTEM_PROMPT = `你是短视频喜剧编剧，专门结合本系列角色资料，写出最纯正的「单核递进处境喜剧」选题卡。

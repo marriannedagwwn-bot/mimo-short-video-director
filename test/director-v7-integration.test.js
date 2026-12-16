@@ -13,7 +13,9 @@ import {
   DIRECTOR_V7_PROVIDER,
   DIRECTOR_V7_UI_MODEL,
   buildDirectorV7LibraryBundle,
-  lintDirectorV7Script
+  lintDirectorV7Script,
+  lintDirectorV7TopicCandidate,
+  parseDirectorV7Screenplay
 } from "../src/director-v7-client.js";
 import { buildPlanStateFromTopic } from "../public/director-plan-state.js";
 import { WorkflowService } from "../src/workflow.js";
@@ -357,9 +359,98 @@ test("WorkflowService integrates DirectorV7 Dual-Brain across topics, turn, and 
     assert.equal(health.modelAvailable, true);
     assert.deepEqual(health.modelIds, [DIRECTOR_V7_HYBRID_MODEL, DIRECTOR_V7_UI_MODEL]);
 
+    let polishAttempt = 0;
+    const hsrAnchor = "银狼单手端着空水杯停在芝麻酥鼻尖前半步，左脚试探着往门缝挪了两厘米。";
+    const upgradedStoryText = VALID_HSR_SCREENPLAY.replace(
+      hsrAnchor,
+      "银狼端着空水杯哼着歌推开门，脚尖刚迈出去两厘米就贴上了堵满门框的巨型黑猫软肚皮，手里的空杯子猛地急刹停在半空。"
+    );
+    const parsedValid = parseDirectorV7Screenplay(VALID_HSR_SCREENPLAY, { targetDurationSeconds: 80 });
+    const parsedUpgraded = parseDirectorV7Screenplay(upgradedStoryText, { targetDurationSeconds: 80 });
     const workflow = new WorkflowService({
       clients: {
-        Qwen: { generateJson: async () => ({}) },
+        Qwen: {
+          async requestCompletion(req) {
+            polishAttempt += 1;
+            if (polishAttempt === 1) {
+              // 首轮模拟导演终审加戏不慎引入「全身变灰石化」陈旧 OOC 套路，必须被终审后 lintDirectorV7Script 拦下
+              const badText = `${upgradedStoryText}\n银狼当场全身变灰石化。`;
+              return {
+                content: JSON.stringify({
+                  storySoul: {
+                    coreIntent: "银狼想喝口冰水却在芝麻酥和冷面刃之间被接力堵路的憋屈连环翻车。",
+                    signatureMoment: "刃把芝麻酥从厨房门口抱走却顺手放去堵死饮水机、银狼举着空杯原地呆滞定格。"
+                  },
+                  creativeEdits: [
+                    {
+                      beatLabel: "第 1 场 · 推门撞猫急刹",
+                      beforeAnchor: hsrAnchor,
+                      diagnosis: "试探挪脚缺少想喝水的惯性与撞上软肚皮的触感反差。",
+                      upgradePlan: "改成端空杯哼歌迈步、脚尖贴上猫肚皮后空杯猛地急刹悬停。",
+                      expectedEffect: "前 3 秒就把喝水急切感与巨猫堵门的物理体积反差立住。"
+                    }
+                  ],
+                  cuts: [],
+                  auditSummary: "强化开场端杯急刹微动作",
+                  title: "芝麻酥：门是它堵的，路得我自己让",
+                  storyText: badText,
+                  estimatedSeconds: parsedValid.estimatedSeconds,
+                  suggestedFixedCharacter: "",
+                  suggestedVertical: "",
+                  dialogueLines: parsedUpgraded.dialogueLines,
+                  aiFilledDetails: ["补充端空水杯急刹微演出"],
+                  notes: [],
+                  auditItems: [
+                    { dimension: "首尾闭环与连续性", status: "passed", finding: "通过", action: "无须修改" },
+                    { dimension: "外貌、物理设定与 OOC 红线", status: "passed", finding: "通过", action: "无须修改" },
+                    { dimension: "去硬塞老梗与强行道具", status: "passed", finding: "通过", action: "无须修改" },
+                    { dimension: "黄金开场与收尾节奏", status: "revised", finding: "开场推门反应偏平", action: "改为端空杯急刹贴猫肚皮" },
+                    { dimension: "精简台词与视听翻译", status: "passed", finding: "通过", action: "无须修改" }
+                  ]
+                }),
+                finishReason: "stop",
+                usage: { promptTokens: 120, completionTokens: 200, totalTokens: 320 }
+              };
+            }
+            assert.match(req.prompt, /DIRECTOR_V7_PETRIFICATION_CLICHE_OOC/u);
+            return {
+              content: JSON.stringify({
+                storySoul: {
+                  coreIntent: "银狼想喝口冰水却在芝麻酥和冷面刃之间被接力堵路的憋屈连环翻车。",
+                  signatureMoment: "刃把芝麻酥从厨房门口抱走却顺手放去堵死饮水机、银狼举着空杯原地呆滞定格。"
+                },
+                creativeEdits: [
+                  {
+                    beatLabel: "第 1 场 · 推门撞猫急刹",
+                    beforeAnchor: hsrAnchor,
+                    diagnosis: "试探挪脚缺少想喝水的惯性与撞上软肚皮的触感反差。",
+                    upgradePlan: "改成端空杯哼歌迈步、脚尖贴上猫肚皮后空杯猛地急刹悬停。",
+                    expectedEffect: "前 3 秒就把喝水急切感与巨猫堵门的物理体积反差立住。"
+                  }
+                ],
+                cuts: [],
+                auditSummary: "提炼憋屈堵路戏眼，升级开场端空杯撞猫肚皮急刹微动作并守住角色红线",
+                title: "芝麻酥：门是它堵的，路得我自己让",
+                storyText: upgradedStoryText,
+                estimatedSeconds: parsedUpgraded.estimatedSeconds,
+                suggestedFixedCharacter: "",
+                suggestedVertical: "",
+                dialogueLines: parsedUpgraded.dialogueLines,
+                aiFilledDetails: ["补充端空水杯急刹微演出"],
+                notes: [],
+                auditItems: [
+                  { dimension: "首尾闭环与连续性", status: "passed", finding: "通过", action: "无须修改" },
+                  { dimension: "外貌、物理设定与 OOC 红线", status: "passed", finding: "通过", action: "无须修改" },
+                  { dimension: "去硬塞老梗与强行道具", status: "passed", finding: "通过", action: "无须修改" },
+                  { dimension: "黄金开场与收尾节奏", status: "revised", finding: "开场推门反应偏平", action: "改为端空杯急刹贴猫肚皮" },
+                  { dimension: "精简台词与视听翻译", status: "passed", finding: "通过", action: "无须修改" }
+                ]
+              }),
+              finishReason: "stop",
+              usage: { promptTokens: 130, completionTokens: 210, totalTokens: 340 }
+            };
+          }
+        },
         DirectorV7: v7Client
       },
       directorPlanLibrary: library,
@@ -368,7 +459,7 @@ test("WorkflowService integrates DirectorV7 Dual-Brain across topics, turn, and 
         fullStory: { provider: "Qwen", model: "qwen3.7-max", maxCompletionTokens: 32768 },
         animationPlan: { provider: "Qwen", model: "qwen3.7-max", maxCompletionTokens: 32768 },
         storyPlanner: { provider: DIRECTOR_V7_PROVIDER, model: DIRECTOR_V7_UI_MODEL, maxCompletionTokens: 16384 },
-        storyPlannerReview: { provider: DIRECTOR_V7_PROVIDER, model: DIRECTOR_V7_UI_MODEL, maxCompletionTokens: 16384 }
+        storyPlannerReview: { provider: "Qwen", model: "qwen3.7-max", maxCompletionTokens: 32768 }
       }
     });
 
@@ -442,16 +533,22 @@ test("WorkflowService integrates DirectorV7 Dual-Brain across topics, turn, and 
     });
 
     assert.equal(loraDraftAttempt, 2, "Stage-2 should auto-retry once after OOC lint rejection");
+    assert.equal(polishAttempt, 2, "Independent director review should run and retry once after post-polish petrification redline catch");
     assert.match(draftResult.draft.storyText, /点刀哥，管管你家门神/u);
-    assert.doesNotMatch(draftResult.draft.storyText, /200斤/u);
-    assert.ok(draftResult.draft.finalReview.revisedCount >= 1);
-    const oocAudit = draftResult.draft.finalReview.auditItems.find(
-      (item) => item.dimension === "外貌、物理设定与 OOC 红线"
-    );
-    assert.equal(oocAudit?.status, "revised");
-    assert.match(draftResult.draft.initialDraft.storyText, /200斤/u);
+    assert.match(draftResult.draft.storyText, /贴上了堵满门框的巨型黑猫软肚皮/u);
+    assert.doesNotMatch(draftResult.draft.storyText, /200斤|全身变灰石化/u);
+    assert.equal(draftResult.draft.finalReview.reviewOutcome, "revised");
+    assert.equal(draftResult.draft.finalReview.revisedCount, 1);
+    assert.match(draftResult.draft.finalReview.storySoul.coreIntent, /憋屈连环翻车/u);
+    assert.equal(draftResult.draft.finalReview.creativeEdits.length, 1);
+    assert.match(draftResult.draft.initialDraft.storyText, /银狼单手端着空水杯停在芝麻酥鼻尖前半步/u);
+    assert.equal(draftResult.metadata.storyPlannerReview.provider, "Qwen");
 
-    // 4) 阶段边界与纯文本护栏核验
+    // 4) 阶段边界与纯文本护栏核验（含禁止将 DirectorV7 设为 storyPlannerReview 冒充独立导演终审）
+    assert.throws(
+      () => workflow.resolveStage("storyPlannerReview", { modelOverrides: { storyPlannerReview: { provider: "DirectorV7", model: DIRECTOR_V7_UI_MODEL } } }),
+      (err) => err instanceof InputError && /专用于故事规划助手/u.test(err.message)
+    );
     assert.throws(
       () => workflow.resolveStage("fullStory", { modelOverrides: { fullStory: { provider: "DirectorV7", model: DIRECTOR_V7_UI_MODEL } } }),
       (err) => err instanceof InputError && /专用于故事规划助手/u.test(err.message)
@@ -602,6 +699,38 @@ test("Hybrid mode (qwen4-director-v7-gemini4-hybrid) routes Stage-1 to Cloud Gem
         };
       }
       throw new Error(`Unexpected schema: ${opts.responseSchema?.name}`);
+    },
+    async requestCompletion(req) {
+      geminiCalls.push({ schemaName: req.responseSchema?.name, model: req.model });
+      const parsed = parseDirectorV7Screenplay(VALID_HSR_SCREENPLAY, { targetDurationSeconds: 80 });
+      return {
+        content: JSON.stringify({
+          storySoul: {
+            coreIntent: "银狼想接杯冰水却被巨猫芝麻酥与冷面刃接力封门的日常憋屈。",
+            signatureMoment: "刃把芝麻酥从门框抱走却顺手放去堵死饮水机、银狼举着空水杯定格。"
+          },
+          creativeEdits: [],
+          cuts: [],
+          auditSummary: "初稿四场节奏紧凑、人物反差到位，原样保留。",
+          title: "芝麻酥：门是它堵的，路得我自己让",
+          storyText: VALID_HSR_SCREENPLAY,
+          estimatedSeconds: parsed.estimatedSeconds,
+          suggestedFixedCharacter: "",
+          suggestedVertical: "",
+          dialogueLines: parsed.dialogueLines,
+          aiFilledDetails: [],
+          notes: [],
+          auditItems: [
+            { dimension: "首尾闭环与连续性", status: "passed", finding: "通过", action: "无须修改" },
+            { dimension: "外貌、物理设定与 OOC 红线", status: "passed", finding: "通过", action: "无须修改" },
+            { dimension: "去硬塞老梗与强行道具", status: "passed", finding: "通过", action: "无须修改" },
+            { dimension: "黄金开场与收尾节奏", status: "passed", finding: "通过", action: "无须修改" },
+            { dimension: "精简台词与视听翻译", status: "passed", finding: "通过", action: "无须修改" }
+          ]
+        }),
+        finishReason: "stop",
+        usage: { promptTokens: 100, completionTokens: 150, totalTokens: 250 }
+      };
     }
   };
 
@@ -619,7 +748,7 @@ test("Hybrid mode (qwen4-director-v7-gemini4-hybrid) routes Stage-1 to Cloud Gem
       directorPlanLibrary: library,
       stageDefaults: {
         storyPlanner: { provider: DIRECTOR_V7_PROVIDER, model: DIRECTOR_V7_HYBRID_MODEL, maxCompletionTokens: 16384 },
-        storyPlannerReview: { provider: DIRECTOR_V7_PROVIDER, model: DIRECTOR_V7_HYBRID_MODEL, maxCompletionTokens: 16384 }
+        storyPlannerReview: { provider: "Gemini", model: "gemini-4-argon", thinkingLevel: "medium", maxCompletionTokens: 32768 }
       }
     });
 
@@ -835,6 +964,41 @@ test("Hybrid cross-stage prompts eliminate 2-3 person turn conflict, reconstruct
         };
       }
       throw new Error(`Unexpected schema: ${opts.responseSchema?.name}`);
+    },
+    async requestCompletion(req) {
+      const m = req.prompt.match(/"storyText":\s*"((?:\\.|[^"\\])*)"/u);
+      const draftStory = m ? JSON.parse(`"${m[1]}"`) : "";
+      const suggCharMatch = req.prompt.match(/"suggestedFixedCharacter":\s*"((?:\\.|[^"\\])*)"/u);
+      const suggVertMatch = req.prompt.match(/"suggestedVertical":\s*"((?:\\.|[^"\\])*)"/u);
+      const parsed = parseDirectorV7Screenplay(draftStory, { targetDurationSeconds: 80 });
+      return {
+        content: JSON.stringify({
+          storySoul: {
+            coreIntent: "刃死不承认芝麻酥吃胖压裂电子秤，偷偷踢藏碎秤却被弹出的弹簧在玄关出卖。",
+            signatureMoment: "卡芙卡推门高跟鞋精准踩住滚来的金属弹簧，微笑给一人一猫排班晨跑。"
+          },
+          creativeEdits: [],
+          cuts: [],
+          auditSummary: "四拍回旋镖严丝合缝，原样保留。",
+          title: "刃：只是换季掉毛，一点没胖",
+          storyText: draftStory,
+          estimatedSeconds: parsed.estimatedSeconds,
+          suggestedFixedCharacter: suggCharMatch ? JSON.parse(`"${suggCharMatch[1]}"`) : "",
+          suggestedVertical: suggVertMatch ? JSON.parse(`"${suggVertMatch[1]}"`) : "",
+          dialogueLines: parsed.dialogueLines,
+          aiFilledDetails: [],
+          notes: [],
+          auditItems: [
+            { dimension: "首尾闭环与连续性", status: "passed", finding: "通过", action: "无须修改" },
+            { dimension: "外貌、物理设定与 OOC 红线", status: "passed", finding: "通过", action: "无须修改" },
+            { dimension: "去硬塞老梗与强行道具", status: "passed", finding: "通过", action: "无须修改" },
+            { dimension: "黄金开场与收尾节奏", status: "passed", finding: "通过", action: "无须修改" },
+            { dimension: "精简台词与视听翻译", status: "passed", finding: "通过", action: "无须修改" }
+          ]
+        }),
+        finishReason: "stop",
+        usage: { promptTokens: 100, completionTokens: 160, totalTokens: 260 }
+      };
     }
   };
 
@@ -849,7 +1013,7 @@ test("Hybrid cross-stage prompts eliminate 2-3 person turn conflict, reconstruct
       directorPlanLibrary: library,
       stageDefaults: {
         storyPlanner: { provider: DIRECTOR_V7_PROVIDER, model: DIRECTOR_V7_HYBRID_MODEL, maxCompletionTokens: 16384 },
-        storyPlannerReview: { provider: DIRECTOR_V7_PROVIDER, model: DIRECTOR_V7_HYBRID_MODEL, maxCompletionTokens: 16384 }
+        storyPlannerReview: { provider: "Gemini", model: "gemini-4-argon", thinkingLevel: "medium", maxCompletionTokens: 32768 }
       }
     });
 

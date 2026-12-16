@@ -1062,3 +1062,95 @@ test("小屏响应规范：顶栏更多菜单/策划单抽屉入口与成稿吸�
   assert.equal(app.elements.directorAgentModal.classList.contains("is-in-draft"), false);
   assert.equal(app.elements.directorPlanMobileSheetLabel.textContent, "查看成稿");
 });
+
+test("新版导演终审卡片：展示本篇戏眼、最值得记住的画面、逐拍导演加戏与精简腾空间，并支持一键跳改动对比", async () => {
+  const initialStory = "**1　内　客厅　夜　（0–20 秒）**\n\n哥伦比娅盯着蛋糕，冒出虚线几何气泡。\n\n> 哥伦比娅：嗯。";
+  const polishedStory = "**1　内　客厅　夜　（0–20 秒）**\n\n哥伦比娅黑瞳里三个小白点微微高频颤动，嘴角挂着透明口水，耳边回响起叮嘱猛地急刹，随后脑袋亮起暖黄小电灯泡开心坐稳木椅挪过去。\n\n> 哥伦比娅：嗯。";
+  const network = stubFetch({
+    "/api/director-agent/plan/draft": () => ({
+      ok: true,
+      result: {
+        draft: {
+          title: "哥伦比娅：不许下椅子，那就带着椅子吧",
+          storyText: polishedStory,
+          estimatedSeconds: 74,
+          suggestedFixedCharacter: "",
+          suggestedVertical: "",
+          dialogueLines: [{ speaker: "哥伦比娅", line: "嗯。" }],
+          aiFilledDetails: [],
+          notes: [],
+          initialDraft: {
+            title: "哥伦比娅：不许下椅子，那就带着椅子吧",
+            storyText: initialStory,
+            estimatedSeconds: 85,
+            suggestedFixedCharacter: "",
+            suggestedVertical: "",
+            dialogueLines: [{ speaker: "哥伦比娅", line: "嗯。" }],
+            aiFilledDetails: [],
+            notes: []
+          },
+          finalReview: {
+            reviewVersion: 2,
+            reviewOutcome: "revised",
+            storySoul: {
+              coreIntent: "哥伦比娅嘴馋草莓蛋糕，却把不许离开椅子的禁令按字面死守到荒谬。",
+              signatureMoment: "满嘴奶油端正坐好，轻拍屁股下椅面证明自己一步没下来。"
+            },
+            creativeEdits: [
+              {
+                beatLabel: "第 1 场 · 渴望到歪理灵机一动",
+                beforeAnchor: "哥伦比娅盯着蛋糕，冒出虚线几何气泡。",
+                diagnosis: "直接端出几何答案示意图，跳过了生理馋相与规矩急刹。",
+                upgradePlan: "先演黑瞳三白点微颤与口水，再遇禁令回响急刹，最后亮灯泡转喜。",
+                expectedEffect: "让观众亲眼看见她怎么一步步想出这个坏主意。"
+              }
+            ],
+            cuts: [
+              {
+                target: "第 3 场厨房念统计数据平行切镜",
+                reason: "打断挪椅偷吃主线张力，砍掉后给核心微演出留足呼吸。"
+              }
+            ],
+            summary: "围绕一本正经钻空子戏眼升级渴望转念微动作，并删减厨房无关过场",
+            revisedCount: 2,
+            auditItems: [
+              { dimension: "首尾闭环与连续性", status: "passed", finding: "通过", action: "无须修改" },
+              { dimension: "外貌、物理设定与 OOC 红线", status: "passed", finding: "通过", action: "无须修改" },
+              { dimension: "去硬塞老梗与强行道具", status: "passed", finding: "通过", action: "无须修改" },
+              { dimension: "黄金开场与收尾节奏", status: "revised", finding: "中段厨房切镜分散戏眼", action: "删减厨房过场" },
+              { dimension: "精简台词与视听翻译", status: "revised", finding: "开场虚线示意图太干瘪", action: "升级渴望急刹转念表演" }
+            ]
+          }
+        }
+      },
+      usage: { calls: 2, promptTokens: 120, completionTokens: 180, totalTokens: 300 }
+    })
+  });
+
+  const app = await loadAppUi({ fetch: network.fetch, confirm: () => true });
+  app.browserWorkspaceForTest.adopt({ id: "ws-director-soul", generation: 1 });
+  app.setSourceLoadingForTest(false);
+  app.setDirectorAgentStartedForTest(true);
+  app.elements.fixedCharacter.value = "哥伦比娅，少女";
+  app.elements.vertical.value = "原神日常轻喜剧";
+  app.directorPlan.adoptTopicToPlan({
+    title: "哥伦比娅：不许下椅子，那就带着椅子吧",
+    tagline: "死守不离开椅子的字面规矩挪椅吃蛋糕",
+    openingHook: "叮嘱不许下椅",
+    coreConflict: "连人带椅挪过去",
+    endingTwist: "拍椅面证明没下来",
+    cast: ["哥伦比娅", "菈乌玛"],
+    estimatedSeconds: 75,
+    narrativeMode: "dramatic"
+  });
+
+  await app.requestDirectorPlanDraftNow({ draftFormat: "sceneScript" });
+  const html = app.elements.directorPlanDraftView.innerHTML;
+  assert.match(html, /导演终审 · 戏眼与画面升维/u);
+  assert.match(html, /已精修 2 处/u);
+  assert.match(html, /本篇主要想表现什么/u);
+  assert.match(html, /最值得记住的一帧画面/u);
+  assert.match(html, /导演加戏：/u);
+  assert.match(html, /精简腾空间 · 第 3 场厨房念统计数据平行切镜/u);
+  assert.match(html, /底线防穿帮复核（3\/5 项通过 · 修正 2 项）/u);
+});

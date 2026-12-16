@@ -283,7 +283,7 @@ function canonicalModelProvider(provider = "") {
 }
 function isModelStageAllowed(stage, entry) {
   if (entry.provider === DIRECTOR_V7_PROVIDER) {
-    return stage === "storyPlanner" || stage === "storyPlannerReview";
+    return stage === "storyPlanner";
   }
   return !(TEXT_ONLY_PROVIDERS.has(entry.provider) && MEDIA_ONLY_STAGES.has(stage));
 }
@@ -2930,7 +2930,7 @@ const server = http.createServer(async (request, response) => {
         }
         if (!isModelStageAllowed(stage, { provider })) {
           if (provider === DIRECTOR_V7_PROVIDER) {
-            throw new InputError(`阶段 ${stage} 不支持 ${provider}（双脑导演微调服务专用于故事规划与剧情终审）。`);
+            throw new InputError(`阶段 ${stage} 不支持 ${provider}（双脑导演微调服务专用于故事规划助手初稿，剧情终审精修请选择独立通用文本导演模型）。`);
           }
           throw new InputError(`阶段 ${stage} 需要多模态能力，不支持 ${provider}。`);
         }

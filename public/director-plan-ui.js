@@ -78,7 +78,7 @@ export function renderDirectorPlanMessages(el, controller, { scrollToEnd = false
     : controller.pendingKind === "topics"
       ? "正在结合人物设定、系列资料与风格圣经构思一批选题…"
     : controller.pendingKind === "draft"
-      ? (controller.finalReviewEnabled ? "正在生成剧本初稿并进行五维终审精修（两步自动完成）…" : "正在按已确认策划单写出完整故事成稿…")
+      ? (controller.finalReviewEnabled ? "正在写出剧本初稿，并由终审导演提炼戏眼与升级画面表现力（两步自动完成）…" : "正在按已确认策划单写出完整故事成稿…")
       : "";
   const waiting = waitingText
     ? `<div class="dp-msg dp-msg-agent dp-msg-waiting"><div class="dp-msg-waiting-row"><div><span class="dp-msg-who">故事规划助手</span><p class="dp-msg-body">${waitingText}</p></div><button type="button" class="outline-button dp-stop-inline-btn" data-dp-stop-pending aria-label="停止本次生成">■ 停止</button></div></div>`
@@ -461,7 +461,7 @@ export function renderDirectorPlanSheet(el, controller, creatorContext) {
   const ctaSub = !hasCore
     ? "先聊出核心念头后即可一键成稿"
     : controller.finalReviewEnabled
-      ? (controller.draft ? "保留已拍板方向，重写并自动五维终审精修" : "先写初稿，再自动五维终审精修 · 保留初稿备份")
+      ? (controller.draft ? "保留已拍板方向，重写并由终审导演升级画面表现力" : "先写初稿，再由终审导演提炼戏眼与升级画面 · 保留初稿备份")
       : (controller.draft ? "保留已拍板方向，重新整理正文与台词" : "按已拍板方向成稿 · 自动补全细节与台词");
 
   el.innerHTML = `<div class="dp-mobile-sheet-handle" aria-hidden="true"></div>
@@ -526,10 +526,18 @@ export function renderDirectorPlanDraftView(el, controller, creatorContext, { dr
   const isPolishedVersion = controller.draftVersion !== "initial";
 
   const auditItems = Array.isArray(draft.finalReview?.auditItems) ? draft.finalReview.auditItems : [];
+  const storySoul = draft.finalReview?.storySoul && typeof draft.finalReview.storySoul === "object"
+    ? draft.finalReview.storySoul
+    : null;
+  const creativeEdits = Array.isArray(draft.finalReview?.creativeEdits) ? draft.finalReview.creativeEdits : [];
+  const cuts = Array.isArray(draft.finalReview?.cuts) ? draft.finalReview.cuts : [];
+  const hasDirectorSoul = Boolean(storySoul && (storySoul.coreIntent || storySoul.signatureMoment));
   const revisedItems = auditItems.filter((item) => item.status === "revised");
   const passedItems = auditItems.filter((item) => item.status !== "revised");
-  const revisedCount = Number(draft.finalReview?.revisedCount) || revisedItems.length;
-  const hasAudit = auditItems.length > 0;
+  const revisedCount = Number.isFinite(Number(draft.finalReview?.revisedCount))
+    ? Number(draft.finalReview.revisedCount)
+    : (creativeEdits.length + cuts.length || revisedItems.length);
+  const hasAudit = Boolean(hasDirectorSoul || auditItems.length > 0);
   const activeSideTab = controller.draftSideTab || (hasAudit ? "audit" : "details");
 
   const suggestedUniverseHtml = (missingCharacter || missingVertical)
@@ -579,7 +587,9 @@ export function renderDirectorPlanDraftView(el, controller, creatorContext, { dr
       : `<span class="dp-slate-pill is-ready">台词可锁定</span>`)
     : `<span class="dp-slate-pill is-warn">需核对主角</span>`;
   const stickyMetaText = hasAudit
-    ? `排雷 ${revisedCount}/${auditItems.length} · 台词 ${dialogueCount}`
+    ? (hasDirectorSoul
+      ? `导演升维 ${revisedCount} 处 · 台词 ${dialogueCount}`
+      : `排雷 ${revisedCount}/${auditItems.length} · 台词 ${dialogueCount}`)
     : `台词 ${dialogueCount} · 细节核对`;
 
   const versionTabsHtml = hasVersionSwitch
@@ -615,37 +625,86 @@ export function renderDirectorPlanDraftView(el, controller, creatorContext, { dr
         </div>`
       : "");
 
-  const auditCardHtml = hasAudit
-    ? `<section class="dp-audit-card" aria-label="终审排雷清单">
-        <div class="dp-audit-head">
-          <strong>终审排雷清单</strong>
-          <span class="dp-audit-count ${revisedCount > 0 ? "is-revised" : "is-passed"}">${revisedCount > 0 ? `已精修 ${revisedCount} 项` : "5 项全部通过"}</span>
-        </div>
-        ${draft.finalReview.summary ? `<p class="dp-audit-summary">${escapeHtml(draft.finalReview.summary)}</p>` : ""}
-        <ul class="dp-audit-list">
-          ${revisedItems.map((item) => `<li class="dp-audit-item is-revised">
-            <div class="dp-audit-item-head">
-              <b>${escapeHtml(item.dimension)}</b>
-              ${hasVersionSwitch
-                ? `<button type="button" class="dp-audit-jump" data-dp-draft-view-diff${busy ? " disabled" : ""}>看改动 →</button>`
-                : `<span class="dp-audit-badge is-revised">已精修</span>`}
-            </div>
-            <p class="dp-audit-detail"><span>排雷：</span>${escapeHtml(item.finding)}</p>
-            <p class="dp-audit-detail"><span>精修：</span>${escapeHtml(item.action)}</p>
-          </li>`).join("")}
-          ${passedItems.map((item) => `<li class="dp-audit-item is-passed is-compact">
-            <div class="dp-audit-item-head">
-              <b>${escapeHtml(item.dimension)}</b>
-              <span class="dp-audit-badge is-passed">✓ 通过</span>
-            </div>
-          </li>`).join("")}
-        </ul>
-      </section>`
+  const baselineChecklistHtml = auditItems.length
+    ? `<ul class="dp-audit-list">
+        ${revisedItems.map((item) => `<li class="dp-audit-item is-revised">
+          <div class="dp-audit-item-head">
+            <b>${escapeHtml(item.dimension)}</b>
+            ${hasVersionSwitch
+              ? `<button type="button" class="dp-audit-jump" data-dp-draft-view-diff${busy ? " disabled" : ""}>看改动 →</button>`
+              : `<span class="dp-audit-badge is-revised">已精修</span>`}
+          </div>
+          <p class="dp-audit-detail"><span>排雷：</span>${escapeHtml(item.finding)}</p>
+          <p class="dp-audit-detail"><span>精修：</span>${escapeHtml(item.action)}</p>
+        </li>`).join("")}
+        ${passedItems.map((item) => `<li class="dp-audit-item is-passed is-compact">
+          <div class="dp-audit-item-head">
+            <b>${escapeHtml(item.dimension)}</b>
+            <span class="dp-audit-badge is-passed">✓ 通过</span>
+          </div>
+        </li>`).join("")}
+      </ul>`
     : "";
+
+  const auditCardHtml = !hasAudit
+    ? ""
+    : hasDirectorSoul
+      ? `<section class="dp-audit-card dp-director-card" aria-label="导演终审 · 戏眼与画面升维">
+          <div class="dp-audit-head">
+            <strong>导演终审 · 戏眼与画面升维</strong>
+            <span class="dp-audit-count ${revisedCount > 0 ? "is-revised" : "is-passed"}">${revisedCount > 0 ? `已精修 ${revisedCount} 处` : "原稿演法已饱满"}</span>
+          </div>
+          ${draft.finalReview.summary ? `<p class="dp-audit-summary">${escapeHtml(draft.finalReview.summary)}</p>` : ""}
+          <div class="dp-soul-box">
+            ${storySoul.coreIntent ? `<div class="dp-soul-row">
+              <span class="dp-soul-label">本篇主要想表现什么</span>
+              <p class="dp-soul-text">${escapeHtml(storySoul.coreIntent)}</p>
+            </div>` : ""}
+            ${storySoul.signatureMoment ? `<div class="dp-soul-row">
+              <span class="dp-soul-label">最值得记住的一帧画面</span>
+              <p class="dp-soul-text">${escapeHtml(storySoul.signatureMoment)}</p>
+            </div>` : ""}
+          </div>
+          ${creativeEdits.length ? `<ul class="dp-audit-list dp-creative-list">
+            ${creativeEdits.map((edit) => `<li class="dp-audit-item is-revised dp-creative-item">
+              <div class="dp-audit-item-head">
+                <b>${escapeHtml(edit.beatLabel)}</b>
+                ${hasVersionSwitch
+                  ? `<button type="button" class="dp-audit-jump" data-dp-draft-view-diff${busy ? " disabled" : ""}>看改动 →</button>`
+                  : `<span class="dp-audit-badge is-revised">画面升维</span>`}
+              </div>
+              <p class="dp-audit-detail dp-anchor-quote"><span>初稿原句：</span>「${escapeHtml(edit.beforeAnchor)}」</p>
+              <p class="dp-audit-detail"><span>干瘪诊断：</span>${escapeHtml(edit.diagnosis)}</p>
+              <p class="dp-audit-detail dp-upgrade-plan"><span>导演加戏：</span>${escapeHtml(edit.upgradePlan)}</p>
+              <p class="dp-audit-detail"><span>观众体感：</span>${escapeHtml(edit.expectedEffect)}</p>
+            </li>`).join("")}
+          </ul>` : ""}
+          ${cuts.length ? `<ul class="dp-audit-list dp-cuts-list">
+            ${cuts.map((cut) => `<li class="dp-audit-item dp-cut-item">
+              <div class="dp-audit-item-head">
+                <b>精简腾空间 · ${escapeHtml(cut.target)}</b>
+                <span class="dp-audit-badge is-cut">已瘦身</span>
+              </div>
+              <p class="dp-audit-detail"><span>导演理由：</span>${escapeHtml(cut.reason)}</p>
+            </li>`).join("")}
+          </ul>` : ""}
+          ${auditItems.length ? `<details class="dp-baseline-details"${revisedItems.length > 0 && !creativeEdits.length ? " open" : ""}>
+            <summary>底线防穿帮复核（${passedItems.length}/${auditItems.length} 项通过${revisedItems.length ? ` · 修正 ${revisedItems.length} 项` : ""}）</summary>
+            ${baselineChecklistHtml}
+          </details>` : ""}
+        </section>`
+      : `<section class="dp-audit-card" aria-label="终审排雷清单">
+          <div class="dp-audit-head">
+            <strong>终审排雷清单</strong>
+            <span class="dp-audit-count ${revisedCount > 0 ? "is-revised" : "is-passed"}">${revisedCount > 0 ? `已精修 ${revisedCount} 项` : "5 项全部通过"}</span>
+          </div>
+          ${draft.finalReview.summary ? `<p class="dp-audit-summary">${escapeHtml(draft.finalReview.summary)}</p>` : ""}
+          ${baselineChecklistHtml}
+        </section>`;
 
   const sideTabsHtml = hasAudit
     ? `<div class="dp-side-tabs" role="tablist" aria-label="成稿核对分栏">
-        <button type="button" class="dp-side-tab${activeSideTab === "audit" ? " is-active" : ""}" data-dp-side-tab="audit" role="tab" aria-selected="${activeSideTab === "audit" ? "true" : "false"}">终审排雷 (${revisedCount}/${auditItems.length})</button>
+        <button type="button" class="dp-side-tab${activeSideTab === "audit" ? " is-active" : ""}" data-dp-side-tab="audit" role="tab" aria-selected="${activeSideTab === "audit" ? "true" : "false"}">${hasDirectorSoul ? `导演终审 (${revisedCount})` : `终审排雷 (${revisedCount}/${auditItems.length})`}</button>
         <button type="button" class="dp-side-tab${activeSideTab === "details" ? " is-active" : ""}" data-dp-side-tab="details" role="tab" aria-selected="${activeSideTab === "details" ? "true" : "false"}">台词与细节 (${dialogueCount})</button>
       </div>`
     : "";
@@ -727,7 +786,7 @@ export function renderDirectorPlanDraftView(el, controller, creatorContext, { dr
         <div class="dp-quote-tray${existingQuotes.length ? "" : " hidden"}" data-dp-quote-tray></div>
         <div class="dp-revise-row">
           <input type="text" id="directorPlanRevisionInput" class="dp-revise-input" placeholder="${busy ? "正在按你的意见局部精修成稿…" : "对全文或已引用片段提修改意见…（划选上方正文可精准引用）"}" maxlength="600" ${busy ? "disabled" : ""}>
-          <button type="button" class="dp-dock-toggle dp-review-toggle ${finalReviewOn ? "is-on" : "is-off"}" data-dp-toggle-final-review aria-pressed="${finalReviewOn ? "true" : "false"}" title="控制改稿后是否自动再跑一次五维终审精修" ${busy ? "disabled" : ""}>${finalReviewOn ? "终审：开" : "终审：关"}</button>
+          <button type="button" class="dp-dock-toggle dp-review-toggle ${finalReviewOn ? "is-on" : "is-off"}" data-dp-toggle-final-review aria-pressed="${finalReviewOn ? "true" : "false"}" title="控制改稿后是否自动由终审导演提炼戏眼并升级画面表现力" ${busy ? "disabled" : ""}>${finalReviewOn ? "终审：开" : "终审：关"}</button>
           ${busy
             ? `<button type="button" class="outline-button dp-stop-inline-btn" data-dp-stop-pending aria-label="停止改稿">■ 停止</button>`
             : `<button type="button" class="dp-revise-send" data-dp-revise-draft title="按意见改稿" aria-label="按意见改稿"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg></button>`}

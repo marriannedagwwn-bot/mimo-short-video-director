@@ -153,7 +153,8 @@ import {
   DIRECTOR_V7_HYBRID_MODEL,
   DIRECTOR_V7_PROVIDER,
   DIRECTOR_V7_UI_MODEL,
-  buildDirectorV7LibraryBundle
+  buildDirectorV7LibraryBundle,
+  lintDirectorV7Script
 } from "./director-v7-client.js";
 import { claudeThinkingOffProblem } from "./claude-client.js";
 import { normalizeGeminiThinkingLevel } from "../public/gemini-models.js";
@@ -354,8 +355,8 @@ export class WorkflowService {
     const defaults = this.stageDefaults[stage] || {};
     const override = stageOverride(input, stage);
     const provider = canonicalProvider(override.provider || defaults.provider);
-    if (provider === DIRECTOR_V7_PROVIDER && stage !== STORY_PLANNER_STAGE && stage !== STORY_PLANNER_REVIEW_STAGE) {
-      throw new InputError("DirectorV7（Qwen4 V7.2 双脑导演微调服务）专用于故事规划助手，不支持其他阶段。");
+    if (provider === DIRECTOR_V7_PROVIDER && stage !== STORY_PLANNER_STAGE) {
+      throw new InputError("DirectorV7（Qwen4 V7.2 双脑导演微调服务）专用于故事规划助手（storyPlanner），剧情终审精修等其他阶段请选择通用文本导演模型。");
     }
     if (provider === "Gemini" && stage === DIRECTOR_AGENT_STAGE) {
       throw new InputError("导演助手要求关闭思考，请给此阶段选择支持此设置的供应商。");
@@ -1150,19 +1151,7 @@ export class WorkflowService {
       && finalTopics.length >= 4;
     if (shouldRunCritic) {
       const keepCount = 2;
-      const hasReviewOverride = Boolean(
-        request?.modelOverrides?.[STORY_PLANNER_REVIEW_STAGE]
-        || request?.modelSelection?.[STORY_PLANNER_REVIEW_STAGE]
-      );
-      const hasPlannerOverride = Boolean(
-        request?.modelOverrides?.[STORY_PLANNER_STAGE]
-        || request?.modelSelection?.[STORY_PLANNER_STAGE]
-      );
-      const reviewStage = hasReviewOverride
-        ? STORY_PLANNER_REVIEW_STAGE
-        : (hasPlannerOverride || this.hasExplicitStoryPlannerReviewDefault === false)
-          ? STORY_PLANNER_STAGE
-          : STORY_PLANNER_REVIEW_STAGE;
+      const reviewStage = this._resolveStoryPlannerReviewStage(request);
       const draftedHistoryLines = recentTopics
         .filter((item) => item?.source === "draft" && item.title)
         .map((item) => `- ${item.title}${item.tagline ? `：${String(item.tagline).slice(0, 90)}` : ""}`);
@@ -1394,42 +1383,25 @@ export class WorkflowService {
           creatorContext: draftInput.creatorContext,
           control
         });
-        const hasReviewOverride = Boolean(
-          request?.modelOverrides?.[STORY_PLANNER_REVIEW_STAGE]
-          || request?.modelSelection?.[STORY_PLANNER_REVIEW_STAGE]
-        );
-        const hasPlannerOverride = Boolean(
-          request?.modelOverrides?.[STORY_PLANNER_STAGE]
-          || request?.modelSelection?.[STORY_PLANNER_STAGE]
-        );
-        const reviewStage = hasReviewOverride
-          ? STORY_PLANNER_REVIEW_STAGE
-          : (hasPlannerOverride || this.hasExplicitStoryPlannerReviewDefault === false)
-            ? STORY_PLANNER_STAGE
-            : STORY_PLANNER_REVIEW_STAGE;
-        const reviewSettings = draftInput.enableFinalReview ? this.resolveStage(reviewStage, request) : null;
-        const useBuiltInReview = Boolean(
-          draftInput.enableFinalReview
-          && (!reviewSettings || reviewSettings.provider === DIRECTOR_V7_PROVIDER)
-        );
         const v7Result = await v7Settings.client.createDraft({
           draftInput,
           libraryBundle,
-          runBuiltInFinalReview: useBuiltInReview,
           activeUiModel: v7Settings.model || (isHybrid ? DIRECTOR_V7_HYBRID_MODEL : DIRECTOR_V7_UI_MODEL),
           geminiStage1
         });
-        if (!draftInput.enableFinalReview || useBuiltInReview) {
+        if (!draftInput.enableFinalReview) {
           if (libraryBundle.series && this.directorPlanLibrary) {
             this.directorPlanLibrary.recordTopicHistory(libraryBundle.series, [{
               title: v7Result.draft.title,
-              tagline: draftInput.planState.premise || draftInput.planState.workingTitle || ""
+              tagline: this._formatDraftHistoryTagline(draftInput, v7Result.draft)
             }], { source: "draft" });
           }
           return { draft: v7Result.draft, metadata: v7Result.metadata };
         }
-        // 若用户在模型设置中专门把 storyPlannerReview 指向了外部独立终审模型（如 Gemini / Claude），继续交由该模型终审
+        // 初稿由本地/云端 V7 微调脑写出后，剧情终审精修始终交由独立通用导演模型（如 Gemini 4 / Claude / Qwen / MiMo）执行戏眼提炼与画面升维，并在终审后二次过确定性红线校验
+        const reviewStage = this._resolveStoryPlannerReviewStage(request);
         const context = this.storyLibraryContext(series, draftInput, request, control);
+        const recentDraftBriefs = this._recentDraftStyleBriefs(libraryBundle.series || series);
         const initialDraftSnapshot = {
           title: v7Result.draft.title,
           storyText: v7Result.draft.storyText,
@@ -1453,7 +1425,9 @@ export class WorkflowService {
             initialDraft: initialDraftSnapshot,
             revisionInstruction: draftInput.revisionInstruction,
             media: [],
-            styleBible: context?.styleBible || null
+            styleBible: context?.styleBible || libraryBundle.styleBible || null,
+            recentDraftBriefs,
+            blueprintText: v7Result.blueprintText || ""
           }) + (context?.prompt || ""),
           retryPromptBuilder: directorPlanDraftPolishRetryPrompt,
           responseSchema: {
@@ -1461,10 +1435,36 @@ export class WorkflowService {
             schema: withMemeUses(directorPlanDraftPolishModelSchema(), context?.memeCandidates)
           },
           validate: (candidate) => {
-            const options = { creatorContext: draftInput.creatorContext, planState: draftInput.planState };
-            if (!context) return ensureDirectorPlanDraftPolishContract(candidate, options);
+            const options = {
+              creatorContext: draftInput.creatorContext,
+              planState: draftInput.planState,
+              initialDraft: initialDraftSnapshot
+            };
             const { memeUses, ...base } = candidate || {};
-            const result = ensureDirectorPlanDraftPolishContract(base, options);
+            const result = !context
+              ? ensureDirectorPlanDraftPolishContract(candidate, options)
+              : ensureDirectorPlanDraftPolishContract(base, options);
+            if (draftInput.draftFormat !== "prose") {
+              const { issues } = lintDirectorV7Script(result.storyText, {
+                libraryBundle,
+                creatorContext: draftInput.creatorContext,
+                planState: draftInput.planState,
+                blueprintText: v7Result.blueprintText || ""
+              });
+              if (issues.length) {
+                throw new OutputContractError("导演终审精修触碰角色设定或分场红线", issues);
+              }
+            }
+            if (!context) {
+              return {
+                ...result,
+                ...(libraryBundle.series ? {
+                  libraryRefs: libraryBundle.refs,
+                  memeCandidateCount: libraryBundle.memes.length,
+                  ...(libraryBundle.styleBible ? { styleBible: libraryBundle.styleBible } : {})
+                } : {})
+              };
+            }
             const uses = usedMemeRefs(memeUses, context.memeCandidates, [result.storyText]);
             return {
               ...result,
@@ -1480,13 +1480,14 @@ export class WorkflowService {
         if (libraryBundle.series && this.directorPlanLibrary) {
           this.directorPlanLibrary.recordTopicHistory(libraryBundle.series, [{
             title: polishedDraft.title,
-            tagline: draftInput.planState.premise || draftInput.planState.workingTitle || ""
+            tagline: this._formatDraftHistoryTagline(draftInput, polishedDraft)
           }], { source: "draft" });
         }
         return {
           draft: { ...polishedDraft, initialDraft: initialDraftSnapshot },
           metadata: {
             [STORY_PLANNER_STAGE]: {
+              ...initialStage,
               provider: initialStage.provider || "",
               model: initialStage.model || "",
               providerCalls: (initialStage.providerCalls || 0) + (polishStage.providerCalls || 0),
@@ -1537,7 +1538,7 @@ export class WorkflowService {
       if (context?.series && this.directorPlanLibrary && this.hasLiveClient) {
         this.directorPlanLibrary.recordTopicHistory(context.series, [{
           title: initialDraft.title,
-          tagline: draftInput.planState.premise || draftInput.planState.workingTitle || ""
+          tagline: this._formatDraftHistoryTagline(draftInput, initialDraft)
         }], { source: "draft" });
       }
       return { draft: initialDraft, metadata: initialMeta };
@@ -1552,19 +1553,8 @@ export class WorkflowService {
       aiFilledDetails: [...(initialDraft.aiFilledDetails || [])],
       notes: [...(initialDraft.notes || [])]
     };
-    const hasReviewOverride = Boolean(
-      request?.modelOverrides?.[STORY_PLANNER_REVIEW_STAGE]
-      || request?.modelSelection?.[STORY_PLANNER_REVIEW_STAGE]
-    );
-    const hasPlannerOverride = Boolean(
-      request?.modelOverrides?.[STORY_PLANNER_STAGE]
-      || request?.modelSelection?.[STORY_PLANNER_STAGE]
-    );
-    const reviewStage = hasReviewOverride
-      ? STORY_PLANNER_REVIEW_STAGE
-      : (hasPlannerOverride || this.hasExplicitStoryPlannerReviewDefault === false)
-        ? STORY_PLANNER_STAGE
-        : STORY_PLANNER_REVIEW_STAGE;
+    const reviewStage = this._resolveStoryPlannerReviewStage(request);
+    const recentDraftBriefs = this._recentDraftStyleBriefs(context?.series || series);
     const { data: polishedDraft, metadata: polishMeta } = await this._runStoryPlannerJson({
       input: request,
       stage: reviewStage,
@@ -1577,7 +1567,8 @@ export class WorkflowService {
         initialDraft: initialDraftSnapshot,
         revisionInstruction: draftInput.revisionInstruction,
         media: draftInput.media,
-        styleBible: context?.styleBible || null
+        styleBible: context?.styleBible || null,
+        recentDraftBriefs
       }) + (context?.prompt || ""),
       retryPromptBuilder: directorPlanDraftPolishRetryPrompt,
       responseSchema: {
@@ -1585,7 +1576,11 @@ export class WorkflowService {
         schema: withMemeUses(directorPlanDraftPolishModelSchema(), context?.memeCandidates)
       },
       validate: (candidate) => {
-        const options = { creatorContext: draftInput.creatorContext, planState: draftInput.planState };
+        const options = {
+          creatorContext: draftInput.creatorContext,
+          planState: draftInput.planState,
+          initialDraft: initialDraftSnapshot
+        };
         if (!context) return ensureDirectorPlanDraftPolishContract(candidate, options);
         const { memeUses, ...base } = candidate || {};
         const result = ensureDirectorPlanDraftPolishContract(base, options);
@@ -1629,7 +1624,7 @@ export class WorkflowService {
     if (context?.series && this.directorPlanLibrary && this.hasLiveClient) {
       this.directorPlanLibrary.recordTopicHistory(context.series, [{
         title: polishedDraft.title,
-        tagline: draftInput.planState.premise || draftInput.planState.workingTitle || ""
+        tagline: this._formatDraftHistoryTagline(draftInput, polishedDraft)
       }], { source: "draft" });
     }
     return {
@@ -1639,6 +1634,41 @@ export class WorkflowService {
       },
       metadata: combinedMetadata
     };
+  }
+
+  _resolveStoryPlannerReviewStage(request = {}) {
+    const hasReviewOverride = Boolean(
+      request?.modelOverrides?.[STORY_PLANNER_REVIEW_STAGE]
+      || request?.modelSelection?.[STORY_PLANNER_REVIEW_STAGE]
+    );
+    if (hasReviewOverride) return STORY_PLANNER_REVIEW_STAGE;
+    const plannerSettings = this.resolveStage(STORY_PLANNER_STAGE, request);
+    if (plannerSettings.provider === DIRECTOR_V7_PROVIDER) {
+      return STORY_PLANNER_REVIEW_STAGE;
+    }
+    const hasPlannerOverride = Boolean(
+      request?.modelOverrides?.[STORY_PLANNER_STAGE]
+      || request?.modelSelection?.[STORY_PLANNER_STAGE]
+    );
+    return (hasPlannerOverride || this.hasExplicitStoryPlannerReviewDefault === false)
+      ? STORY_PLANNER_STAGE
+      : STORY_PLANNER_REVIEW_STAGE;
+  }
+
+  _recentDraftStyleBriefs(series) {
+    if (!series || !this.directorPlanLibrary) return [];
+    return this.directorPlanLibrary
+      .recentTopicHistory(series, { limit: 16 })
+      .filter((item) => item?.source === "draft" && item.title)
+      .slice(0, 5)
+      .map((item) => `${item.title}${item.tagline ? ` —— ${String(item.tagline).slice(0, 120)}` : ""}`);
+  }
+
+  _formatDraftHistoryTagline(draftInput, draft) {
+    const base = String(draftInput?.planState?.premise || draftInput?.planState?.workingTitle || "").trim();
+    const sig = String(draft?.finalReview?.storySoul?.signatureMoment || "").trim();
+    if (base && sig) return `${base.slice(0, 80)}｜标志画面：${sig.slice(0, 60)}`;
+    return sig || base;
   }
 
   /**
@@ -3682,8 +3712,10 @@ function normalizeStageDefaults(stageDefaults = null, fallback = {}) {
     directorAgent: { provider, model: "", maxCompletionTokens: 8192 },
     // 故事规划助手（2026-11-29）：渐进剧作共创与成稿，支持全纯文本供应商（含 Gemini 4）。
     storyPlanner: { provider, model: "", maxCompletionTokens: 32768 },
-    // 剧情终审精修（2026-12-09）：与故事规划初稿保持同级强模型，支持独立覆盖，避免弱模型改平强模型初稿。
-    storyPlannerReview: { ...(stageDefaults?.storyPlanner || { provider, model: "", maxCompletionTokens: 32768 }) },
+    // 剧情终审精修（2026-12-15）：默认走独立通用文本导演模型（当 storyPlanner 为 DirectorV7 微调脑时不继承它）。
+    storyPlannerReview: canonicalProvider(stageDefaults?.storyPlanner?.provider) === DIRECTOR_V7_PROVIDER
+      ? { provider, model: "", maxCompletionTokens: 32768 }
+      : { ...(stageDefaults?.storyPlanner || { provider, model: "", maxCompletionTokens: 32768 }) },
     // 参考片仿写（2026-10-24）：不跟随默认供应商，固定 Claude Opus 5.5、effort xhigh（10-23 对照实验唯一复现的配置）。
     // Claude 没配置时就是「选了 Claude 但未配置」，在调模型之前 InputError，不自动换 MiMo。
     referenceRewrite: { ...REFERENCE_REWRITE_DEFAULT_SETTING, maxCompletionTokens: null }

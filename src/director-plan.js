@@ -205,14 +205,70 @@ export function ensureDirectorPlanDraftContract(candidate, { creatorContext = {}
   };
 }
 
-export function ensureDirectorPlanDraftPolishContract(candidate, { creatorContext = {}, planState = {} } = {}) {
+export function ensureDirectorPlanDraftPolishContract(
+  candidate,
+  { creatorContext = {}, planState = {}, initialDraft = null } = {}
+) {
   const checked = validateDirectorPlanDraftPolishStrict(candidate);
   if (!checked.ok) {
     throw new OutputContractError("故事规划成稿终审不符合格式", checked.diagnostics);
   }
   const details = [];
   const push = (code, path, reason) => details.push({ code, path, reason });
-  const { auditSummary, auditItems, ...baseDraft } = candidate;
+  const { storySoul, creativeEdits, cuts, auditSummary, auditItems, ...baseDraft } = candidate;
+
+  const coreIntent = String(storySoul?.coreIntent || "").trim();
+  const signatureMoment = String(storySoul?.signatureMoment || "").trim();
+  const normalizedIntent = normalizeDialogueChars(coreIntent);
+  if (
+    normalizedIntent.length < 10
+    || /^(?:表现|展现|体现|突出)?(?:角色|人物|主角|她|他)?的?(?:淘气|可爱|搞笑|反差|萌|沙雕|温馨|日常|幽默)+$/u.test(normalizedIntent)
+  ) {
+    push(
+      "DIRECTOR_PLAN_POLISH_GENERIC_SOUL",
+      "/storySoul/coreIntent",
+      "storySoul.coreIntent 不能只填「表现人物淘气可爱」等空泛形容词，必须结合本集具体矛盾写清这篇故事主要想表现什么"
+    );
+  }
+  if (normalizeDialogueChars(signatureMoment).length < 6) {
+    push(
+      "DIRECTOR_PLAN_POLISH_SIGNATURE_MOMENT_TOO_SHORT",
+      "/storySoul/signatureMoment",
+      "storySoul.signatureMoment 必须写清全片最想让观众记住的一个具体画面动作"
+    );
+  }
+
+  const normalizedInitialStory = initialDraft?.storyText
+    ? normalizeDialogueChars(initialDraft.storyText)
+    : "";
+  const normalizedCreativeEdits = (creativeEdits || []).map((edit, index) => {
+    const beatLabel = edit.beatLabel.trim();
+    const beforeAnchor = edit.beforeAnchor.trim();
+    const diagnosis = edit.diagnosis.trim();
+    const upgradePlan = edit.upgradePlan.trim();
+    const expectedEffect = edit.expectedEffect.trim();
+    const anchorKey = normalizeDialogueChars(beforeAnchor);
+    if (anchorKey.length < 3) {
+      push(
+        "DIRECTOR_PLAN_POLISH_ANCHOR_TOO_SHORT",
+        `/creativeEdits/${index}/beforeAnchor`,
+        "creativeEdits.beforeAnchor 必须摘录初稿中被改写的具体原句片段（至少 3 个有效字）"
+      );
+    } else if (normalizedInitialStory && !normalizedInitialStory.includes(anchorKey)) {
+      push(
+        "DIRECTOR_PLAN_POLISH_ANCHOR_NOT_FOUND",
+        `/creativeEdits/${index}/beforeAnchor`,
+        `creativeEdits[${index}].beforeAnchor「${truncate(beforeAnchor, 36)}」在初稿正文中找不到对应原句，请准确摘录初稿原文锚点`
+      );
+    }
+    return { beatLabel, beforeAnchor, diagnosis, upgradePlan, expectedEffect };
+  });
+
+  const normalizedCuts = (cuts || []).map((cut) => ({
+    target: cut.target.trim(),
+    reason: cut.reason.trim()
+  }));
+
   const seenDimensions = new Set();
   const normalizedAuditItems = (auditItems || []).map((item, index) => {
     const dimension = item.dimension.trim();
@@ -236,12 +292,41 @@ export function ensureDirectorPlanDraftPolishContract(candidate, { creatorContex
   }
 
   const draft = ensureDirectorPlanDraftContract(baseDraft, { creatorContext, planState });
+  const hasInitialBaseline = Boolean(initialDraft && typeof initialDraft.storyText === "string" && initialDraft.storyText.trim());
+  const storyChanged = hasInitialBaseline
+    ? normalizeDialogueChars(draft.storyText) !== normalizedInitialStory
+    : true;
+  if (hasInitialBaseline && (normalizedCreativeEdits.length > 0 || normalizedCuts.length > 0) && !storyChanged) {
+    throw new OutputContractError("故事规划成稿终审未将画面升级落实到正文", [
+      {
+        code: "DIRECTOR_PLAN_POLISH_EDITS_NOT_APPLIED",
+        path: "/storyText",
+        reason: "终审列出了 creativeEdits 或 cuts 改进方案，但输出的 storyText 与初稿实质内容完全相同；请把升级演法真正改写进 storyText（或若初稿确实无须改动则清空 creativeEdits 与 cuts）"
+      }
+    ]);
+  }
+
+  const auditRevisedCount = normalizedAuditItems.filter((item) => item.status === "revised").length;
+  const creativeChangeCount = normalizedCreativeEdits.length + normalizedCuts.length;
+  const revisedCount = hasInitialBaseline && !storyChanged
+    ? 0
+    : (creativeChangeCount || auditRevisedCount || (hasInitialBaseline && storyChanged ? 1 : 0));
+  const reviewOutcome = revisedCount > 0 ? "revised" : "retained";
+
   return {
     ...draft,
     finalReview: {
+      reviewVersion: 2,
+      reviewOutcome,
+      storySoul: {
+        coreIntent,
+        signatureMoment
+      },
+      creativeEdits: normalizedCreativeEdits,
+      cuts: normalizedCuts,
       summary: auditSummary.trim(),
       auditItems: DIRECTOR_PLAN_DRAFT_AUDIT_DIMENSIONS.map((dim) => normalizedAuditItems.find((item) => item.dimension === dim)),
-      revisedCount: normalizedAuditItems.filter((item) => item.status === "revised").length
+      revisedCount
     }
   };
 }
@@ -532,7 +617,13 @@ export function mockDirectorPlanDraft(input) {
 export function mockDirectorPlanDraftPolish(initialDraft) {
   return {
     ...initialDraft,
-    auditSummary: "演示模式终审：未调用真实文本模型，已模拟完成五维质检排雷清单。",
+    storySoul: {
+      coreIntent: "主角面对突发小麻烦时嘴上冷静克制、行动却第一时间蹲身照料的反差温情。",
+      signatureMoment: "主角默默递出道具后原地屏息等待对方反应的静音定格。"
+    },
+    creativeEdits: [],
+    cuts: [],
+    auditSummary: "演示模式终审：未调用真实文本模型，已模拟完成导演戏眼提炼与底线复核。",
     auditItems: [
       { dimension: "首尾闭环与连续性", status: "passed", finding: "通过", action: "无须修改" },
       { dimension: "外貌、物理设定与 OOC 红线", status: "passed", finding: "通过", action: "无须修改" },

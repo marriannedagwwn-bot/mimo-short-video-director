@@ -482,7 +482,7 @@ const MODEL_STAGE_DEFS = [
   // 故事规划助手（2026-11-29）：渐进式剧作共创与完整成稿，支持全纯文本供应商。
   { key: "storyPlanner", label: "故事规划", hint: "导演助手里的渐进式故事策划与完整成稿", capability: "文本模型", capabilityKind: "text", optional: true },
   // 剧情终审精修（2026-12-07）：与故事规划初稿解耦，独立路由轻量模型做防穿帮清单终审。
-  { key: "storyPlannerReview", label: "剧情终审精修", hint: "导演台剧本初稿后的 5 维防穿帮终审与润色", capability: "文本模型", capabilityKind: "text", optional: true },
+  { key: "storyPlannerReview", label: "剧情终审精修", hint: "导演台剧本初稿后的戏眼提炼与画面表现力升维导演", capability: "文本模型", capabilityKind: "text", optional: true },
   // 导演助手（2026-10-09）：理解对话栏里打的字，只提议下一步；每次调用都关闭思考。用户点对话栏才调用。
   { key: "directorAgent", label: "导演助手", hint: "理解对话栏里打的字，只提议下一步（思考关闭）", capability: "文本模型", capabilityKind: "text", optional: true },
   // 主题变体是 AI 导演的第六步，供应商选项与服务端共用 REFERENCE_REWRITE_PROVIDERS。
@@ -542,7 +542,6 @@ const MODEL_OPTION_CATALOG = {
   },
   DirectorV7: {
     storyPlanner: ["qwen4-director-v7-gemini4-hybrid", "qwen4-director-v7-dual-brain"],
-    storyPlannerReview: ["qwen4-director-v7-gemini4-hybrid", "qwen4-director-v7-dual-brain"],
     text: ["qwen4-director-v7-gemini4-hybrid", "qwen4-director-v7-dual-brain"]
   },
   Jimeng: {
@@ -10491,7 +10490,7 @@ function modelAllowedForStage(model, provider, stageKey) {
   return !isKnownQwenTextOnlyModel(model) && /(?:plus|vl|omni)/iu.test(model);
 }
 function providerAllowedForStage(provider, stageKey) {
-  if (provider === "DirectorV7") return stageKey === "storyPlanner" || stageKey === "storyPlannerReview";
+  if (provider === "DirectorV7") return stageKey === "storyPlanner";
   if (["LibTV","Lovart","Dreamina"].includes(provider)) return stageKey === "shotVideo" || stageKey === "imageGeneration";
   if (provider === "Gemini" && ["directorAgent", "imageGeneration", "shotVideo"].includes(stageKey)) return false;
   if (IMAGE_GENERATION_PROVIDERS.includes(provider)) return stageKey === "imageGeneration";

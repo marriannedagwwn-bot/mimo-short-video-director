@@ -11,10 +11,10 @@
 
 ## 2. 本地导演台与资料库调用链
 
-- **供应商、型号与默认选择条件**：供应商 ID 为 `DirectorV7`，前端「模型设置」中仅在 **故事规划（`storyPlanner`）** 与 **剧情终审精修（`storyPlannerReview`）** 阶段开放选择型号 `qwen4-director-v7-gemini4-hybrid` 与 `qwen4-director-v7-dual-brain`，不污染 `QWEN_BASE_URL` 及其他多模态/分镜阶段。服务端默认型号优先级（`src/config.js`）：显式设置 `DIRECTOR_V7_MODEL` → 未设置但存在 `GEMINI_API_KEY` 时默认 `qwen4-director-v7-gemini4-hybrid` → 否则默认 `qwen4-director-v7-dual-brain`。
+- **供应商、型号与默认选择条件**：供应商 ID 为 `DirectorV7`，前端「模型设置」中专用于 **故事规划（`storyPlanner`）** 阶段开放选择型号 `qwen4-director-v7-gemini4-hybrid` 与 `qwen4-director-v7-dual-brain`，不污染 `QWEN_BASE_URL` 及其他多模态/分镜阶段；**剧情终审精修（`storyPlannerReview`）** 始终走独立通用文本导演模型（默认 `Gemini 4` `gemini-4-argon`，也可在模型设置中切换 `Claude` / `Qwen` / `MiMo` 等），禁止用静态内置文案冒充终审。服务端默认型号优先级（`src/config.js`）：显式设置 `DIRECTOR_V7_MODEL` → 未设置但存在 `GEMINI_API_KEY` 时默认 `qwen4-director-v7-gemini4-hybrid` → 否则默认 `qwen4-director-v7-dual-brain`。
 - **独立选题分支与调用预算**：
   - `src/workflow.js` 在普通故事规划选题流程之前进入 `DirectorV7` 独立分支并返回结果（前端选 `DirectorV7` 时默认请求 2 条选题，不走普通规划的故事引擎抽样）；
-  - 调用预算按子步骤分别控制：选题收集最多 `maxCalls <= 3` 次补齐请求数量；成稿前按需执行 1 次 Stage-1 蓝图补齐；Stage-2 台本生成与 `lintDirectorV7Script` OOC 纠偏合计最多 2 次调用（仍违规显式报 `ModelPipelineError` `502`，绝不静默放行）；若开启终审且 `storyPlannerReview` 指向外部独立模型（如 Gemini / Claude），再执行独立终审。
+  - 调用预算按子步骤分别控制：选题收集最多 `maxCalls <= 3` 次补齐请求数量；成稿前按需执行 1 次 Stage-1 蓝图补齐；Stage-2 台本生成与 `lintDirectorV7Script` OOC 纠偏合计最多 2 次调用（仍违规显式报 `ModelPipelineError` `502`，绝不静默放行）；开启终审后，交由独立 `storyPlannerReview` 导演模型执行「戏眼提炼（`storySoul`）+ 定制画面表现力升维（`creativeEdits`）+ 节奏瘦身（`cuts`）」，并在终审落笔后**二次过 `ensureDirectorPlanDraftPolishContract`（原文锚点与改动落实校验）及 `lintDirectorV7Script` 角色/分场红线校验**。
 - **权威事实与契约校验**：
   - `src/director-v7-client.js` 直接通过 `DirectorPlanLibrary.current(series)` 读取最新修订版人物与设定卡，不截断关键 OOC 条款；
   - 纯文本五段蓝图、共创标签块与分场台本在本地确定性结构化后，统一通过既有严格 Schema 契约（`ensureDirectorPlanTopicsContract`、`ensureDirectorPlanTurnContract`、`ensureDirectorPlanDraftContract`、`ensureDirectorPlanDraftPolishContract`）；
