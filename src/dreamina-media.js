@@ -399,7 +399,7 @@ export async function generateDreaminaVideo(request, options, batch, assertCurre
   }
 }
 
-export async function recoverDreaminaShotVideo({ accountVersion, progress, model, outputPathForCandidate }) {
+export function extractDreaminaVideoReceipts(progress, model = "") {
   const rawReceipts = Array.isArray(progress?.dreaminaReceipts) && progress.dreaminaReceipts.length
     ? progress.dreaminaReceipts
     : progress?.dreaminaReceipt
@@ -408,6 +408,91 @@ export async function recoverDreaminaShotVideo({ accountVersion, progress, model
         ? [{ provider: "Dreamina", submitId: progress.remoteTaskId, taskId: progress.remoteTaskId, model }]
         : [];
   if (!rawReceipts.length || rawReceipts.some(r => r?.provider !== "Dreamina" || !(r.submitId || r.taskId))) {
+    return [];
+  }
+  return rawReceipts;
+}
+
+export async function resumeDreaminaShotVideo({ accountVersion, progress, model, outputPathForCandidate }) {
+  const rawReceipts = extractDreaminaVideoReceipts(progress, model);
+  if (!rawReceipts.length) {
+    throw new ProductionStateError("没有找到这次提交的即梦任务回执。", { httpStatus: 404 });
+  }
+  const context = currentDurableTaskContext();
+  const deadline = AbortSignal.timeout(timeout);
+  const connection = await dreaminaConnection(
+    accountVersion,
+    context?.signal ? AbortSignal.any([deadline, context.signal]) : deadline
+  );
+  const check = async () => {
+    connection.signal.throwIfAborted();
+    connection.assertCurrent();
+    await context?.assertFrozenContextCurrent?.();
+  };
+  const firstId = validSubmitId(rawReceipts[0].submitId || rawReceipts[0].taskId);
+  const normalizedReceipts = rawReceipts.map(raw => {
+    const sid = validSubmitId(raw.submitId || raw.taskId);
+    return {
+      provider: "Dreamina",
+      submitId: sid,
+      taskId: sid,
+      model: raw.model || model,
+      ...(raw.resolution ? { resolution: raw.resolution } : {})
+    };
+  });
+  await dreaminaProgress({
+    remoteTaskId: firstId,
+    dreaminaReceipt: normalizedReceipts[0],
+    dreaminaReceipts: normalizedReceipts,
+    progressStage: "generating"
+  });
+  const videos = [];
+  for (const [index, receipt] of normalizedReceipts.entries()) {
+    const submitId = receipt.submitId;
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "mimo-dreamina-resume-"));
+    try {
+      const downloadDir = path.join(tempDir, "downloads");
+      await fs.mkdir(downloadDir, { recursive: true, mode: 0o700 });
+      await check();
+      const { stdout } = await connection.exec([
+        "query_result",
+        `--submit_id=${submitId}`
+      ], { timeoutMs: 60_000 });
+      const initialPayload = parseDreaminaJsonOutput(stdout, "即梦任务查询");
+      if (initialPayload.submit_id && initialPayload.submit_id !== submitId) {
+        throw new ProductionStateError("即梦回执与这次提交的任务不一致。", { httpStatus: 409 });
+      }
+      const { files } = await pollAndDownloadDreaminaTask({
+        connection,
+        check,
+        submitId,
+        initialPayload,
+        expectedKind: "video",
+        downloadDir,
+        model: receipt.model || model
+      });
+      if (files.length !== 1) {
+        throw new ProductionStateError("即梦这次任务没有可唯一确定的成片，请到官网核对。", { httpStatus: 409 });
+      }
+      await check();
+      const outputPath = outputPathForCandidate(index);
+      await fs.copyFile(files[0], outputPath);
+      videos.push({ candidateIndex: index, outputPath, receipt });
+    } catch (error) {
+      connection.signal.throwIfAborted();
+      const suffix = submitId ? ` 可在即梦官网查看已提交任务 ${submitId}，或稍后点「重新获取结果」。` : "";
+      const msg = String(error?.message || "");
+      throw new Error(msg.includes("重新获取结果") ? msg : msg + suffix, { cause: error });
+    } finally {
+      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+  return { videos };
+}
+
+export async function recoverDreaminaShotVideo({ accountVersion, progress, model, outputPathForCandidate }) {
+  const rawReceipts = extractDreaminaVideoReceipts(progress, model);
+  if (!rawReceipts.length) {
     throw new ProductionStateError("没有找到这次提交的即梦任务回执。", { httpStatus: 404 });
   }
   const connection = await dreaminaConnection(accountVersion, AbortSignal.timeout(180_000));

@@ -493,11 +493,7 @@ export function mountMediaToolbar({
     const label = isPanorama ? "选取视角" : "按全景图取景";
     pick.title = label; pick.setAttribute("aria-label",label); pick.querySelector("span").textContent=label;
     const barW = bar.offsetWidth, barH = bar.offsetHeight;
-    const inspector = root.querySelector(".sc-inspector");
-    const inspectorRightClear = inspector && !inspector.hidden && viewport.clientWidth > 760
-      ? (inspector.offsetWidth || 356) + 24
-      : 8;
-    const maxRight = Math.max(barW + 12, viewport.clientWidth - inspectorRightClear);
+    const maxRight = Math.max(barW + 12, viewport.clientWidth - 12);
     const left = Math.max(66, Math.min(maxRight - barW, x + (b.width * view.scale - barW) / 2));
     const headEl = item.kind === "video" ? columns.get(item.home)?.querySelector(".sc-video-head") : null;
     const headClear = headEl ? Math.max(34, (headEl.offsetHeight || 24) + Math.round(8 * view.scale) + 12) : 34;

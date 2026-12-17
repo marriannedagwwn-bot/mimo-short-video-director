@@ -721,6 +721,14 @@ test("画布编辑器防重叠与精简工具栏：停靠上方时为媒体工�
   const editorBottom = parseFloat(panel.style.top) + panel.offsetHeight;
   assert.ok(editorBottom <= box.y - 84, `编辑器底边(${editorBottom})应高于节点上方媒体工具条留白区(${box.y - 84})`);
 
+  // 视频节点位于画布上半部时，编辑条紧贴节点下方且不遮挡底部 filmstrip（viewportBottom: 64）
+  const topShotBox = { x: 320, y: 80, width: 622, height: 320 };
+  const shotPanel = { hidden: false, offsetWidth: 720, offsetHeight: 320, style: {} };
+  dockNodeEditor(shotPanel, topShotBox, viewport, view, { topClearance: 84, viewportTop: 66, viewportBottom: 64 });
+  const shotTop = parseFloat(shotPanel.style.top);
+  assert.equal(shotTop, topShotBox.y + topShotBox.height + 12, "编辑条应紧贴选中视频节点下方 12px 处");
+  assert.ok(shotTop + shotPanel.offsetHeight <= viewport.clientHeight - 64, "编辑条底边应避开底部 filmstrip");
+
   const fs = await import("node:fs/promises");
   const html = await fs.readFile(new URL("../public/index.html", import.meta.url), "utf8");
   const actionsBlock = html.split('<div class="sc-prompt-actions">')[1].split("</div>")[0];
@@ -1183,4 +1191,179 @@ test("分镜画布生成视频按钮在空闲时显示当前镜头编号，切�
   app.setShotVideoGeneratorRunning(false);
   assert.equal(labelSpan.textContent, "生成视频");
   assert.equal(button.getAttribute("aria-label"), "生成视频");
+});
+
+test("尾帧优先落到左侧输入区、可被正确识别断开，且历史版本出现时自动下移下方素材避免覆盖", async () => {
+  const fs = await import("node:fs/promises");
+  const makeEl = (tag = "div") => {
+    const attrs = new Map();
+    const classes = new Set();
+    const children = [];
+    const el = {
+      tagName: tag.toUpperCase(),
+      namespaceURI: "http://www.w3.org/2000/svg",
+      hidden: false,
+      style: { setProperty() {}, removeProperty() {} },
+      dataset: {},
+      children,
+      classList: {
+        add: (...cs) => cs.forEach(c => classes.add(c)),
+        remove: (...cs) => cs.forEach(c => classes.delete(c)),
+        toggle: (c, force) => (force === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : (force ? classes.add(c) : classes.delete(c))),
+        contains: c => classes.has(c)
+      },
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: k => attrs.get(k) ?? null,
+      append: (...ns) => children.push(...ns),
+      prepend: (...ns) => children.unshift(...ns),
+      remove() {},
+      addEventListener() {},
+      removeEventListener() {},
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      focus() {},
+      closest: () => null,
+      matches: () => false
+    };
+    return el;
+  };
+  const viewport = makeEl("div");
+  const layer = makeEl("div");
+  const panel = makeEl("section");
+  panel.hidden = true;
+  const menu = makeEl("div");
+  menu.hidden = true;
+  const lines = makeEl("svg");
+  const cutTrail = makeEl("svg");
+  cutTrail.firstElementChild = { points: { appendItem() {}, clear() {} } };
+  viewport.querySelector = s => (s === ".sc-cut-trail" ? cutTrail : null);
+  const root = makeEl("section");
+  const map = {
+    ".sc-viewport": viewport,
+    ".sc-materials": layer,
+    ".sc-material-editor": panel,
+    ".sc-add-menu": menu,
+    ".sc-input-lines": lines,
+    "[data-sc-add]": makeEl("button"),
+    ".sc-pick-notice": makeEl("div")
+  };
+  root.querySelector = s => map[s] || null;
+
+  const prevDoc = globalThis.document;
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancelRaf = globalThis.cancelAnimationFrame;
+  globalThis.document = {
+    createElement: tag => makeEl(tag),
+    createElementNS: (_ns, tag) => makeEl(tag)
+  };
+  globalThis.requestAnimationFrame = () => 1;
+  globalThis.cancelAnimationFrame = () => {};
+  try {
+    const { animationPlan: plan } = uiFixture();
+    const [first, second] = plan.shotPlan;
+    const view = { shotId: second.shotId, x: 0, y: 0, scale: 1, offsets: new Map() };
+    const positions = new Map([
+      [first.shotId, { x: 0, y: 0, width: 622, height: 350 }],
+      [second.shotId, { x: 1400, y: 0, width: 622, height: 350 }]
+    ]);
+    const material = mountMaterialNodes({
+      root,
+      plan,
+      view,
+      position: id => positions.get(id) || { x: 2800, y: 0, width: 622, height: 350 },
+      columnBounds: id => positions.get(id) || { x: 2800, y: 0, width: 622, height: 350 },
+      sourceOrigin: id => positions.get(id) || { x: 2800, y: 0, width: 622, height: 350 },
+      references: () => [],
+      settingsChanged() {},
+      escape,
+      selectShot() {},
+      resizeLane() {},
+      layoutChanged() {},
+      redrawGraph() {},
+      mediaResized() {},
+      selectionChanged() {},
+      inputsChanged() {},
+      basePrompt: { read: () => "", write() {}, running: () => false, draft: async () => "" },
+      imageTools: { choices: [], task: () => null, parameters: () => ({ summary: "", groups: [] }), modelButtonContent: () => "" }
+    });
+    material.render();
+
+    // 1. 插入上一镜尾帧：默认落在本镜左侧输入区，而非视频卡正下方，且 continuityNodes 能正确识别
+    const tailNode = material.addImages(second.shotId, [{
+      mediaType: "image",
+      source: "upload",
+      name: `${first.shotId}-尾帧.png`,
+      dataUrl: "data:image/png;base64,AA==",
+      width: 1280,
+      height: 720,
+      tailFrameSource: { shotId: first.shotId, revision: "r1", selectedIndex: 0 }
+    }], positions.get(second.shotId), 1, { connectToShot: true, preferLeft: true });
+    const tailBox = material.box(tailNode);
+    assert.ok(tailBox.x + tailBox.width < positions.get(second.shotId).x, "尾帧应优先落在当前镜头左侧输入区");
+    assert.equal(material.continuityNodes(second.shotId).length, 1, "continuityNodes 应识别 tailFrameSource 尾帧节点");
+    assert.equal(material.continuityNodes(second.shotId)[0].id, tailNode.id);
+
+    // 2. 即使用户手动把尾帧拖到镜头正下方，当新历史版本卡掉下时 evadeRect 自动下移避让
+    const shotPos = positions.get(second.shotId);
+    tailNode.dx = (tailNode.dx || 0) + (shotPos.x - tailBox.x);
+    tailNode.dy = (tailNode.dy || 0) + (shotPos.y + shotPos.height + 64 - tailBox.y);
+    const historyRect = { x: shotPos.x, y: shotPos.y + shotPos.height, width: shotPos.width, height: 406 };
+    const moved = material.evadeRect(historyRect);
+    assert.equal(moved, true, "与历史版本区重叠的下方素材节点应被自动避让");
+    const shiftedBox = material.box(tailNode);
+    assert.ok(shiftedBox.y >= historyRect.y + historyRect.height + 48, `避让后节点应在历史堆叠下方，实际 y=${shiftedBox.y}`);
+
+    // 3. disconnectContinuity 一键断开尾帧连线
+    assert.equal(material.disconnectContinuity(second.shotId), 1);
+    assert.equal(material.continuityNodes(second.shotId).length, 0);
+
+    // 4. 历史版本角标渲染 & 顶部媒体工具条不再受底部输入卡宽度右向挤压
+    const canvasHtml = storyboardCanvasHtml(
+      plan,
+      second.shotId,
+      id => (id === second.shotId ? { status: "ready", result: { outputUrl: "/b.mp4" } } : null),
+      escape,
+      {
+        getHistory: id => (id === second.shotId ? {
+          versions: [{ revision: "r1", selectedIndex: 0, restorable: true, videos: [{ index: 0, outputUrl: "/a.mp4" }] }]
+        } : null)
+      }
+    );
+    assert.match(canvasHtml, /data-sc-open-results="A02"[^>]*>历史 1 版</);
+    const toolbarSrc = await fs.readFile(new URL("../public/storyboard-media-toolbar.js", import.meta.url), "utf8");
+    assert.doesNotMatch(toolbarSrc, /inspectorRightClear/, "顶部媒体工具条不应再按旧版右侧面板宽度向左挤压");
+
+    material.dispose();
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.requestAnimationFrame = prevRaf;
+    globalThis.cancelAnimationFrame = prevCancelRaf;
+  }
+});
+
+test("重启恢复即梦视频回执提取严格校验，前端接管保留进度字段并刷新历史版本", async () => {
+  const fs = await import("node:fs/promises");
+  const { extractDreaminaVideoReceipts } = await import("../src/dreamina-media.js");
+
+  assert.deepEqual(extractDreaminaVideoReceipts(null, "seedance2.0_vip"), []);
+  assert.deepEqual(
+    extractDreaminaVideoReceipts({ dreaminaReceipt: { provider: "LibTV", submitId: "abc" } }, "seedance2.0_vip"),
+    []
+  );
+  const fromSingle = extractDreaminaVideoReceipts({
+    dreaminaReceipt: { provider: "Dreamina", submitId: "662c8d29-3a06-46d0-9ce0-6ab3c133f1b8", model: "seedance2.0_vip" }
+  }, "seedance2.0_vip");
+  assert.equal(fromSingle.length, 1);
+  assert.equal(fromSingle[0].submitId, "662c8d29-3a06-46d0-9ce0-6ab3c133f1b8");
+
+  const fromRemoteId = extractDreaminaVideoReceipts({ remoteTaskId: "fa3158dc-4e82-4673-9537-ec8dfc8c3f72" }, "seedance2.0_vip");
+  assert.equal(fromRemoteId.length, 1);
+  assert.equal(fromRemoteId[0].provider, "Dreamina");
+
+  const appSrc = await fs.readFile(new URL("../public/app.js", import.meta.url), "utf8");
+  const mediaStatusBlock = appSrc.split("function applyTaskMediaStatus(")[1].split("function taskForUi(")[0];
+  assert.match(mediaStatusBlock, /shotVideoRunningStateFromTask\(task,\s*1,/, "applyTaskMediaStatus 在运行态应保留完整进度与阶段字段");
+
+  const attachBlock = appSrc.split("async function attachRestoredStandaloneTask(")[1].split("function restoreRunMetadata(")[0];
+  assert.match(attachBlock, /scheduleShotVideoHistoryRefresh\(\)/, "刷新接管的视频任务完成后应刷新历史版本列表");
 });

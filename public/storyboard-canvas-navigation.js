@@ -46,15 +46,15 @@ export function canvasNavigationHtml() {
 }
 
 // The editor is outside the transformed world so that typing remains legible at every zoom.
-export function dockNodeEditor(panel, box, viewport, view, { topClearance = 12 } = {}) {
+export function dockNodeEditor(panel, box, viewport, view, { topClearance = 12, viewportTop = 6, viewportBottom = 6 } = {}) {
   if (panel.hidden || !box) return;
   const mid = view.x + (box.x + box.width / 2) * view.scale;
   const head = view.y + box.y * view.scale, foot = head + box.height * view.scale;
   const h = panel.offsetHeight, w = panel.offsetWidth;
-  const below = viewport.clientHeight - foot - 12, above = head - topClearance;
+  const below = viewport.clientHeight - foot - Math.max(12, viewportBottom), above = head - topClearance - viewportTop;
   const y = below < h && above > below ? head - h - topClearance : foot + 12;
-  panel.style.left = Math.max(6, Math.min(mid - w / 2, viewport.clientWidth - w - 6)) + "px";
-  panel.style.top = Math.max(6, Math.min(y, viewport.clientHeight - h - 6)) + "px";
+  panel.style.left = Math.max(8, Math.min(mid - w / 2, viewport.clientWidth - w - 8)) + "px";
+  panel.style.top = Math.max(viewportTop, Math.min(y, viewport.clientHeight - h - viewportBottom)) + "px";
 }
 
 export function mountCanvasNavigation({root,view,viewport,entries,focusNode,useAsset,moveTo,setScale,zoom,fit,help,escape:e}) {

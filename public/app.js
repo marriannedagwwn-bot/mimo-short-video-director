@@ -1031,6 +1031,12 @@ function bindEvents() {
     } else if (action === "dismiss") {
       entry.dismissed = true;
       renderShotPromptFinalReviewPanel();
+    } else if (action === "disconnect-continuity") {
+      const removed = storyboardCanvas?.disconnectContinuity?.(shotId) || 0;
+      if (removed > 0) {
+        entry.continuityDisconnected = true;
+        renderShotPromptFinalReviewPanel();
+      }
     }
   });
   elements.generatedImagePreview.addEventListener("click", (event) => {
@@ -6386,7 +6392,12 @@ async function openShotVideoGenerator(shotId, { passive = false, locate = true, 
     state.shotVideoGeneration.promptKey = currentStoryboardPromptKey(openingContext);
   } else {
     const cached = cachedStoryboardPrompt(openingContext);
-    if (cached) syncShotPromptReviewFromArtifact(openingContext, cached);
+    if (cached) {
+      if (cached.videoPrompt && !elements.shotVideoPromptPreview.value.trim()) {
+        elements.shotVideoPromptPreview.value = cached.videoPrompt;
+      }
+      syncShotPromptReviewFromArtifact(openingContext, cached);
+    }
   }
   renderShotPromptFinalReviewPanel();
   renderShotVideoH3Controls();
@@ -6715,18 +6726,28 @@ function renderShotPromptFinalReviewPanel() {
   const entry = shotPromptReviewStateByShot.get(shotPromptReviewKey(variantId, shotId));
   if (!entry || entry.dismissed || !entry.finalReview?.applied) {
     panel.classList.add("hidden");
+    panel.dataset.reviewMode = "";
     panel.innerHTML = "";
+    storyboardCanvas?.setContinuityWarning?.(false);
     return;
   }
   const checklist = Array.isArray(entry.finalReview.checklist) ? entry.finalReview.checklist : [];
-  const warnings = Array.isArray(entry.finalReview.connectionWarnings) ? entry.finalReview.connectionWarnings : [];
+  const rawWarnings = Array.isArray(entry.finalReview.connectionWarnings) ? entry.finalReview.connectionWarnings : [];
+  const hasContinuityNow = Boolean(storyboardCanvas?.hasContinuity?.(shotId));
+  const warnings = entry.continuityDisconnected && !hasContinuityNow
+    ? rawWarnings.filter(item => !/尾帧/u.test(String(item || "")))
+    : rawWarnings;
+  const hasTailWarning = warnings.some(item => /尾帧/u.test(String(item || "")));
+  const canDisconnectTail = hasTailWarning && hasContinuityNow;
+  storyboardCanvas?.setContinuityWarning?.(canDisconnectTail);
+
   const fixedCount = checklist.filter(item => item.status === "fixed").length;
   const warnCount = checklist.filter(item => item.status === "warning").length + warnings.length;
   const summaryParts = [];
-  if (warnings.length) summaryParts.push(`⚠️ ${warnings.length} 条连线提醒`);
+  if (warnings.length) summaryParts.push(`⚠ ${warnings.length} 条连线提醒`);
   if (fixedCount) summaryParts.push(`精修 ${fixedCount} 项`);
   if (!warnings.length && !fixedCount) summaryParts.push(warnCount ? `发现 ${warnCount} 项提醒` : `6 项全部通过`);
-  const summaryText = `终审结果 · ${summaryParts.join(" · ")}${entry.showingInitial ? "（当前查看初稿）" : ""}`;
+  const summaryText = `终审 · ${summaryParts.join(" · ")}${entry.showingInitial ? "（初稿）" : ""}`;
   const canToggleDraft = Boolean(entry.initialVideoPrompt && entry.reviewedVideoPrompt && entry.initialVideoPrompt !== entry.reviewedVideoPrompt);
   const badgeMeta = (status) => {
     if (status === "fixed") return { cls: "is-fixed", text: "已修" };
@@ -6734,16 +6755,18 @@ function renderShotPromptFinalReviewPanel() {
     return { cls: "is-pass", text: "通过" };
   };
   panel.classList.remove("hidden");
+  panel.dataset.reviewMode = warnings.length ? "alert" : (entry.expanded ? "popover" : "compact");
   panel.innerHTML = `
     <div class="shot-prompt-final-review-head">
       <span class="shot-prompt-final-review-title">${escape(summaryText)}</span>
       <span class="shot-prompt-final-review-actions">
-        ${canToggleDraft ? `<button type="button" data-shot-review-action="toggle-draft">${entry.showingInitial ? "切回精修稿" : "切回初稿"}</button>` : ""}
-        <button type="button" data-shot-review-action="toggle-expand">${entry.expanded ? "收起清单" : "展开清单"}</button>
+        ${canDisconnectTail ? `<button type="button" class="is-disconnect-tail" data-shot-review-action="disconnect-continuity">断开尾帧</button>` : ""}
+        ${canToggleDraft ? `<button type="button" data-shot-review-action="toggle-draft">${entry.showingInitial ? "精修稿" : "看初稿"}</button>` : ""}
+        <button type="button" data-shot-review-action="toggle-expand">${entry.expanded ? "收起清单" : "6 维清单"}</button>
         <button type="button" data-shot-review-action="dismiss" aria-label="关闭终审报告">×</button>
       </span>
     </div>
-    ${warnings.length ? `<div class="shot-prompt-final-review-warnings">${warnings.map(item => `<div>⚠️ ${escape(item)}</div>`).join("")}</div>` : ""}
+    ${warnings.length ? `<div class="shot-prompt-final-review-warnings">${warnings.map(item => `<div>⚠ ${escape(item)}</div>`).join("")}</div>` : ""}
     ${entry.expanded ? `<ul class="shot-prompt-final-review-list">${checklist.map(item => {
       const badge = badgeMeta(item.status);
       return `<li class="shot-prompt-final-review-item"><span class="shot-prompt-review-badge ${badge.cls}">${badge.text}</span><strong>${escape(item.dimension)}</strong><span>${escape(item.detail)}</span></li>`;
@@ -9106,10 +9129,20 @@ function applyTaskMediaStatus(task, { render = false } = {}) {
   if (task.kind === "shotVideo" && task.status !== "completed") {
     if (taskForUi({ kinds: [task.kind], artifactId: target.artifactId })?.taskId !== task.taskId) return;
     const view = taskStatusView(task, { lovartVideos: state.providers.Lovart?.videos });
-    setShotVideoStateItem(target.shotId, { status: view.busy ? "running" : "error", message: view.message,
-      provider: task.modelSnapshot?.shotVideo?.provider, taskId: task.taskId,
-      remoteTaskId: task.progress?.remoteTaskId || "",
-      remoteProjectId: task.progress?.lovartReceipt?.projectId }, target.variantId);
+    setShotVideoStateItem(
+      target.shotId,
+      view.busy
+        ? { ...shotVideoRunningStateFromTask(task, 1, task.modelSnapshot?.shotVideo?.provider), message: view.message }
+        : {
+            status: "error",
+            message: view.message,
+            provider: task.modelSnapshot?.shotVideo?.provider,
+            taskId: task.taskId,
+            remoteTaskId: task.progress?.remoteTaskId || "",
+            remoteProjectId: task.progress?.lovartReceipt?.projectId
+          },
+      target.variantId
+    );
     if (render && target.variantId === state.selectedVariantId) updateShotVideoResult(target.shotId);
   }
 }
@@ -10920,6 +10953,7 @@ async function attachRestoredStandaloneTask(task) {
         if (storyboardCanvas && onCanvasRoute(variantId)) {
           updateShotVideoResult(target.shotId);
           notifyShotVideoToast(`${target.shotId} 镜头媒体任务已完成。`, "ready", target.shotId);
+          scheduleShotVideoHistoryRefresh();
         } else {
           renderAnimationPlan(plan);
         }

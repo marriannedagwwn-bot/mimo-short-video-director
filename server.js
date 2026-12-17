@@ -34,7 +34,7 @@ import { GeminiImageClient, GeminiImageConfigError, GeminiImageProviderError } f
 import { isMediaOutputAspectRatio } from "./public/animation-plan-settings.js";
 import { LOCAL_FLUX_MODEL, IMAGE_GENERATION_PROVIDERS, GEMINI_IMAGE_SUPPORTED_ASPECT_RATIOS, DREAMINA_SUPPORTED_ASPECT_RATIOS, CANVAS_IMAGE_RATIOS, canvasGeminiImageSizes, canvasDreaminaImageSizes, geminiImageAspectRatioFromSize, jimengCanvasDimensions, normalizeImageGenerationProvider } from "./public/gemini-image-models.js";
 import { lovartImageClient, lovartQuotes, decideLovartQuote, recoverLovartShotVideo } from "./src/lovart-media.js";
-import { dreaminaImageClient, recoverDreaminaShotVideo, dreaminaTaskHistory, dreaminaTaskStatus, withDreaminaDownload } from "./src/dreamina-media.js";
+import { dreaminaImageClient, extractDreaminaVideoReceipts, recoverDreaminaShotVideo, resumeDreaminaShotVideo, dreaminaTaskHistory, dreaminaTaskStatus, withDreaminaDownload } from "./src/dreamina-media.js";
 import { dreaminaImageModelSpec } from "./src/dreamina-cli.js";
 import { authorizeLovartGeneration, lovartConnection, dreaminaConnection, canvasAccountStatus, connectLovartAccount, disconnectCanvasAccount, useLibTvDirectOnly, libTvDirectAction, libTvCatalog, libTvImageFormats, libTvVideoResolutions, localLibTvRequest, cancelDreaminaLogin, pollDreaminaLogin, startDreaminaLogin, switchCanvasAccount } from "./src/libtv-connection.js";
 import { cancelLibTvTask, libTvImageClient, recoverLibTvShotVideo } from "./src/libtv-media.js";
@@ -3336,7 +3336,12 @@ const server = http.createServer(async (request, response) => {
 
 server.requestTimeout = config.serverRequestTimeoutMs;
 
-await durableTaskManager.reconcileInterruptedTasks();
+const reconciledTasks = await durableTaskManager.reconcileInterruptedTasks();
+try {
+  await resumeSubmittedDreaminaShotVideoTasks(reconciledTasks);
+} catch (error) {
+  console.warn("部分已提交的即梦视频任务未能自动续接轮询：", error?.message || error);
+}
 // Startup only: requests cannot be between create/import and attach while we
 // remove owned Runs orphaned by a previous process exit at that boundary.
 try {
@@ -4360,6 +4365,188 @@ async function adoptUpscaledShotVideo(body = {}) {
     shotId,
     variantId
   };
+}
+
+async function resumeSubmittedDreaminaShotVideoTasks(reconciled = []) {
+  const reconciledList = Array.isArray(reconciled) ? reconciled : [];
+  let account;
+  try {
+    account = await canvasAccountStatus();
+  } catch {
+    return [];
+  }
+  const dreaminaVersion = account?.provider === "Dreamina" && account?.version ? account.version : "";
+  if (!dreaminaVersion) return [];
+  const candidateRuns = new Map();
+  for (const entry of reconciledList) {
+    if (!entry?.projectId || !entry?.runId) continue;
+    const key = `${entry.projectId}::${entry.runId}`;
+    const set = candidateRuns.get(key) || { projectId: entry.projectId, runId: entry.runId, ids: new Set() };
+    for (const id of Array.isArray(entry.interruptedTaskIds) ? entry.interruptedTaskIds : []) set.ids.add(id);
+    candidateRuns.set(key, set);
+  }
+  // Also pick up any Dreamina shotVideo task interrupted in the last 30 minutes (e.g. across consecutive restarts)
+  // that still has no newer task for its artifactId.
+  const recentCutoffMs = Date.now() - 30 * 60_000;
+  for (const { projectId, runId } of await durableTaskStore.scanRunIndexes()) {
+    const tasks = await durableTaskStore.listTasks({ projectId, runId });
+    const latestByArtifact = new Map();
+    for (const t of tasks) {
+      if (t?.kind !== "shotVideo" || t.targetArtifactIds?.length !== 1) continue;
+      const aid = t.targetArtifactIds[0];
+      const prev = latestByArtifact.get(aid);
+      if (!prev || String(t.createdAt || "").localeCompare(String(prev.createdAt || "")) > 0) {
+        latestByArtifact.set(aid, t);
+      }
+    }
+    for (const t of latestByArtifact.values()) {
+      if (t.status !== "interrupted" || t.error?.code !== "TASK_INTERRUPTED") continue;
+      if (t.modelSnapshot?.shotVideo?.provider !== "Dreamina") continue;
+      const updatedMs = Date.parse(t.updatedAt || t.createdAt || "");
+      if (!Number.isFinite(updatedMs) || updatedMs < recentCutoffMs) continue;
+      const key = `${projectId}::${runId}`;
+      const set = candidateRuns.get(key) || { projectId, runId, ids: new Set() };
+      set.ids.add(t.taskId);
+      candidateRuns.set(key, set);
+    }
+  }
+  const resumed = [];
+  for (const { projectId, runId, ids } of candidateRuns.values()) {
+    if (!ids.size) continue;
+    for (const taskId of ids) {
+      try {
+        const task = await durableTaskStore.getTask({ projectId, runId, taskId });
+        if (!task || task.kind !== "shotVideo" || task.status !== "interrupted" || task.error?.code !== "TASK_INTERRUPTED") continue;
+        if (task.modelSnapshot?.shotVideo?.provider !== "Dreamina") continue;
+        const modelName = task.modelSnapshot?.shotVideo?.model || "";
+        const receipts = extractDreaminaVideoReceipts(task.progress, modelName);
+        if (!receipts.length) continue;
+        const artifactId = task.targetArtifactIds?.length === 1 ? String(task.targetArtifactIds[0] || "") : "";
+        const match = /^shotVideo:([^:]+):(.+)$/u.exec(artifactId);
+        if (!match) continue;
+        const variantId = safeIdentifier(match[1], "variantId");
+        const shotId = safeIdentifier(match[2], "shotId");
+        const planArtifactId = `animationPlan:${variantId}`;
+        const run = await productionStateStore.loadRun({ projectId, runId, includeContent: false });
+        const planLineage = run?.latestArtifacts?.[planArtifactId]?.lineage || null;
+        if (!planLineage || planLineage.status !== "current") continue;
+        const matchesFrozenPlan = task.frozenDependencies?.some(
+          ref => ref.artifactId === planLineage.artifactId
+            && ref.revision === planLineage.revision
+            && ref.contentDigest === planLineage.contentDigest
+        );
+        if (!matchesFrozenPlan) continue;
+        const definition = artifactRouteTaskDefinition({
+          projectId,
+          runId,
+          kind: "shotVideo",
+          pool: "media",
+          artifactId,
+          artifactType: "shotVideo",
+          dependencyIds: [],
+          modelStages: [],
+          modelSnapshot: task.modelSnapshot,
+          rawInput: {
+            resumedFromTaskId: task.taskId,
+            variantId,
+            shotId,
+            receipts: receipts.map(r => r.submitId || r.taskId)
+          },
+          resolveDependencies: () => [lineageRef(planLineage)],
+          prepareInput: async () => ({
+            projectId,
+            runId,
+            variantId,
+            shotId,
+            planLineage,
+            modelName,
+            progress: task.progress,
+            accountVersion: dreaminaVersion
+          }),
+          invoke: async (trusted) => {
+            const productionMedia = await resolveProductionMediaContext({
+              productionContext: productionContextForLineage(trusted.projectId, trusted.runId, trusted.planLineage)
+            }, { required: true });
+            const shot = productionMedia.planEntry?.content?.shotPlan?.find((s) => String(s?.shotId || "") === trusted.shotId) || null;
+            await fs.mkdir(productionMedia.videoOutputRoot, { recursive: true });
+            const stamp = new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 17);
+            const candidateNames = new Map();
+            const outputPathForCandidate = candidateIndex => {
+              const filename = `${productionMedia.filenamePrefix}-${safeIdentifier(trusted.shotId, "shot")}-${stamp}-${randomUUID()}.mp4`;
+              candidateNames.set(candidateIndex, filename);
+              return path.join(productionMedia.videoOutputRoot, filename);
+            };
+            try {
+              const recovered = await resumeDreaminaShotVideo({
+                accountVersion: trusted.accountVersion,
+                progress: trusted.progress,
+                model: trusted.modelName,
+                outputPathForCandidate
+              });
+              const aspectRatio = productionMedia.planAspectRatio || "16:9";
+              const generatedAt = new Date().toISOString();
+              const videos = [];
+              for (const item of recovered.videos) {
+                const filename = candidateNames.get(item.candidateIndex);
+                const outputUrl = `${productionMedia.videoPublicBasePath}/${encodeURIComponent(filename)}`;
+                const [stat, info] = await Promise.all([fs.stat(item.outputPath), probeMediaFile(item.outputPath)]);
+                if (!info.hasVideo || !(info.duration > 0)) {
+                  throw new ProductionStateError("取回的文件不含可播放的视频。", { httpStatus: 422 });
+                }
+                videos.push({
+                  candidateIndex: item.candidateIndex,
+                  plannedDurationSeconds: shot?.durationSeconds || 0,
+                  measuredDurationSeconds: info.duration,
+                  resolution: item.receipt.resolution || "",
+                  aspectRatio,
+                  measuredWidth: info.width,
+                  measuredHeight: info.height,
+                  sizeBytes: Number(stat.size) || 0,
+                  provider: "Dreamina",
+                  model: trusted.modelName,
+                  taskId: `${trusted.shotId}-VIDEO-PREVIEW`,
+                  outputUrl,
+                  outputPath: item.outputPath,
+                  receipt: item.receipt,
+                  generatedAt
+                });
+              }
+              const primary = videos[0];
+              return {
+                status: "ready",
+                result: {
+                  taskId: `${trusted.shotId}-VIDEO-PREVIEW`,
+                  shotId: trusted.shotId,
+                  provider: "Dreamina",
+                  model: trusted.modelName,
+                  generationMode: "all_reference",
+                  resolution: primary.resolution,
+                  continuityReferenceReceipt: null,
+                  outputUrl: primary.outputUrl,
+                  outputPath: primary.outputPath,
+                  count: videos.length,
+                  actualCount: videos.length,
+                  videos,
+                  receipt: primary.receipt,
+                  generatedAt,
+                  selectedIndex: 0
+                },
+                selectedIndex: 0
+              };
+            } catch (error) {
+              await Promise.allSettled([...candidateNames.values()].map(name => fs.unlink(path.join(productionMedia.videoOutputRoot, name))));
+              throw error;
+            }
+          }
+        });
+        const created = await durableTaskManager.createTask(definition);
+        resumed.push({ fromTaskId: task.taskId, taskId: created.task.taskId, artifactId });
+      } catch (error) {
+        console.warn(`未能自动续接已中断的视频任务 ${taskId}：`, error?.message || error);
+      }
+    }
+  }
+  return resumed;
 }
 
 async function recoverProviderShotVideoRoute(body, provider) {

@@ -974,6 +974,7 @@ export class DurableTaskManager {
     const runs = await this.taskStore.scanRunIndexes();
     const summary = [];
     for (const { projectId, runId } of runs) {
+      const interruptedTaskIds = [];
       const changed = await this.coordinator.withRunLock(projectId, runId, async () => {
         const manifest = await this.productionStore.readManifest(projectId, runId);
         const index = await this.taskStore.readIndex(projectId, runId);
@@ -992,6 +993,7 @@ export class DurableTaskManager {
             }, { activeOnly: true });
           } else {
             await this.interruptTaskUnlocked(manifest, index, task);
+            interruptedTaskIds.push(task.taskId);
           }
           count += 1;
         }
@@ -1012,6 +1014,7 @@ export class DurableTaskManager {
             }, { activeOnly: true });
           } else {
             await this.interruptTaskUnlocked(manifest, index, task, { stage: false });
+            interruptedTaskIds.push(task.taskId);
           }
           this.taskStore.releaseClaimsUnlocked(index, task.ownerTaskId);
           count += 1;
@@ -1019,7 +1022,7 @@ export class DurableTaskManager {
         if (count) await this.taskStore.writeIndexUnlocked(index);
         return count;
       });
-      if (changed) summary.push({ projectId, runId, changed });
+      if (changed) summary.push({ projectId, runId, changed, interruptedTaskIds });
     }
     return summary;
   }

@@ -38,6 +38,7 @@ import {
 } from "./durable-task-context.js";
 import { SseStreamDegenerateError, SseStreamIncompleteError, readSseCompletion } from "./sse-stream.js";
 import { createStreamIdleTimer, resolveStreamIdleTimeoutMs } from "./stream-idle-timeout.js";
+import { defaultLocalV7Lifecycle } from "./local-v7-lifecycle.js";
 import { InputError, OutputContractError, extractFixedCharacterName, normalizeDialogueChars } from "./validation.js";
 import { ModelPipelineError } from "./model-errors.js";
 import {
@@ -98,7 +99,10 @@ const GEMINI_STAGE1_TURN_SCHEMA = Object.freeze({
     reply: { type: "string", description: "2-4句干练导演口吻回应作者，点明本集最好笑的反差抓手" },
     workingTitle: { type: "string", description: "角色名：一句不剧透性格短句（10-22字，不带书名号）" },
     narrativeMode: { type: "string", enum: ["dramatic", "slice_of_life"] },
-    mechanism: { type: "string", description: "一句话写清单一日常小窘境、4+角色错位因果与回旋镖机制" },
+    mechanism: {
+      type: "string",
+      description: "一句话写清单一日常小窘境、2–4名角色的性格错位因果与喜剧胜负反差（不预设固定输家）"
+    },
     openingHook: { type: "string", description: "第一场前5秒可直接拍出来的视觉反差钩子" },
     newConfirmed: {
       type: "array",
@@ -145,7 +149,8 @@ const GEMINI_STAGE1_TURN_SCHEMA = Object.freeze({
 });
 
 // 跨班底爆款选题结构示范（与昨天 V7.2 实测 100% 同源的 ep21_topic / ep01_topic 五段式纯文本锚点，零 30 原型池污染）
-const CROSS_CAST_EXEMPLAR_FATUI = `【跨班底爆款选题结构示范（仅供对齐喜剧巧思与五段格式，严禁借用示范中的角色、道具或桥段）】
+const CROSS_CAST_EXEMPLAR_FATUI = `【跨班底爆款选题结构示范（仅供对齐喜剧巧思与五段格式，严禁借用示范中的角色、道具或桥段；注意吃瘪靶心与胜负手在不同角色类型间自由轮换，严禁每篇只让傲娇吐槽役单向挨打！）】
+【示范 A · 字面直球逼疯傲娇＋道具反向扣杀收尾】
 【不剧透短标题】桑多涅：谁跟你说拆掉发条我就动不了的？
 
 【核心喜剧机制】两重错位叠加：一是温馨对照组（好剥易吃的橘子）与硬核模仿组（带刺重型榴莲）的尺度荒诞错位；二是哥伦比娅的字面直球脑回路，听到桑多涅借口“我又不是不能动”后，误以为拆掉人偶背后的发条就能让对方物理停机、乖乖接受喂食。
@@ -158,7 +163,22 @@ const CROSS_CAST_EXEMPLAR_FATUI = `【跨班底爆款选题结构示范（仅供
 3. 二次抄作业／黑历史应激／40-65 秒：邻桌升级到亲手喂橘子；哥伦比娅举起大块榴莲肉照搬“张嘴”，桑多涅拒绝称“我又不是不能动”，见哥伦比娅微笑靠近立刻应激大喊别再捆她。
 4. 神转折／设定打脸／65-82 秒：哥伦比娅绕到桑多涅身后一把拔下金色发条拍在桌上，认真递出榴莲宣布“现在你动不了了”；桑多涅僵住两秒后暴走，将半个榴莲壳倒扣在哥伦比娅头上咆哮拆穿误区。
 
-【高潮反转与干脆定格】桑多涅把桌上现成的半个榴莲壳扣在哥伦比娅头上怒吼“谁跟你说拆掉发条我就动不了了的！”，把前文道具与设定梗彻底回收，定格在哥伦比娅顶着榴莲壳呆滞的画面干脆收尾。`;
+【高潮反转与干脆定格】桑多涅把桌上现成的半个榴莲壳扣在哥伦比娅头上怒吼“谁跟你说拆掉发条我就动不了了的！”，把前文道具与设定梗彻底回收，定格在哥伦比娅顶着榴莲壳呆滞的画面干脆收尾。
+
+【示范 B · 高冷长辈现代常识盲区破功＋小辈淡定拿捏】
+【不剧透短标题】菲林斯：这台炉子，似乎在向我索要祭品
+
+【核心喜剧机制】两重错位叠加：一是古典贵族绅士对现代自动烤面包机的彻底机械盲区，把“没插电源线按不下卡扣”严肃诊断为机械怨灵抗拒；二是爱诺与伊涅芙全程顺着他的贵族体面不拆穿，只用一个插插头的极简动作完成降维打脸。
+
+【开场 5 秒钩子】餐桌特写：菲林斯戴着白手套端庄按压烤面包机拨杆，拨杆啪地弹回三次，他凝重俯身对着面包槽低声询问“阁下有何不满”。
+
+【四拍严密因果链】
+1. 严肃诊断／0-20 秒：菲林斯不肯承认不会用新家电，在爱诺路过时端起贵族架子声称机器内部齿轮缺乏诚意润滑，甚至摸出一枚古币准备塞进卡槽安抚。
+2. 顺水推舟／20-45 秒：爱诺一眼瞥见垂在桌腿边的三相插头，憋住笑一本正经配合设局，请菲林斯双手按住机身“镇压炉灵”再试一次。
+3. 常识处刑／45-68 秒：伊涅芙面无表情弯腰把电源插头咔哒插进墙插，红灯亮起；菲林斯刚碰到拨杆就轻松锁死，还矜持点头称“它听懂了”。
+4. 弹射破功／68-85 秒：定时旋钮停在最高档，“砰”一声两片焦黑吐司垂直弹飞，精准盖在菲林斯优雅微倾的额发上。
+
+【高潮反转与干脆定格】焦吐司顺着菲林斯笔挺的鼻梁滑落进空瓷盘，他捏着古币的手指在半空微顿冒出一滴冷汗，爱诺与伊涅芙同步递上果酱刀干脆定格。`;
 
 const CROSS_CAST_EXEMPLAR_HUNTERS = `【跨班底爆款选题结构示范（仅供对齐喜剧巧思与五段格式，严禁借用示范中的角色、道具或桥段；按戏核自由选 2–3 人死磕爆破或 3–4 人错位接力，严禁每篇都套“大家长推门温柔通知改期/换房间”同一种收尾！）】
 【示范 A · 3 人高密度嘴炮死磕＋直球物理爆破收尾】
@@ -196,7 +216,7 @@ const V72_STAGE2_SFT_BASE_PROMPT = `你是专精 B 站二次元/Q版高反差日
 构思选题时围绕单一生活小欲望或日常窘境（自然选用最多 1 件原生小物件，严禁强塞多件无关道具拼盘，严禁谐音梗降智或夸张整蛊恶搞），优先构建「跨房间/跨频道传话信息差 + 主角前两拍小算盘亲手酿成延时反噬」或「盲目护短/死鸭子嘴硬遭物理现实秒打脸」，让至少 4 名角色产生符合各自性格的实质博弈与交锋；时长紧凑控制在 75–95 秒（3–4 场干脆打完）。
 【不可逾越红线】
 1) 人类绝不食用宠物饲料或学猫狗叫；
-2) 同场人物必须在开场交代位置，中途入场写出推门或走入动作，物件交接清晰（不可凭空分身；严禁强塞与核心物件因果无关的平行科普闲聊支线，平行切场 A→B→A 期间留在原房间的角色绝不可无离场与返场动作就瞬移到另一房间搭话）；
+2) 同场人物与宠物的空间站位必须讲碎到具体家具参照物：每场开场先逐一写清所有已在场人物、地面宠物与核心道具锚定在哪件具体家具哪一侧几步远、朝向何处（如“左侧电脑桌电竞椅上坐着银狼，椅右侧两步远的地板上蹲着芝麻酥”），再写中途入场或跑动角色从哪一侧推门/跑入、停在谁哪一侧半步处；严禁把静止蹲坐的宠物或配角模糊挂在跑动角色的“脚边/身旁”，物件交接清晰（不可凭空分身；严禁强塞与核心物件因果无关的平行科普闲聊支线，平行切场 A→B→A 期间留在原房间的角色绝不可无离场与返场动作就瞬移到另一房间搭话）；
 3) 严禁合家欢烂尾与说教和解，严禁在收尾滥用「全身石化 / 全身变灰石化 / 变灰石化 / 变成石像」等偷懒套路！结尾必须定格在贴合当下道具与角色性格的具体肢体微动作上（如端茶手悬停半空、默默把门重新关上假装没看见、微笑收走作案工具、勺子滑落盘中、机械播报卡壳改口等）；
 4) 标题采用「核心角色名：一句有性格余韵的不剧透短句/台词」格式（10–22 字，严禁把全片反转塞进标题剧透！）；
 5) 人物资料卡与设定中括号列举的过往具体桥段或示例台词均为已拍过的历史旧集样本，仅供理解人物性格底色，严禁直接照搬原句，也严禁换个道具做同构换皮（如把旧例里的椅子换成地毯/坐垫继续演同一套路）！`;
@@ -209,15 +229,16 @@ B) 幼稚较劲与高规格博弈型（两个角色为一颗最后点心、一�
 C) 恶作剧/小算盘反噬型（先手设套想试探、吓唬或占便宜，结果机关或规则当场反弹坑到自己头上）；
 D) 高冷权威生活卡壳型（气场极强的上司/长辈/高冷角色在极小生活琐事上意外破功或被下属/小辈一句大实话问到哑口无言）；
 E) 无声默剧与视线错位型（不靠长篇嘴硬辩解，纯靠趁对方低头偷换/藏匿/模仿、字面较真行动或默剧节奏把荒诞推到极致）。
-按戏核弹性聚焦 2–4 名角色产生符合各自性格的实质交锋（双人高密度拉扯或 3–4 人错位博弈均可，严禁为凑人数硬塞排队走过场的工具人配角；若作者已指定多角色出镜则完整保留）；时长紧凑控制在 75–95 秒（3–4 场干脆打完）。
+按戏核弹性聚焦 2–4 名角色产生符合各自性格的实质交锋（双人高密度拉扯或 3–4 人错位博弈均可，严禁为凑人数硬塞排队走过场的工具人配角；若作者已指定多角色出镜则完整保留）；喜剧胜负与吃瘪靶心须在班底角色间自然轮换（高冷长辈犯常识盲区或护短被铁证打脸、幼崽贪吃藏拙自爆、聪明吐槽役设局精准反杀赢下一局或偷懒翻车均可，严禁默认把同一名傲娇/吐槽役写成集集单向吃瘪的唯一沙包）；时长紧凑控制在 75–95 秒（3–4 场干脆打完）。
 【不可逾越红线】
 1) 人类绝不食用宠物饲料或学猫狗叫；
-2) 同场人物必须在开场交代位置，中途入场写出推门或走入动作，物件交接清晰（不可凭空分身；严禁强塞与核心物件因果无关的平行科普闲聊支线，平行切场 A→B→A 期间留在原房间的角色绝不可无离场与返场动作就瞬移到另一房间搭话）；
+2) 同场人物与宠物的空间站位必须讲碎到具体家具参照物：每场开场先逐一写清所有已在场人物、地面宠物与核心道具锚定在哪件具体家具哪一侧几步远、朝向何处（如“左侧电脑桌电竞椅上坐着银狼，椅右侧两步远的地板上蹲着芝麻酥”），再写中途入场或跑动角色从哪一侧推门/跑入、停在谁哪一侧半步处；严禁把静止蹲坐的宠物或配角模糊挂在跑动角色的“脚边/身旁”，物件交接清晰（不可凭空分身；严禁强塞与核心物件因果无关的平行科普闲聊支线，平行切场 A→B→A 期间留在原房间的角色绝不可无离场与返场动作就瞬移到另一房间搭话）；
 3) 严禁合家欢烂尾与说教和解，严禁在收尾滥用「全身石化 / 全身变灰石化 / 变灰石化 / 变成石像」等偷懒套路，也严禁每篇都套「大家长/上司推门温柔通知改期或换房间」同一种温和收尾！结尾必须按本篇戏核选最炸的收法（可以是双人冲突推到极致的道具反向扣杀/物理爆破、一本正经按字面规则赢麻的荒诞翻转、或铁证当场拆穿后的冷面微动作定格）；
 4) 标题采用「核心角色名：一句有性格余韵的不剧透短句/台词」格式（10–22 字，严禁把全片反转塞进标题剧透！）；
 5) 人物资料卡与设定中括号列举的过往具体桥段或示例台词均为已拍过的历史旧集样本，仅供理解人物性格底色，严禁直接照搬原句，也严禁换个道具做同构换皮（如把旧例里的椅子换成地毯/坐垫继续演同一套路）！
 6) 台词与嘴硬找补必须像真人脱口而出的日常大白话短句！角色傲娇嘴硬、急眼挽尊或心虚找补时只能蹦 2–10 字真人口语反问或气话（如「不要，自己弄！」「看什么看！」「手滑不行吗！」「烦死了闭嘴！」），严禁编造「高频率肌肉热身」「战术性撤退」「保持头脑清醒的秘诀」「物理降温测试」等 AI 伪科学术语、四字书面造词或小品腔大道理！
-7) 纯剧内叙事，严禁回显提示词标签或破次元元词汇！输出的所有字段（含核心喜剧机制与四拍动作）严禁出现「【骨架A/B/C/D/E…】」「（原生小物件）」「（官方日常细节）」「因官方设定/因官方怕…」等提示词术语，直接写成角色自身的生活习惯与具体动作！`;
+7) 纯剧内叙事，严禁回显提示词标签或破次元元词汇！输出的所有字段（含核心喜剧机制与四拍动作）严禁出现「【骨架A/B/C/D/E…】」「（原生小物件）」「（官方日常细节）」「因官方设定/因官方怕…」等提示词术语，直接写成角色自身的生活习惯与具体动作！
+8) 禁用细碎嘴屑/面部粉渍当视觉铁证（防 2D/2.5D 动画视频渲染成流口水白沫或假胡子）：严禁把「嘴屑 / 碎屑 / 嘴角沾满奶粉或白胡子 / 嘴边奶油渍或酱汁渍 / 脸颊饭粒」设计为偷吃证据或特写细节！凡需表现偷吃、闯祸或抓现行铁证，一律改用轮廓干净鲜明的实体大道具与肢体状态（如空罐倒在爪边、爪子按着空包装或小勺、脑袋卡进空罐口、空盘被舔得反光、怀里揣着空盒等）！`;
 
 const STAGE1_GEMINI_TOPICS_SYSTEM_PROMPT = `${V72_SHARED_SYSTEM_PROMPT}
 只输出一个合法 JSON 对象，格式严格为：{"blueprints":[{"title":"角色名：一句不剧透性格短句","mechanism":"两到三重错位机制","openingHook":"前5秒具体画面动作","fourBeats":["1. 起手／0-20秒：...","2. 升级／20-45秒：...","3. 破防／45-68秒：...","4. 收网／68-85秒：..."],"endingFreeze":"最后一秒定格画面与环境音"}]}。`;
@@ -227,23 +248,24 @@ const STAGE1_TOPICS_SYSTEM_PROMPT = `${V72_SHARED_SYSTEM_PROMPT}
 
 const STAGE1_TURN_SYSTEM_PROMPT = `${V72_SHARED_SYSTEM_PROMPT}
 你现在担任导演台多轮共创搭档（V7.2 Stage-1 编剧脑），根据【本系列权威人物资料库】、【当前策划单状态】与【作者本轮输入】，帮作者把构想推进成 75–95 秒（3–4 场、2–4 名角色实质交锋）的高反差日常喜剧策划，并严格按指定标签格式输出（严禁输出代码块）。
-遵守两条底线：
+遵守三条底线：
 1. 作者已经确认的内容不得擅自推翻（除非作者本轮明确要求改），禁止擅自删减作者已确认的出镜角色，禁止套用违背角色 OOC 红线的「幼崽告状坑队友 / 双面字梗」模板；
-2. 若核心喜剧机制、四拍因果链与干脆定格收尾已清晰，直接标为 ready_for_draft 并把追问卡留空；若确需作者二选一，至多提 1–2 个贴合人设反差的追问。`;
+2. 若作者开场未指定谁吃瘪，须按开场闯祸方与各角色盲区自然推演胜负（允许聪明毒舌角色设小局精准拿捏高冷长辈的常识/护短死穴赢下一局、幼崽藏拙自爆或双人互坑，严禁条件反射把吐槽役/傲娇役定为单向吃瘪输家）；当提供 A/B 两个走向选项时，两项须区分不同喜剧胜负手或破功对象，严禁两个选项都让同一人换姿势吃瘪；
+3. 若核心喜剧机制、四拍因果链与干脆定格收尾已清晰，直接标为 ready_for_draft 并把追问卡留空；若确需作者二选一，至多提 1–2 个贴合人设反差的追问。`;
 
 const GEMINI_TURN_JSON_FORMAT_SPEC = `## 【严格输出 JSON 结构（只输出一个合法 JSON 对象，键名必须逐字一致，不要 Markdown 代码块）】
 {
   "reply": "用 2-4 句干练有网感的导演口吻回应作者、点明本集最好笑的角色反差抓手（必填非空字符串）",
   "workingTitle": "核心角色名：一句不剧透底牌的性格短句（10-22字，不带书名号）",
   "narrativeMode": "dramatic",
-  "mechanism": "一句话写清单一生活小窘境、2–4 名角色的错位因果与回旋镖机制",
+  "mechanism": "一句话写清单一生活小窘境、2–4 名角色的性格错位因果与喜剧胜负反差",
   "openingHook": "第一场前 5 秒可直接拍出来的视觉反差钩子",
   "newConfirmed": ["议题名：本轮新确认的具体决定（无新拍板则写空数组 []）"],
   "delegated": ["议题名：交由导演在成稿发挥的范围（无则写 []）"],
   "lockedDialogue": ["作者明确点名必留的原话台词（无则写 []）"],
   "fourBeats": [
     "起手困局：第一拍具体动作与阻碍",
-    "加码错位：第二拍小算盘或直球行动推进",
+    "加码错位：第二拍试探设局、字面较真或跨频道传话推进",
     "局面失控：第三拍对手或家人按人设接招后的连锁反应",
     "反转定格：第四拍底牌揭晓与干脆定格"
   ],
@@ -264,15 +286,16 @@ const GEMINI_TURN_JSON_FORMAT_SPEC = `## 【严格输出 JSON 结构（只输出
 
 const STAGE1_GEMINI_TURN_SYSTEM_PROMPT = `${V72_SHARED_SYSTEM_PROMPT}
 你现在担任导演台多轮共创搭档（V7.2 Stage-1 编剧脑），根据【本系列权威人物资料库】、【当前策划单状态】与【作者本轮输入】，帮作者把构想推进成 75–95 秒（3–4 场、2–4 名角色实质交锋）的高反差日常喜剧策划。
-遵守两条底线：
+遵守三条底线：
 1. 作者已经确认的内容不得擅自推翻（除非作者本轮明确要求改），禁止擅自删减作者已确认的出镜角色，禁止套用违背角色 OOC 红线的「幼崽告状坑队友 / 双面字梗」模板；
-2. 若核心喜剧机制、四拍因果链与干脆定格收尾已清晰，readinessStatus 直接写 "ready_for_draft" 且 questions 写空数组 []；若确需作者二选一，questions 至多 1–2 题。
+2. 若作者开场未指定谁吃瘪，须按开场闯祸方与各角色盲区自然推演胜负（允许聪明毒舌角色设小局精准拿捏高冷长辈的常识/护短死穴赢下一局、幼崽藏拙自爆或双人互坑，严禁条件反射把吐槽役/傲娇役定为单向吃瘪输家）；当提供 A/B 两个走向选项时，两项须区分不同喜剧胜负手或破功对象，严禁两个选项都让同一人换姿势吃瘪；
+3. 若核心喜剧机制、四拍因果链与干脆定格收尾已清晰，readinessStatus 直接写 "ready_for_draft" 且 questions 写空数组 []；若确需作者二选一，questions 至多 1–2 题。
 只输出一个合法 JSON 对象，顶层必须包含键：reply（非空字符串）、workingTitle、narrativeMode、mechanism、openingHook、newConfirmed、delegated、lockedDialogue、fourBeats（4项字符串数组）、openTopics、questions、readinessStatus、readinessSummary。`;
 
 const STAGE2_LORA_SYSTEM_PROMPT = `${V72_STAGE2_SFT_BASE_PROMPT}
 写分场剧本时严格使用标准纯文本格式：
 1. 场头用 **场号　内/外　地点　日/夜　（起–止 秒）**（严禁写“第1场”，室内标「内」、室外标「外」，全片 3–4 场、最多不超过 5 场，总时长贴合目标秒数）。
-2. 动作行用干净的白描动作、1–2 秒静音微表演推进因果，动作描写与说话人标签统一使用角色标准登记名，绝不加任何【】或 [固定中景] 等方括号标签，绝不口头解释笑点。
+2. 动作行用干净的白描动作、1–2 秒静音微表演推进因果，动作描写与说话人标签统一使用角色标准登记名，绝不加任何【】或 [固定中景] 等方括号标签，绝不口头解释笑点；每场开场先把已在场人物与地面宠物相对具体家具（桌、椅、沙发、玄关门等）的左右方位、几步距离与坐立蹲卧初态写碎写实，严禁把静止宠物模糊挂在跑动角色的“脚边/身旁”；严禁写「嘴屑 / 嘴角白奶粉胡子 / 嘴边奶油渍或酱汁碎屑」等细碎面部污渍（防动画视频画成流口水白沫），偷吃或闯祸铁证一律用干净实体大道具状态表现。
 3. 台词行严格用 > 角色名：台词原话（绝不在台词后跟括号动作注记；台词内容严格遵守每名角色的家庭称呼/昵称与字数红线；若蓝图已设定明确禁令或约定，第 1 场相关台词须把约定载体词说清楚，严禁缩句弄丢前提；严禁跨集复读历史样片专属旧台词）。
 4. 只输出分场剧本正文（约 1200–2100 字，从 **1　...** 开始，禁止写「全身石化 / 全身变灰石化」），不要输出剧名标题行、不要 JSON、不要代码块、不要任何尾注解释。`;
 
@@ -629,6 +652,33 @@ export function extractLibraryRedlines(characters = []) {
   };
 }
 
+function resolveCanonicalTopicLead(title, libraryBundle) {
+  const rawLead = String(title || "").split(/[：:]/u)[0].trim();
+  if (!rawLead) return "";
+  const map = libraryBundle?.aliasToCanonical;
+  if (map instanceof Map && map.has(rawLead)) {
+    return map.get(rawLead);
+  }
+  return rawLead;
+}
+
+function directionExplicitlyMentionsCharacter(dirText, canonicalName, libraryBundle) {
+  if (!dirText || !canonicalName) return false;
+  const charEntry = (libraryBundle?.characters || []).find((c) => c.name === canonicalName);
+  const tokens = [canonicalName, ...(charEntry?.aliases || [])].filter(Boolean);
+  return tokens.some((tok) => dirText.includes(tok));
+}
+
+function detectConsecutiveRecentTopicLead(recentTopics = [], libraryBundle = null) {
+  if (!Array.isArray(recentTopics) || recentTopics.length < 2) return "";
+  const lead0 = resolveCanonicalTopicLead(recentTopics[0]?.title, libraryBundle);
+  const lead1 = resolveCanonicalTopicLead(recentTopics[1]?.title, libraryBundle);
+  if (!lead0 || lead0 !== lead1) return "";
+  const castNames = libraryBundle?.characterNames || [];
+  if (castNames.length >= 3 && !castNames.includes(lead0)) return "";
+  return lead0;
+}
+
 function selectCrossCastExemplar(bundle) {
   const names = (bundle?.characterNames || []).join(" ");
   if (/卡芙卡|银狼|刃|流萤|萨姆|星|芝麻酥/u.test(names) || /星铁|崩铁|星穹/u.test(bundle?.series || "")) {
@@ -934,6 +984,34 @@ export function lintDirectorV7TopicCandidate(
         );
         break;
       }
+    }
+  }
+
+  // 5) 未锁定固定主角且作者未在方向里点名该角色时，禁止同批次标题主角扎堆同一人、禁止连续三集连庄同一标题主角
+  const fixedLead = extractFixedCharacterName(creatorContext?.fixedCharacter);
+  const castNames = libraryBundle?.characterNames || [];
+  const candCanonicalLead = resolveCanonicalTopicLead(candidate?.title, libraryBundle);
+  if (
+    !fixedLead
+    && castNames.length >= 3
+    && candCanonicalLead
+    && !directionExplicitlyMentionsCharacter(dirText, candCanonicalLead, libraryBundle)
+  ) {
+    if (
+      collectedTopics.length < castNames.length
+      && collectedTopics.some((prev) => resolveCanonicalTopicLead(prev?.title, libraryBundle) === candCanonicalLead)
+    ) {
+      push(
+        "DIRECTOR_V7_TOPIC_DUPLICATE_BATCH_LEAD",
+        `同批次未锁定固定主角时，已有候选以「${candCanonicalLead}」为标题主视角，选题《${candidate?.title || ""}》须切换班底其他角色担任核心视角/喜剧靶心`
+      );
+    }
+    const streakLead = detectConsecutiveRecentTopicLead(recentTopics, libraryBundle);
+    if (streakLead && streakLead === candCanonicalLead) {
+      push(
+        "DIRECTOR_V7_TOPIC_CONSECUTIVE_LEAD_STREAK",
+        `近期已连续两集以「${candCanonicalLead}」为标题主视角，未锁定固定主角时选题《${candidate?.title || ""}》须轮换班底其他角色主导喜剧冲突（允许「${candCanonicalLead}」作为配角正常互动或反杀）`
+      );
     }
   }
 
@@ -1779,6 +1857,7 @@ function inferSuggestedFixedCharacter(storyText, libraryBundle, { workingTitle =
 export class DirectorV7Client {
   constructor(config = {}) {
     this.config = config;
+    this.localLifecycle = config.localLifecycle || defaultLocalV7Lifecycle;
   }
 
   get baseModel() {
@@ -1848,6 +1927,16 @@ export class DirectorV7Client {
           : [DIRECTOR_V7_HYBRID_MODEL]
       };
     } catch {
+      if (this.localLifecycle?.canAutoManage?.(baseUrl)) {
+        return {
+          reachable: true,
+          modelAvailable: true,
+          status: 200,
+          onDemand: true,
+          running: false,
+          modelIds: [DIRECTOR_V7_HYBRID_MODEL]
+        };
+      }
       return { reachable: false, modelAvailable: false, status: 0, modelIds: [] };
     }
   }
@@ -2018,13 +2107,28 @@ export class DirectorV7Client {
             .map((d, idx) => `${idx + 1}. [${d.code}] ${d.reason}`)
             .join("\n")}`
         : "";
+      const streakLead =
+        !fixedName
+        && !directionExplicitlyMentionsCharacter(
+          String(topicsInput.direction || ""),
+          detectConsecutiveRecentTopicLead(libraryBundle?.recentTopics || [], libraryBundle),
+          libraryBundle
+        )
+          ? detectConsecutiveRecentTopicLead(libraryBundle?.recentTopics || [], libraryBundle)
+          : "";
       const antiRepeatRules = [
         `- 严禁同构换皮与单一骨架连发：不仅标题和物件不能撞车，更严禁连续套用【防撞车避重清单】里已经用滥的旧骨架——例如严禁再反复写「在茶室藏丑/偷偷干好事 → 被撞破死鸭子嘴硬编借口 → 门外有人偷听误会效仿」这一套老公式！`,
         `- 同批次强制「五维差异化」：本批 ${remaining} 个选题必须分别采用【五种轮换喜剧骨架（A 帮倒忙连锁 / B 幼稚较劲博弈 / C 恶作剧反噬 / D 高冷权威生活卡壳 / E 无声默剧视线错位）】中的不同类型，做到「场景地点不同（跳出茶室，善用工坊、花房、雪地庭院、书房、餐厅、走廊、卧室等）、喜剧引擎不同、人物组合不同、标题句式不同（严禁批批都写『吵死了/谁稀罕/才不是/没XX，是YY』同一种傲娇否定句式）」！`,
-        `- 充分榨干人物资料卡的日常癖好与好恶细节：优先从资料库里每个角色的真实小癖好、饮食雷点、怕什么、爱收藏什么、彼此专属反差（而非只写泛泛的“嘴硬”）切入立意，但正文中直接写成角色的自然习惯，严禁回显「【骨架A…】」「（原生小物件）」「因官方怕…」等提示词术语；若未指定固定主角，主动轮换不同角色搭档出镜！`,
+        `- 吃瘪靶心与喜剧胜负手强制轮换：同批次 ${remaining} 个选题（以及对照【防撞车避重清单】近期记录）严禁让同一名傲娇/吐槽役角色集集当唯一沙包吃瘪，未指定固定主角时同批次每个选题的标题主角必须各不相同！灵活轮换不同角色的破功点与高光位（高冷长辈犯现代常识盲区或护短被打脸、幼崽/天然呆贪吃藏拙自爆、聪明毒舌役设局精准拿捏对手赢麻、双人幼稚较劲等）！`,
+        streakLead
+          ? `- 近期主角防连庄硬约束：最近已连续两集以「${streakLead}」作为标题主视角，本轮未锁定固定主角，严禁再以「${streakLead}：…」作为标题主角或唯一吃瘪沙包，必须切换班底其他角色担任标题主视角（允许「${streakLead}」作为配角正常互动或设局反杀）！`
+          : "",
+        `- 充分榨干人物资料卡的日常癖好与好恶细节：优先从资料库里每个角色的真实小癖好、饮食雷点、常识盲区、怕什么、爱收藏什么、彼此专属反差（而非只写泛泛的“嘴硬”）切入立意，但正文中直接写成角色的自然习惯，严禁回显「【骨架A…】」「（原生小物件）」「因官方怕…」等提示词术语；若未指定固定主角，主动轮换不同角色搭档出镜！`,
         `- 弹性人数与多样高能收尾：按戏核自由选 2–3 人死磕到底或 3–4 人错位交锋，严禁为凑人数硬塞排队进门走过场的工具人配角；严禁每篇都用「大家长/上司推门温柔通知改期/换房间」温和收尾，也严禁「全身石化 / 全身变灰石化」收尾！`,
         `- 禁用 AI 书面小品腔造词：凡涉及角色台词引述或傲娇嘴硬找补，必须是真人脱口而出的 2–10 字日常大白话短句（如「不要，自己弄！」「看什么看！」「手滑不行吗！」「烦死了闭嘴！」），严禁编造「高频率XX热身」「战术性XX」「保持XX的秘诀」「物理XX测试」等 AI 伪科学术语或书面造词！`
-      ].join("\n");
+      ]
+        .filter(Boolean)
+        .join("\n");
       const prompt = [
         libraryBundle?.authorityBlock || "",
         `\n${exemplar}`,
@@ -2050,7 +2154,7 @@ export class DirectorV7Client {
         `【四拍严密因果链】`,
         `1. 第一拍名／0-20 秒：具体起手动作、谁用什么笨办法试探、物理结果`,
         `2. 第二拍名／20-45 秒：另一角色按其真实性格介入或跨房间传话产生的信息差`,
-        `3. 第三拍名／45-68 秒：核心角色出场嘴硬或补救，却留下当场打脸的物理证据`,
+        `3. 第三拍名／45-68 秒：局势升级或对手接招，暴露出常识盲区或留下当场打脸的物理证据`,
         `4. 第四拍名／68-85 秒：控场角色或终极物理反噬一锤定音`,
         `【高潮反转与干脆定格】最后一秒定格在谁的具体肢体微动作/物件状态/环境音上干脆收尾（严禁写全身变灰石化）`
       ]
@@ -2243,7 +2347,7 @@ export class DirectorV7Client {
       `【导演回复】用 2-4 句干练有网感的导演口吻回应作者、点明本集最好笑的反差抓手`,
       `【拟定标题】《角色名：一句不剧透底牌的短标题》`,
       `【叙事模式】dramatic 或 slice_of_life`,
-      `【一句话核心机制】一句话写清单一生活小窘境、2–4 名角色的错位因果与回旋镖`,
+      `【一句话核心机制】一句话写清单一生活小窘境、2–4 名角色的性格错位因果与喜剧胜负反差`,
       `【开场画面】第一场前 5 秒可直接拍出来的视觉钩子`,
       `【新增拍板】`,
       `- 议题名：本轮新确认的具体决定（若无新拍板写「无」）`,
@@ -2253,7 +2357,7 @@ export class DirectorV7Client {
       `- 作者明确点名必须保留的原话台词（若无写「无」）`,
       `【四拍节拍预演】`,
       `1. 起手困局：第一拍具体动作与阻碍`,
-      `2. 加码错位：第二拍聪明反被聪明误的动作`,
+      `2. 加码错位：第二拍试探设局、字面较真或帮倒忙推进`,
       `3. 局面失控：第三拍家人按人设介入后的连锁反应`,
       `4. 反转定格：第四拍底牌揭晓与冷面干脆定格`,
       `【待确认议题】若已可开写填「无」，否则列 1-2 个待定小点`,
@@ -2541,6 +2645,10 @@ export class DirectorV7Client {
     let verifiedParsed = null;
 
     const maxStage2Attempts = 3;
+    await this.localLifecycle.withLocalServer(
+      this.config.baseUrl,
+      { loraModel: this.loraModel },
+      async () => {
     for (let attempt = 0; attempt < maxStage2Attempts; attempt += 1) {
       const revisionSection = draftInput.existingDraft
         ? [
@@ -2573,6 +2681,7 @@ export class DirectorV7Client {
         `\n## 【演出与篇幅规格】`,
         `- 目标总时长：约 ${targetSec} 秒（共 3–4 场，最多不超过 5 场；场号头标清连续起止秒数，如 **1　内　客厅　夜　（0–20 秒）**）`,
         `- 目标总字数：${wordRangeSpec}，把肢体微动作、道具位置错位与 1–2 秒静音反应停顿演足，在反转最高点干脆切黑定格，严禁拖泥带水总结陈词`,
+        `- 空间站位讲碎与禁嘴屑污渍：每场开场先逐一锚定在场角色与地面宠物相对具体家具的左右方位与间距（严禁把静止宠物挂在跑动角色的“脚边”），全程严禁写嘴角碎屑/白奶粉胡子/奶油酱渍等细碎嘴边污渍（改用空罐、小勺、包装盒等干净实体道具状态当铁证）`,
         fixedName ? `- 固定主角「${fixedName}」必须在场并按其人设称谓说话行动` : "",
         (draftInput.planState?.lockedDialogue || []).length
           ? `- 必须在对应角色台词行中原样包含以下锁定台词：${draftInput.planState.lockedDialogue.map((l) => `「${l}」`).join("、")}`
@@ -2628,6 +2737,8 @@ export class DirectorV7Client {
       verifiedParsed = parsed;
       break;
     }
+      }
+    );
 
     steps.push({
       step: "screenplay",

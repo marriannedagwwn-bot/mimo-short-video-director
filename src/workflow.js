@@ -1371,18 +1371,192 @@ export class WorkflowService {
       const v7Settings = this.resolveStage(STORY_PLANNER_STAGE, request);
       if (v7Settings.provider === DIRECTOR_V7_PROVIDER) {
         const label = stageLabel(STORY_PLANNER_STAGE);
-        this.assertStageClient(v7Settings, label);
-        const isHybrid = v7Settings.model === DIRECTOR_V7_HYBRID_MODEL;
-        const geminiStage1 = isHybrid ? this._resolveGeminiForHybrid() : null;
-        if (draftInput.media.length > 0) {
-          throw new InputError(`${label}已附带图片或视频参考，但云端 A100 V7 台本微调脑仅接收结构化蓝图与纯文本；请先在对话轮由 Gemini 4 吸收附件为策划决定后再生成成稿。`);
-        }
         const libraryBundle = buildDirectorV7LibraryBundle({
           library: this.directorPlanLibrary,
           series,
           creatorContext: draftInput.creatorContext,
           control
         });
+        // 局部精修（已有成稿 + 修改意见）直走纯云端导演模型（如 Gemini 4），不再唤醒本地 14B 小模型
+        const isPureCloudRevision = Boolean(
+          String(draftInput.revisionInstruction || "").trim()
+          && String(draftInput.existingDraft?.storyText || "").trim()
+        );
+        if (isPureCloudRevision) {
+          const reviewStage = this._resolveStoryPlannerReviewStage(request);
+          const context = this.storyLibraryContext(series, draftInput, request, control);
+          const combinedMedia = [...draftInput.media, ...(context?.media || [])];
+          const recentDraftBriefs = this._recentDraftStyleBriefs(libraryBundle.series || series);
+          const existingDraftSnapshot = {
+            title: draftInput.existingDraft.title || draftInput.planState?.workingTitle || "",
+            storyText: draftInput.existingDraft.storyText,
+            estimatedSeconds: draftInput.existingDraft.estimatedSeconds || 60,
+            suggestedFixedCharacter: draftInput.existingDraft.suggestedFixedCharacter || "",
+            suggestedVertical: draftInput.existingDraft.suggestedVertical || "",
+            dialogueLines: structuredClone(draftInput.existingDraft.dialogueLines || []),
+            aiFilledDetails: [...(draftInput.existingDraft.aiFilledDetails || [])],
+            notes: [...(draftInput.existingDraft.notes || [])]
+          };
+          if (draftInput.enableFinalReview) {
+            const { data: polishedDraft, metadata: polishMeta } = await this._runStoryPlannerJson({
+              input: request,
+              stage: reviewStage,
+              media: combinedMedia,
+              planSession,
+              systemPrompt: DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT,
+              prompt: directorPlanDraftPolishPrompt({
+                creatorContext: draftInput.creatorContext,
+                planState: draftInput.planState,
+                draftFormat: draftInput.draftFormat,
+                initialDraft: existingDraftSnapshot,
+                revisionInstruction: draftInput.revisionInstruction,
+                media: draftInput.media,
+                styleBible: context?.styleBible || libraryBundle.styleBible || null,
+                recentDraftBriefs
+              }) + (context?.prompt || ""),
+              retryPromptBuilder: directorPlanDraftPolishRetryPrompt,
+              responseSchema: {
+                name: DIRECTOR_PLAN_DRAFT_POLISH_MODEL_SCHEMA_NAME,
+                schema: withMemeUses(directorPlanDraftPolishModelSchema(), context?.memeCandidates)
+              },
+              validate: (candidate) => {
+                const options = {
+                  creatorContext: draftInput.creatorContext,
+                  planState: draftInput.planState,
+                  initialDraft: existingDraftSnapshot
+                };
+                const { memeUses, ...base } = candidate || {};
+                const result = !context
+                  ? ensureDirectorPlanDraftPolishContract(candidate, options)
+                  : ensureDirectorPlanDraftPolishContract(base, options);
+                if (draftInput.draftFormat !== "prose") {
+                  const { issues } = lintDirectorV7Script(result.storyText, {
+                    libraryBundle,
+                    creatorContext: draftInput.creatorContext,
+                    planState: draftInput.planState
+                  });
+                  if (issues.length) {
+                    throw new OutputContractError("导演局部精修触碰角色设定或分场红线", issues);
+                  }
+                }
+                if (!context) {
+                  return {
+                    ...result,
+                    ...(libraryBundle.series ? {
+                      libraryRefs: libraryBundle.refs,
+                      memeCandidateCount: libraryBundle.memes.length,
+                      ...(libraryBundle.styleBible ? { styleBible: libraryBundle.styleBible } : {})
+                    } : {})
+                  };
+                }
+                const uses = usedMemeRefs(memeUses, context.memeCandidates, [result.storyText]);
+                return {
+                  ...result,
+                  libraryRefs: [...context.refs, ...uses],
+                  memeCandidateCount: context.memeCandidates.length,
+                  ...(context.styleBible ? { styleBible: context.styleBible } : {})
+                };
+              },
+              mockResult: () => mockDirectorPlanDraftPolish(existingDraftSnapshot)
+            });
+            const polishStage = polishMeta?.[reviewStage] || {};
+            if (libraryBundle.series && this.directorPlanLibrary) {
+              this.directorPlanLibrary.recordTopicHistory(libraryBundle.series, [{
+                title: polishedDraft.title,
+                tagline: this._formatDraftHistoryTagline(draftInput, polishedDraft)
+              }], { source: "draft" });
+            }
+            return {
+              draft: { ...polishedDraft, initialDraft: existingDraftSnapshot },
+              metadata: {
+                [STORY_PLANNER_STAGE]: {
+                  provider: polishStage.provider || "",
+                  model: polishStage.model || "",
+                  providerCalls: polishStage.providerCalls || 0,
+                  rejections: polishStage.rejections || [],
+                  steps: [{
+                    step: "finalReview",
+                    provider: polishStage.provider || "",
+                    model: polishStage.model || "",
+                    providerCalls: polishStage.providerCalls || 0,
+                    rejections: polishStage.rejections || []
+                  }]
+                },
+                ...(reviewStage !== STORY_PLANNER_STAGE ? { [STORY_PLANNER_REVIEW_STAGE]: polishStage } : {})
+              }
+            };
+          }
+          const { data: revisedDraft, metadata: reviseMeta } = await this._runStoryPlannerJson({
+            input: request,
+            stage: reviewStage,
+            media: combinedMedia,
+            planSession,
+            prompt: directorPlanDraftPrompt({
+              ...draftInput,
+              styleBible: context?.styleBible || libraryBundle.styleBible || null
+            }) + (context?.prompt || ""),
+            retryPromptBuilder: directorPlanDraftRetryPrompt,
+            responseSchema: {
+              name: DIRECTOR_PLAN_DRAFT_MODEL_SCHEMA_NAME,
+              schema: withMemeUses(directorPlanDraftModelSchema(), context?.memeCandidates)
+            },
+            validate: (candidate) => {
+              const options = { creatorContext: draftInput.creatorContext, planState: draftInput.planState };
+              const { memeUses, ...base } = candidate || {};
+              const result = !context
+                ? ensureDirectorPlanDraftContract(candidate, options)
+                : ensureDirectorPlanDraftContract(base, options);
+              if (draftInput.draftFormat !== "prose") {
+                const { issues } = lintDirectorV7Script(result.storyText, {
+                  libraryBundle,
+                  creatorContext: draftInput.creatorContext,
+                  planState: draftInput.planState
+                });
+                if (issues.length) {
+                  throw new OutputContractError("导演局部精修触碰角色设定或分场红线", issues);
+                }
+              }
+              if (!context) {
+                return {
+                  ...result,
+                  ...(libraryBundle.series ? {
+                    libraryRefs: libraryBundle.refs,
+                    memeCandidateCount: libraryBundle.memes.length,
+                    ...(libraryBundle.styleBible ? { styleBible: libraryBundle.styleBible } : {})
+                  } : {})
+                };
+              }
+              const uses = usedMemeRefs(memeUses, context.memeCandidates, [result.storyText]);
+              return {
+                ...result,
+                libraryRefs: [...context.refs, ...uses],
+                memeCandidateCount: context.memeCandidates.length,
+                ...(context.styleBible ? { styleBible: context.styleBible } : {})
+              };
+            },
+            mockResult: () => mockDirectorPlanDraft(draftInput)
+          });
+          const reviseStage = reviseMeta?.[reviewStage] || {};
+          if (libraryBundle.series && this.directorPlanLibrary) {
+            this.directorPlanLibrary.recordTopicHistory(libraryBundle.series, [{
+              title: revisedDraft.title,
+              tagline: this._formatDraftHistoryTagline(draftInput, revisedDraft)
+            }], { source: "draft" });
+          }
+          return {
+            draft: revisedDraft,
+            metadata: {
+              [STORY_PLANNER_STAGE]: reviseStage,
+              ...(reviewStage !== STORY_PLANNER_STAGE ? { [STORY_PLANNER_REVIEW_STAGE]: reviseStage } : {})
+            }
+          };
+        }
+        this.assertStageClient(v7Settings, label);
+        const isHybrid = v7Settings.model === DIRECTOR_V7_HYBRID_MODEL;
+        const geminiStage1 = isHybrid ? this._resolveGeminiForHybrid() : null;
+        if (draftInput.media.length > 0) {
+          throw new InputError(`${label}已附带图片或视频参考，但云端 A100 V7 台本微调脑仅接收结构化蓝图与纯文本；请先在对话轮由 Gemini 4 吸收附件为策划决定后再生成成稿。`);
+        }
         const v7Result = await v7Settings.client.createDraft({
           draftInput,
           libraryBundle,

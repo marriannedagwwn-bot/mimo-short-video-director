@@ -1986,3 +1986,388 @@ test("replays 2026-12-16 11-character Genshin Stage-2 context overflow (7380+812
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("replays 2026-12-16 single-victim Silver Wolf / Sandrone streak samples and preserves locked-protagonist valid counterexamples", async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "director-v7-victim-rotation-"));
+  const library = seedStarRailLibrary(tmpDir);
+  // 写入与 2026-12-16 真实 topic_history [255, 256] 一致的连续两集「银狼：...」历史记录
+  library.recordTopicHistory("星铁", [
+    {
+      title: "银狼：一罐奶粉而已，至于让我掏钱吗？",
+      tagline: "芝麻酥偷吃光奶粉罐，银狼与星找刃算账，拿空罐试探护短猫奴。",
+      source: "draft"
+    },
+    {
+      title: "银狼：点刀哥，这笔账你认不认？",
+      tagline: "银狼把空奶粉罐摆在芝麻酥面前，诱使嘴硬护猫的刃当场破功买单。",
+      source: "draft"
+    }
+  ]);
+
+  let topicCallCount = 0;
+  const capturedTopicPrompts = [];
+  const capturedTurnCalls = [];
+
+  const mockGemini = {
+    async generateJson(opts) {
+      if (opts.responseSchema?.name === "director_v7_stage1_turn") {
+        capturedTurnCalls.push(opts);
+        return {
+          reply: "这组开场是芝麻酥闯祸，完全不必让银狼吃瘪！咱们直接让银狼用空奶粉罐设局精准拿捏刃的数码与护猫盲区，让冷面刀哥当场破功掏钱。",
+          workingTitle: "刃：这罐子口太小，它钻不进去",
+          narrativeMode: "dramatic",
+          mechanism: "芝麻酥偷舔光奶粉，银狼设小局引诱护短的刃立下『猫脸根本塞不进罐口』的死Flag，结果肥猫闻味当场钻罐打脸亲爹。",
+          openingHook: "银狼戴耳机打BOSS，星抱底朝天空奶粉罐跑来，脚边芝麻酥顶着一圈白奶粉胡子淡定舔爪。",
+          newConfirmed: ["喜剧胜负手：银狼与星联手设局拿捏刃的护短死穴，刃冷汗破功买单"],
+          delegated: [],
+          lockedDialogue: [],
+          fourBeats: [
+            "起手困局：星抱空奶粉罐找银狼告状，揭出芝麻酥偷吃光整罐奶粉",
+            "加码错位：刃回家冷脸护短，看着窄口铁罐坚称芝麻酥脸大钻不进去",
+            "局面失控：银狼往空罐底弹了一指甲盖残粉，芝麻酥一头扎进罐口拔不出来",
+            "反转定格：银狼举手机拍下猫顶铁罐特写，刃黑脸默默扫码下单两罐新奶粉"
+          ],
+          openTopics: [],
+          questions: [],
+          readinessStatus: "ready_for_draft",
+          readinessSummary: "银狼设局反杀护短二舅的四拍闭环已就绪"
+        };
+      }
+
+      topicCallCount += 1;
+      capturedTopicPrompts.push(opts.prompt);
+      if (topicCallCount === 1) {
+        // 第 1 轮回放 2026-12-16 真实扎堆失败形态：未锁主角却继续连庄「银狼：...」，且同批次两条都押同一主角
+        return {
+          blueprints: [
+            {
+              title: "银狼：手柄按键粘住，绝对不是我干的",
+              mechanism: "银狼偷喝果汁溅进手柄缝隙导致连招失灵，想甩锅给路过的星却越擦越粘。",
+              openingHook: "游戏角色在屏幕里原地狂跳，银狼死命抠着粘糊糊的 A 键。",
+              fourBeats: [
+                "1. 起手／0-20秒：银狼趁没人把粘手的手柄塞到星怀里假装借她玩。",
+                "2. 升级／20-45秒：星双手沾满草莓糖浆根本没碰按键，举着小手找流萤擦手。",
+                "3. 破防／45-68秒：银狼桌角藏着的半盒橙汁被芝麻酥尾巴扫倒流满键盘垫。",
+                "4. 收网／68-85秒：卡芙卡路过收走备用手柄，留下一包湿巾。"
+              ],
+              endingFreeze: "银狼捏着一张湿巾僵在粘住的键盘前，耳机里传来团灭音效干脆定格。"
+            },
+            {
+              title: "刃：这台吹风机，风力还行",
+              mechanism: "刃洗完猫找不到吹风机，把银狼刚拆封的旗舰显卡风扇接上电源当大号暖风机给芝麻酥吹毛。",
+              openingHook: "餐桌上三风扇显卡嗡嗡满载旋转，刃冷着脸抱猫凑在散热鳍片前试风温。",
+              fourBeats: [
+                "1. 起手／0-20秒：刃嫌普通吹风机太吵惊猫，看中书房桌上带三个大风扇的金属方块。",
+                "2. 升级／20-45秒：星蹲在旁边好奇问是不是新烤炉，刃淡定回答是静音烘干器。",
+                "3. 破防／45-68秒：银狼拎着机箱螺丝刀兴冲冲跑出来找显卡，一眼看见猫毛糊满散热片。",
+                "4. 收网／68-85秒：银狼举起显卡包装盒上的五位数价签怼到刃眼前，刃捏梳子的手微顿冒汗。"
+              ],
+              endingFreeze: "刃冷脸把自己的黑卡默默推过桌面，芝麻酥对着显卡风扇打了个喷嚏定格。"
+            }
+          ]
+        };
+      }
+      // 第 2 轮根据防连庄反馈切换为「刃」+「星」双不同主角轮换
+      return {
+        blueprints: [
+          {
+            title: "刃：这台吹风机，风力还行",
+            mechanism: "刃洗完猫找不到吹风机，把银狼刚拆封的旗舰显卡当成静音烘干器给芝麻酥吹毛，被价签当场处刑。",
+            openingHook: "餐桌上三风扇显卡嗡嗡旋转，刃冷脸抱猫凑在散热鳍片前试风温。",
+            fourBeats: [
+              "1. 起手／0-20秒：刃嫌普通吹风机吵，看中桌上带三个大风扇的金属方块拿去吹猫。",
+              "2. 升级／20-45秒：星蹲在旁边问是不是新风扇，刃淡定点头称风很柔和。",
+              "3. 破防／45-68秒：银狼拎螺丝刀出来找显卡，看见猫毛飘进散热鳍片当场举起价签拆台。",
+              "4. 收网／68-85秒：刃盯着五位数价签沉默两秒，默默掏出工资卡赔付。"
+            ],
+            endingFreeze: "刃捏着猫梳的手指微顿滑落一滴冷汗，银狼收走工资卡比了个耶干脆定格。"
+          },
+          {
+            title: "星：空盒子是自己跑到床底下的！",
+            mechanism: "星午睡前偷吃光流萤留的草莓蛋糕卷，把沾满奶油的空盒塞进床底，却被闻味钻床底卡住屁股的芝麻酥拖出来公开处刑。",
+            openingHook: "星嘴角沾着一点白奶油躺在小床上闭眼装睡，小脚丫心虚地把纸盒往床底踢。",
+            fourBeats: [
+              "1. 起手／0-20秒：星把空蛋糕盒踢进床底深处，拉起小幽灵睡衣帽子假装熟睡。",
+              "2. 升级／20-45秒：流萤推门进来找点心盒，轻声问阿星有没有看见草莓卷。",
+              "3. 破防／45-68秒：床底突然传出沉闷喵呜，芝麻酥追着奶油味钻进去后圆肚皮卡在床沿。",
+              "4. 收网／68-85秒：刃弯腰把猫抄出来，芝麻酥爪子上正死死勾着那只写着星名字贴纸的空盒。"
+            ],
+            endingFreeze: "星双手捂住嘴角白奶油从帽檐下露出圆溜溜大眼睛，流萤憋笑递来纸巾定格。"
+          }
+        ]
+      };
+    }
+  };
+
+  try {
+    const bundle = buildDirectorV7LibraryBundle({ library, series: "星铁" });
+
+    // 1) 回放同批次双「银狼/阿狼：...」或双「桑多涅：...」扎堆样本 + 连续两集连庄样本：未锁主角时精确命中两条轮换规则
+    const streakIssues = lintDirectorV7TopicCandidate(
+      {
+        title: "银狼：手柄按键粘住，绝对不是我干的",
+        tagline: "银狼偷喝果汁溅进手柄缝隙导致连招失灵",
+        endingTwist: "银狼捏着湿巾僵在键盘前"
+      },
+      {
+        recentTopics: bundle.recentTopics,
+        collectedTopics: [{ title: "阿狼：这局网卡了不算数", tagline: "银狼打排位连败找借口" }],
+        libraryBundle: bundle,
+        creatorContext: { fixedCharacter: "" }
+      }
+    );
+    assert.ok(streakIssues.some((i) => i.code === "DIRECTOR_V7_TOPIC_DUPLICATE_BATCH_LEAD"));
+    assert.ok(streakIssues.some((i) => i.code === "DIRECTOR_V7_TOPIC_CONSECUTIVE_LEAD_STREAK"));
+
+    // 2) 合法反例 A：作者显式锁定固定主角「银狼」时，绝不误杀同批次或连庄的「银狼：...」候选
+    const lockedCounterexampleIssues = lintDirectorV7TopicCandidate(
+      {
+        title: "银狼：手柄按键粘住，绝对不是我干的",
+        tagline: "银狼偷喝果汁溅进手柄缝隙导致连招失灵",
+        endingTwist: "银狼捏着湿巾僵在键盘前"
+      },
+      {
+        recentTopics: bundle.recentTopics,
+        collectedTopics: [{ title: "银狼：这局网卡了不算数", tagline: "银狼打排位连败找借口" }],
+        libraryBundle: bundle,
+        creatorContext: { fixedCharacter: "银狼，星核猎手黑客少女" }
+      }
+    );
+    assert.deepEqual(lockedCounterexampleIssues, [], "Explicitly locked fixedCharacter must never be blocked by rotation");
+
+    // 3) 合法反例 B：未锁 fixedCharacter 但作者在本轮 direction 里明确点名「小姨/银狼」时，同样绝不误杀
+    const directedCounterexampleIssues = lintDirectorV7TopicCandidate(
+      {
+        title: "银狼：手柄按键粘住，绝对不是我干的",
+        tagline: "银狼偷喝果汁溅进手柄缝隙导致连招失灵",
+        endingTwist: "银狼捏着湿巾僵在键盘前"
+      },
+      {
+        recentTopics: bundle.recentTopics,
+        collectedTopics: [{ title: "银狼：这局网卡了不算数", tagline: "银狼打排位连败找借口" }],
+        libraryBundle: bundle,
+        creatorContext: { fixedCharacter: "" },
+        direction: "写两个阿狼打游戏翻车的日常"
+      }
+    );
+    assert.deepEqual(directedCounterexampleIssues, [], "Explicit character mention in direction must bypass rotation lint");
+
+    // 4) 从 WorkflowService.createDirectorPlanTopics 与 createDirectorPlanTurn 实际入口核验
+    const workflow = new WorkflowService({
+      clients: {
+        Gemini: mockGemini,
+        DirectorV7: new DirectorV7Client({ model: DIRECTOR_V7_HYBRID_MODEL })
+      },
+      directorPlanLibrary: library,
+      stageDefaults: {
+        storyPlanner: { provider: DIRECTOR_V7_PROVIDER, model: DIRECTOR_V7_HYBRID_MODEL, maxCompletionTokens: 16384 }
+      }
+    });
+
+    const topicsRes = await workflow.createDirectorPlanTopics({
+      series: "星铁",
+      count: 2,
+      enableTopicReview: false,
+      creatorContext: { fixedCharacter: "", vertical: "星铁日常轻喜剧" }
+    });
+    assert.equal(topicCallCount, 2, "Should reject 3rd consecutive Silver Wolf lead on call 1 and rotate on call 2");
+    assert.match(capturedTopicPrompts[0], /近期主角防连庄硬约束：最近已连续两集以「银狼」作为标题主视角/u);
+    assert.match(capturedTopicPrompts[0], /示范 B · 高冷长辈现代常识盲区破功/u);
+    assert.equal(topicsRes.topics.length, 2);
+    assert.deepEqual(
+      topicsRes.topics.map((t) => t.title.split("：")[0]),
+      ["刃", "星"]
+    );
+
+    // 回放 plan-msg-63 开场共创入口：提示词不再硬塞「回旋镖机制 / 聪明反被聪明误」单向输家槽位，明确要求按闯祸方与角色盲区自然推演胜负
+    const turnRes = await workflow.createDirectorPlanTurn({
+      series: "星铁",
+      creatorContext: { fixedCharacter: "", vertical: "星铁日常轻喜剧" },
+      planState: {
+        schemaVersion: "story_plan_state/1.0",
+        workingTitle: "",
+        narrativeMode: "",
+        premise: "",
+        openingPremises: [],
+        confirmed: [],
+        delegated: [],
+        lockedDialogue: [],
+        openTopics: [],
+        beatPreview: []
+      },
+      history: [],
+      userInput: {
+        freeText:
+          "银狼正在电脑桌前打游戏，星宝过来找银狼问：“小姨，二舅他们呢”银狼回：“他们出去啦？怎么了？”星回：“家里奶粉没啦”银狼：“你是猪吗？怎么跟芝麻酥一样能吃”星回：“才不是，都被芝麻酥吃完啦。”",
+        answers: []
+      }
+    });
+    assert.equal(capturedTurnCalls.length, 1);
+    assert.match(capturedTurnCalls[0].systemPrompt, /严禁条件反射把吐槽役\/傲娇役定为单向吃瘪输家/u);
+    assert.match(capturedTurnCalls[0].systemPrompt, /禁用细碎嘴屑\/面部粉渍当视觉铁证/u);
+    assert.match(capturedTurnCalls[0].systemPrompt, /严禁把静止蹲坐的宠物或配角模糊挂在跑动角色的“脚边\/身旁”/u);
+    assert.doesNotMatch(capturedTurnCalls[0].prompt, /回旋镖机制/u);
+    assert.equal(turnRes.planTurn.planState.workingTitle, "刃：这罐子口太小，它钻不进去");
+  } finally {
+    library.db?.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("本地小模型按需拉起用完即关，健康检查不误唤醒，且局部精修直走纯 Gemini 零小模型调用", async () => {
+  const { EventEmitter } = await import("node:events");
+  const { createLocalV7Lifecycle } = await import("../src/local-v7-lifecycle.js");
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "director-v7-ondemand-"));
+  const library = seedStarRailLibrary(tmpDir);
+
+  let spawned = 0;
+  let killed = 0;
+  let fakeUp = false;
+  const lifecycle = createLocalV7Lifecycle({
+    env: { LOCAL_V7_PORT: "8081" },
+    runtimeDir: tmpDir,
+    allowInTest: true,
+    pollIntervalMs: 5,
+    readyTimeoutMs: 2000,
+    resolveBinary: () => "/fake/llama-server",
+    resolveModel: () => "/fake/qwen3-14b-v7-stage2-Q4_K_M.gguf",
+    fetchImpl: async () => ({ ok: fakeUp }),
+    spawnImpl: () => {
+      spawned += 1;
+      const child = new EventEmitter();
+      child.pid = 42424;
+      child.exitCode = null;
+      child.killed = false;
+      child.kill = () => {
+        killed += 1;
+        child.killed = true;
+        child.exitCode = 0;
+        fakeUp = false;
+        queueMicrotask(() => child.emit("exit", 0, "SIGTERM"));
+      };
+      setTimeout(() => { fakeUp = true; }, 10);
+      return child;
+    }
+  });
+
+  try {
+    // 1. checkHealth 在本地服务未启动时返回 onDemand=true 且不触发 spawn
+    const v7Client = new DirectorV7Client({
+      baseUrl: "http://127.0.0.1:8081/v1",
+      model: DIRECTOR_V7_HYBRID_MODEL,
+      loraModel: "qwen4-director-v7-lora",
+      localLifecycle: lifecycle
+    });
+    const health = await v7Client.checkHealth();
+    assert.equal(health.reachable, true);
+    assert.equal(health.modelAvailable, true);
+    assert.equal(health.onDemand, true);
+    assert.equal(health.running, false);
+    assert.equal(spawned, 0, "checkHealth 不得唤醒本地 llama-server");
+
+    // 2. withLocalServer 按需拉起，执行完立即关闭释放内存
+    const res = await lifecycle.withLocalServer("http://127.0.0.1:8081/v1", async () => {
+      assert.equal(lifecycle.isManagedRunning(), true);
+      return "ok";
+    });
+    assert.equal(res, "ok");
+    assert.equal(spawned, 1);
+    assert.equal(killed, 1);
+    assert.equal(lifecycle.isManagedRunning(), false);
+
+    // 3. 混合双脑模式下，带 revisionInstruction + existingDraft 的局部精修直走纯 Gemini，零本地小模型调用
+    let v7DraftCalls = 0;
+    v7Client.createDraft = async () => {
+      v7DraftCalls += 1;
+      throw new Error("局部精修不应唤醒本地小模型");
+    };
+    const revisedStory = `**1　内　星核猎手客厅　夜　（0–22 秒）**
+客厅暖黄落地灯洒在浅原木地板上，左侧铺着蓝白格子桌布的电脑桌前，银狼戴着粉色耳机正狂敲键盘打游戏，屏幕里红光闪烁。
+正后方浅灰沙发前的茶几右侧两步远，圆滚滚的黑猫芝麻酥如铅块般端坐在地毯边缘，目光一动不动盯着滚到墙角的空奶粉罐，尾巴尖慢悠悠拍打地板。
+穿白色小幽灵连帽睡衣的星从右侧玄关快步跑进客厅中央，双手高高举着一只底朝天的空奶粉罐在银狼眼前晃了晃，鼓着腮帮满脸委屈。
+> 星：小姨，二舅他们呢？家里奶粉全没啦。
+> 银狼：他们出去买菜啦，你是猪吗，怎么跟芝麻酥一样能吃？
+
+**2　内　星核猎手客厅　夜　（22–48 秒）**
+星瞬间瞪大眼睛气呼呼地伸出短手指着茶几右侧的空罐子和芝麻酥，银狼按下游戏暂停键拉下耳机，顺着星指的方向眯眼看去，嘴角勾起促狭的坏笑，掏出手机快步绕到茶几前蹲下对准空罐子连拍两张证据。
+芝麻酥面对闪光灯毫不慌张，慢悠悠抬起前爪把空奶粉罐轻轻往沙发底推了半寸，结果罐底撞到茶几腿发出一声清脆的金属回响，反而滴溜溜沿着地板一路滚向右侧玄关门口。
+> 星：才不是我，全是芝麻酥喝的！
+> 银狼：行啊芝麻酥，还学会当场销毁铁证了，这下看点刀哥回来怎么护着你。
+
+**3　内　星核猎手玄关　夜　（48–75 秒）**
+玄关门锁轻响，深胡桃木入户门被推开，刃系着围裙站在门框内侧，低头恰好看见那只滚到鞋尖前停住的空奶粉罐。
+刃沉默两秒，弯腰单手面无表情地捡起空罐子，步履平稳地走回茶几旁把罐子端正摆在芝麻酥面前，顺手揉了揉黑猫的圆脑袋，抬头看向举着手机准备告状的银狼。
+> 刃：它只是在帮忙检查库存，顺便提醒你该去超市补货了。
+银狼举着手机僵在沙发边，星在一旁鼓着小脸盯着空罐子，整个客厅只剩下芝麻酥稳稳趴在地毯上发出的响亮呼噜声。`;
+
+    let geminiReviewCalls = 0;
+    const mockGemini = {
+      async requestCompletion() {
+        geminiReviewCalls += 1;
+        const parsed = parseDirectorV7Screenplay(revisedStory, { targetDurationSeconds: 55 });
+        return {
+          content: JSON.stringify({
+            storySoul: { coreIntent: "局部精修后保持三方博弈与清晰站位", signatureMoment: "刃面不改色把空罐摆回茶几" },
+            creativeEdits: [],
+            cuts: [],
+            auditSummary: "纯 Gemini 局部精修完成。",
+            title: "空罐铁证",
+            storyText: revisedStory,
+            estimatedSeconds: parsed.estimatedSeconds,
+            suggestedFixedCharacter: "",
+            suggestedVertical: "",
+            dialogueLines: parsed.dialogueLines,
+            aiFilledDetails: [],
+            notes: [],
+            auditItems: [
+              { dimension: "首尾闭环与连续性", status: "passed", finding: "通过", action: "无须修改" },
+              { dimension: "外貌、物理设定与 OOC 红线", status: "passed", finding: "通过", action: "无须修改" },
+              { dimension: "去硬塞老梗与强行道具", status: "passed", finding: "通过", action: "无须修改" },
+              { dimension: "黄金开场与收尾节奏", status: "passed", finding: "通过", action: "无须修改" },
+              { dimension: "精简台词与视听翻译", status: "passed", finding: "通过", action: "无须修改" }
+            ]
+          }),
+          finishReason: "stop",
+          usage: { promptTokens: 80, completionTokens: 120, totalTokens: 200 }
+        };
+      }
+    };
+    const workflow = new WorkflowService({
+      clients: { Gemini: mockGemini, DirectorV7: v7Client },
+      directorPlanLibrary: library,
+      stageDefaults: {
+        storyPlanner: { provider: DIRECTOR_V7_PROVIDER, model: DIRECTOR_V7_HYBRID_MODEL, maxCompletionTokens: 16384 },
+        storyPlannerReview: { provider: "Gemini", model: "gemini-4-argon", thinkingLevel: "medium", maxCompletionTokens: 32768 }
+      }
+    });
+    const reviseRes = await workflow.createDirectorPlanDraft({
+      series: "星铁",
+      enableFinalReview: true,
+      revisionInstruction: "把嘴边奶粉胡子改成滚到墙角的空奶粉罐",
+      existingDraft: {
+        title: "空罐铁证",
+        storyText: "**1　内　客厅　夜　（0–20 秒）**\n芝麻酥嘴角沾着白奶粉胡子。"
+      },
+      creatorContext: { fixedCharacter: "银狼，星核猎手黑客少女", vertical: "群像喜剧", targetDurationSeconds: 55 },
+      planState: {
+        schemaVersion: "story_plan_state/1.0",
+        workingTitle: "空罐铁证",
+        narrativeMode: "dramatic",
+        premise: "奶粉罐空了引发抓现行",
+        openingPremises: [],
+        confirmed: [],
+        delegated: [],
+        lockedDialogue: [],
+        openTopics: [],
+        beatPreview: []
+      }
+    });
+    assert.equal(v7DraftCalls, 0, "局部精修绝不能调用本地小模型");
+    assert.equal(geminiReviewCalls, 1, "局部精修应直接由云端 Gemini 执行");
+    assert.equal(reviseRes.metadata.storyPlanner.provider, "Gemini");
+    assert.match(reviseRes.draft.storyText, /空奶粉罐/u);
+  } finally {
+    library.db?.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

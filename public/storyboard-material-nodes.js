@@ -180,7 +180,8 @@ function materialIcon(type) {
   return '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="'+path+'"/></svg>';
 }
 
-export function mountMaterialNodes({root, plan, view, position, sourceOrigin, references, settingsChanged, escape: e, selectShot, resizeLane, layoutChanged, redrawGraph, mediaResized, selectionChanged, inputsChanged, slotsAutoFilled, locked = () => false, shotLocked: isShotLocked, nodeLocked: isNodeLocked, readImage, readText, basePrompt, imageTools}) {
+export function mountMaterialNodes({root, plan, view, position, columnBounds, sourceOrigin, references, settingsChanged, escape: e, selectShot, resizeLane, layoutChanged, redrawGraph, mediaResized, selectionChanged, inputsChanged, slotsAutoFilled, locked = () => false, shotLocked: isShotLocked, nodeLocked: isNodeLocked, readImage, readText, basePrompt, imageTools}) {
+  const shotBounds = id => (typeof columnBounds === "function" ? columnBounds(id) : position(id));
   const nodes = view.nodes ||= new Map();
   const viewport = root.querySelector(".sc-viewport"), layer = root.querySelector(".sc-materials");
   const panel = root.querySelector(".sc-material-editor"), menu = root.querySelector(".sc-add-menu");
@@ -520,7 +521,7 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
     selectNode(n); inputsChanged("image");
     return n;
   }
-  function addImages(home, assets, anchor, columns = 1, {panoramaSource = null, replaceViews = false, connectToShot = Boolean(panoramaSource), select = false} = {}) {
+  function addImages(home, assets, anchor, columns = 1, {panoramaSource = null, replaceViews = false, connectToShot = Boolean(panoramaSource), select = false, preferLeft = false} = {}) {
     if (panoramaSource && !canChangeLink(panoramaSource,home)) throw Error("镜头或全景图正在处理，请稍后再使用此视角。");
     if (disposed || !assets.length) return;
     const oldViews = replaceViews ? [...nodes.values()].filter(n => !n.removed && n.targets.has(home) && promptImageRole(n)==="view" &&
@@ -528,22 +529,39 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
     if (oldViews.some(n=>!canChangeLink(n,home))) throw Error("旧取景图正在处理，请稍后再采用。");
     const added = assets.map(asset => ({id:crypto.randomUUID(),type:"image",home,custom:true,text:"",
       label:asset?.name || "720° 全景图",asset,targets:new Set(connectToShot ? [home] : [])}));
-    const occupied = [...visible.map(box), ...plan.shotPlan.map(s=>position(s.shotId))];
+    const homeBoxes = visible.filter(n => n.home === home).map(box);
+    const occupied = [...visible.map(box), ...plan.shotPlan.map(s=>shotBounds(s.shotId))];
     editNodeSet(()=>{
       for (const n of oldViews) n.targets.delete(home);
       if (panoramaSource) panoramaSource.targets.add(home);
       for (const node of added) nodes.set(node.id,node);
     });
     const first = box(added[0]);
-    let x = anchor.x + anchor.width + 48;
-    let y = anchor.y;
     const totalW = Math.min(columns,added.length)*(first.width+32)-32;
     const totalH = Math.ceil(added.length/columns)*(first.height+64)-64;
     const overlaps = (left,top,b) => left < b.x+b.width+24 && left+totalW > b.x-24 && top < b.y+b.height+48 && top+totalH > b.y-48;
-    if (occupied.some(b=>overlaps(x,y,b))) {
-      x=anchor.x; y=anchor.y+anchor.height+64;
+    let x, y;
+    if (preferLeft) {
+      const leftPeers = homeBoxes.filter(b => b.x + b.width <= anchor.x - 40);
+      if (leftPeers.length) {
+        const rightEdge = Math.max(...leftPeers.map(b => b.x + b.width));
+        x = rightEdge - totalW;
+        y = Math.max(...leftPeers.map(b => b.y + b.height)) + 48;
+      } else {
+        x = anchor.x - totalW - 120;
+        y = anchor.y;
+      }
       for (const b of occupied.sort((a,b)=>a.y-b.y)) {
-        if (overlaps(x,y,b)) y=b.y+b.height+64;
+        if (overlaps(x,y,b)) y = b.y + b.height + 48;
+      }
+    } else {
+      x = anchor.x + anchor.width + 48;
+      y = anchor.y;
+      if (occupied.some(b=>overlaps(x,y,b))) {
+        x=anchor.x; y=anchor.y+anchor.height+64;
+        for (const b of occupied.sort((a,b)=>a.y-b.y)) {
+          if (overlaps(x,y,b)) y=b.y+b.height+64;
+        }
       }
     }
     added.forEach((n,i)=>{
@@ -555,6 +573,36 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
     else render();
     inputsChanged("image");
     return added[0];
+  }
+  function evadeRect(rect, { padding = 48 } = {}) {
+    if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+    const padX = 24, padY = 24;
+    const overlapsRect = (b, r) =>
+      b.x < r.x + r.width + padX && b.x + b.width > r.x - padX &&
+      b.y < r.y + r.height + padY && b.y + b.height > r.y - padY;
+    const sorted = visible.map(n => ({ n, b: box(n) })).sort((a, b) => a.b.y - b.b.y);
+    const blockers = [{ x: rect.x, y: rect.y, width: rect.width, height: rect.height }];
+    let moved = false;
+    for (const item of sorted) {
+      let { x, y, width, height } = item.b;
+      let shifted = false;
+      for (const blocker of blockers) {
+        if (overlapsRect({ x, y, width, height }, blocker)) {
+          y = Math.max(y, blocker.y + blocker.height + padding);
+          shifted = true;
+        }
+      }
+      if (shifted) {
+        item.n.dy = (item.n.dy || 0) + (y - item.b.y);
+        blockers.push({ x, y, width, height });
+        moved = true;
+      }
+    }
+    if (moved) {
+      layout();
+      settingsChanged();
+    }
+    return moved;
   }
   function add(type) {
     if ((linkNew && shotLocked(menuShot)) || menuShot !== view.shotId) return;
@@ -852,7 +900,7 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
   viewport.addEventListener("contextmenu", ev => {
     if (ev.pointerType === "touch" || ev.button !== 2) menuAt(ev);
   });
-  return {render,layout,dock,close,editor,addImages,
+  return {render,layout,dock,close,editor,addImages,evadeRect,
     markPanorama(n) {
       if (n.asset?.projection === "equirectangular") return;
       if (nodeLocked(n) || activity(n)) throw Error("该节点正在使用，请稍后设置全景图。");
@@ -873,6 +921,22 @@ export function mountMaterialNodes({root, plan, view, position, sourceOrigin, re
     },
     boxes:id=>visible.filter(n=>!id || n.home===id || n.targets.has(id)).map(box),
     imagePending:id=>[...nodes.values()].some(n=>n.type === "image" && n.targets.has(id) && activity(n)),
+    continuityNodes(id) {
+      return [...nodes.values()].filter(
+        n => !n.removed && n.type === "image" && n.targets.has(id)
+          && promptImageRole(n) === "continuity"
+      );
+    },
+    disconnectContinuity(id) {
+      let removed = 0;
+      for (const n of nodes.values()) {
+        if (n.removed || n.type !== "image" || !n.targets.has(id)) continue;
+        if (promptImageRole(n) !== "continuity") continue;
+        if (canChangeLink(n, id) && n.targets.delete(id)) removed += 1;
+      }
+      if (removed) refreshLinks();
+      return removed;
+    },
     restore(){ if(active()) selectNode(active()); }, dispose(){disposed=true;disposeCut();cancelAnimationFrame(mediaFrame);},
     selectedTarget() {
       const n = !view.deselected && active();

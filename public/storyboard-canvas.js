@@ -210,17 +210,26 @@ const personIcon = icon("M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21v-2a8 8 0 0 1 16
 const sceneIcon = icon("M3 4h18v16H3z M3 16l5-5 4 4 3-3 6 6 M15 8h.01");
 const audioNoteIcon = icon("M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm12-2a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z");
 
-function referenceTiles(plan, shot, e, overrides) {
+function referenceTiles(plan, shot, e, overrides, { continuityNodes = [], warnContinuity = false, expanded = false } = {}) {
   const refs = references(plan, shot, overrides);
   const thumbs = refs.map((ref, index) => {
     const label = `${ref.type}参考 · ${ref.name}`;
     return `<button type="button" class="sc-ref-thumb ${ref.type === "角色" ? "sc-people" : "sc-place"}" data-sc-ref="${index}" title="${e(label)}" aria-label="${e(label)}">${ref.image ? `<img alt="${e(ref.name)}" src="${e(ref.image)}">` : (ref.type === "角色" ? personIcon : sceneIcon)}</button>`;
   });
+  for (const node of continuityNodes) {
+    const src = node?.asset?.dataUrl || node?.asset?.url || "";
+    const label = warnContinuity ? "上一镜尾帧（终审建议断开）" : "上一镜尾帧（点击定位）";
+    thumbs.push(`<button type="button" class="sc-ref-thumb is-continuity${warnContinuity ? " is-warned" : ""}" data-sc-select-continuity="${e(node.id)}" title="${e(label)}" aria-label="${e(label)}">${src ? `<img alt="上一镜尾帧" src="${e(src)}">` : sceneIcon}<span class="sc-ref-badge">${warnContinuity ? "!" : "尾"}</span></button>`);
+  }
   const totalVoices = refs.reduce((sum, ref) => sum + (Number(ref.audioCount) || 0), 0);
   if (totalVoices > 0) {
     thumbs.push(`<button type="button" class="sc-ref-thumb is-audio" data-sc-pick-voice title="已绑定 ${totalVoices} 段参考音色，点击调整" aria-label="调整参考音色">${audioNoteIcon}</button>`);
   }
   thumbs.push(`<button type="button" class="sc-ref-add" data-sc-pick-voice title="从资料库添加音色">+ 音色</button>`);
+  thumbs.push(`<div class="sc-refs-tools">
+    <button type="button" class="sc-refs-icon-btn" data-sc-presets="prompt" title="预设提示词" aria-label="预设提示词">${icon("M4 7h16M4 12h12M4 17h8")}</button>
+    <button type="button" class="sc-refs-icon-btn" data-sc-expand title="${expanded ? "收起编辑器" : "展开编辑器"}" aria-label="${expanded ? "收起编辑器" : "展开编辑器"}" aria-expanded="${expanded ? "true" : "false"}">${icon("M14 3h7v7m0-7-8 8M10 21H3v-7m0 7 8-8")}</button>
+  </div>`);
   return thumbs.join("");
 }
 
@@ -351,7 +360,7 @@ function shotErrorCardHtml(item, e) {
   </span>`;
 }
 
-function card(shot, active, item, e, readiness = null, { formatVideoModel, getMeasured } = {}) {
+function card(shot, active, item, e, readiness = null, { formatVideoModel, getMeasured, historyCount = 0 } = {}) {
   const current = selectedShotVideoCandidate(item);
   const label = shotTitle(shot);
   const shortCaption = shortShotCaption(shot);
@@ -387,12 +396,15 @@ function card(shot, active, item, e, readiness = null, { formatVideoModel, getMe
   const hudHtml = attrsHtml
     ? `<span class="sc-frame-hud"${attrsItems.length ? "" : " hidden"}>${attrsHtml}</span>`
     : "";
+  const historyPillHtml = historyCount > 0
+    ? `<button type="button" class="sc-history-pill" data-sc-open-results="${e(shot.shotId)}" title="在样片栏查看全部历史版本">历史 ${historyCount} 版</button>`
+    : "";
   return `<div class="sc-node-preview"><button class="sc-shot" type="button" data-sc-shot="${e(shot.shotId)}" aria-pressed="${active}" aria-busy="${loading}"${loading ? ' aria-description="正在生成视频"' : ""} title="${e(title)}">
       <span class="sc-video-head">
         <span class="sc-video-label"><i class="sc-shot-dot is-${kind}" aria-hidden="true"></i><strong>${e(shot.shotId)}</strong>${shortCaption ? `<span class="sc-video-title">${e(shortCaption)}</span>` : ""}${durationBadge}${stateLabel && !loading ? " · " + stateLabel : ""}</span>
       </span>
       <span class="sc-cover">${cover}${hudHtml}</span>
-    </button>${loading ? `<button type="button" class="sc-cancel-task" data-sc-cancel-shot="${e(shot.shotId)}">取消任务</button>` : ""}${errorFootHtml}${active && current ? shotPlayerControls() : ""}</div>`;
+    </button>${historyPillHtml}${loading ? `<button type="button" class="sc-cancel-task" data-sc-cancel-shot="${e(shot.shotId)}">取消任务</button>` : ""}${errorFootHtml}${active && current ? shotPlayerControls() : ""}</div>`;
 }
 
 export function parseShotPromptBlocks(raw) {
@@ -612,7 +624,7 @@ export function storyboardCanvasHtml(plan, selected, getItem, e, { getReadiness,
     </header>
     ${canvasNavigationHtml()}
     <div class="sc-viewport" tabindex="0" aria-label="镜头画布，空白处左键拖动框选，中键拖动平移，右键单击整理，方向键切镜">
-      <div class="sc-world"><svg class="sc-lines" aria-hidden="true"></svg><svg class="sc-input-lines sc-lines" aria-hidden="true"></svg><div class="sc-materials"></div>${shots.map((s,i) => `<div class="sc-column" data-sc-column="${e(s.shotId)}">${card(s,s.shotId === selected,getItem(s.shotId),e,readinessFor(s.shotId),metaOpts)}
+      <div class="sc-world"><svg class="sc-lines" aria-hidden="true"></svg><svg class="sc-input-lines sc-lines" aria-hidden="true"></svg><div class="sc-materials"></div>${shots.map((s,i) => `<div class="sc-column" data-sc-column="${e(s.shotId)}">${card(s,s.shotId === selected,getItem(s.shotId),e,readinessFor(s.shotId),{...metaOpts, historyCount: previousShotVideos(getItem(s.shotId), historyFor(s.shotId)).length})}
         <button type="button" class="sc-port sc-in" aria-label="给 ${e(s.shotId)} 添加输入" data-input="${e(s.shotId)}"></button>
         <div data-sc-card-details>${cardDetails(s.shotId, getItem(s.shotId), historyFor(s.shotId), e, s.shotId === selected, metaOpts)}</div></div>${i < shots.length - 1 ? `<div class="sc-link"><button type="button" data-sc-cut="${i}">看衔接</button></div>` : ""}`).join("")}</div>
       ${mediaToolbarHtml()}
@@ -623,23 +635,29 @@ export function storyboardCanvasHtml(plan, selected, getItem, e, { getReadiness,
     <section class="sc-inspector" data-active-tab="prompt" aria-label="当前镜头制作">
       <div class="sc-refs">${referenceTiles(plan, activeShot, e, [])}</div>
       <header class="sc-inspector-head">
-        <div class="sc-inspector-title">
+        <div class="sc-inspector-title" hidden>
           <strong data-sc-insp-id>${e(activeShot?.shotId || "")}</strong>
           <span data-sc-insp-title>${e(activeShot ? shotTitle(activeShot) : "")}</span>
           <small data-sc-insp-dur>${activeShot?.durationSeconds ? `${activeShot.durationSeconds}s` : ""}</small>
         </div>
-        <div class="sc-corner">
+        <div class="sc-capsule-left">
           <button type="button" class="sc-camera-button" data-sc-camera>AI 选机位</button>
-          <button type="button" title="加宽面板" aria-label="加宽面板" aria-expanded="false" data-sc-expand>${icon("M14 3h7v7m0-7-8 8M10 21H3v-7m0 7 8-8")}</button>
-          <button type="button" title="收起面板" aria-label="收起面板" data-sc-close-inspector>×</button>
+          <div class="sc-capsule-actions" data-sc-capsule-actions></div>
+        </div>
+        <div class="sc-capsule-right">
+          <nav class="sc-detail-tabs" aria-label="本镜详情">
+            <button type="button" data-sc-tab="prompt" aria-pressed="true">提示词</button>
+            <button type="button" data-sc-tab="beats" data-sc-framing aria-pressed="false">节拍</button>
+            <button type="button" data-sc-tab="results" aria-pressed="false">样片<em class="sc-tab-count" data-sc-takes-count hidden></em></button>
+            <button type="button" data-sc-tab="request" aria-pressed="false">请求</button>
+          </nav>
+          <span class="sc-capsule-sep" aria-hidden="true"></span>
+          <div class="sc-corner">
+            <button type="button" title="收起面板" aria-label="收起面板" data-sc-close-inspector>×</button>
+          </div>
         </div>
       </header>
-      <nav class="sc-detail-tabs" aria-label="本镜详情">
-        <button type="button" data-sc-tab="prompt" aria-pressed="true">提示词</button>
-        <button type="button" data-sc-tab="beats" data-sc-framing aria-pressed="false">节拍</button>
-        <button type="button" data-sc-tab="results" aria-pressed="false">样片<em class="sc-tab-count" data-sc-takes-count hidden></em></button>
-        <button type="button" data-sc-tab="request" aria-pressed="false">请求</button>
-      </nav>
+      <div class="sc-review-slot" data-sc-review-slot></div>
       <div class="sc-composer">
         <div class="sc-read" data-sc-read hidden></div>
         <div data-sc-editor></div>
@@ -841,6 +859,20 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
     const b = position(id);
     const details = columns.get(id)?.querySelector("[data-sc-card-details]");
     return b.y + b.height + (details?.offsetHeight || 0);
+  }
+  function columnBounds(id) {
+    const b = position(id);
+    return { ...b, height: Math.max(b.height, columnBottom(id) - b.y) };
+  }
+  function columnDetailsRect(id) {
+    const col = columns.get(id);
+    const details = col?.querySelector("[data-sc-card-details]");
+    if (!col || !details) return null;
+    const historyCount = details.querySelectorAll(".sc-history-node").length;
+    const b = position(id);
+    const h = details.offsetHeight || (historyCount > 0 ? historyCount * (b.height + 56) : 0);
+    if (h <= 0) return null;
+    return { x: b.x, y: b.y + b.height, width: b.width, height: h };
   }
   function arrange() {
     for (const [id, col] of columns) {
@@ -1055,6 +1087,24 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
     syncPromptReader();
   }
   const editor = find(".sc-inspector");
+  let continuityWarned = false;
+  const outputPanel = root.querySelector(".shot-video-output-panel");
+  const promptActionsEl = outputPanel?.querySelector(".sc-prompt-actions") || null;
+  const finalReviewEl = outputPanel?.querySelector("#shotPromptFinalReviewPanel") || null;
+  const capsuleActionsHost = find("[data-sc-capsule-actions]");
+  const reviewSlotHost = find("[data-sc-review-slot]");
+  const promptActionsAnchor = promptActionsEl?.nextSibling || null;
+  const finalReviewAnchor = finalReviewEl?.nextSibling || null;
+  if (promptActionsEl && capsuleActionsHost) capsuleActionsHost.append(promptActionsEl);
+  if (finalReviewEl && reviewSlotHost) reviewSlotHost.append(finalReviewEl);
+  function restoreDockedModalControls() {
+    if (outputPanel && promptActionsEl && promptActionsEl.parentNode !== outputPanel) {
+      outputPanel.insertBefore(promptActionsEl, promptActionsAnchor?.parentNode === outputPanel ? promptActionsAnchor : outputPanel.firstChild);
+    }
+    if (outputPanel && finalReviewEl && finalReviewEl.parentNode !== outputPanel) {
+      outputPanel.insertBefore(finalReviewEl, finalReviewAnchor?.parentNode === outputPanel ? finalReviewAnchor : null);
+    }
+  }
   function syncSelection() {
     nodeDrop?.clear();
     const videoSelected = !view.materialId && !view.deselected;
@@ -1064,9 +1114,10 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
     drawColumn(view.shotId);
     updateInspectorHeader();
     updateFilmstrip();
+    dockVideo();
     navigation?.listItems();
   }
-  material = mountMaterialNodes({root, plan, view, position, escape:e,
+  material = mountMaterialNodes({root, plan, view, position, columnBounds, escape:e,
     redrawGraph:arrange, mediaResized, settingsChanged:changed,
     selectionChanged: dirty => { syncSelection(); materialTools.imageTools.refreshCredits?.(); if (dirty) changed(); },
     sourceOrigin: id => {
@@ -1075,7 +1126,11 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
     },
     references:shot=>references(plan,shot,getOverrides(shot.shotId)), selectShot:select,
     layoutChanged:()=>{mediaToolbar?.dock();dockVideo();mediaToolbar?.dock();navigation?.update();groups?.draw();},
-    resizeLane:(id,width)=>{columns.get(id).style.marginLeft = width+"px";}, ...materialTools});
+    resizeLane:(id,width)=>{columns.get(id).style.marginLeft = width+"px";}, ...materialTools,
+    inputsChanged: kind => {
+      if (kind !== "text") updateReferences();
+      materialTools.inputsChanged?.(kind);
+    }});
   mediaToolbar = mountMediaToolbar({root,view,material,position,columns,popup,escape:e,
     removeSubtitles:materialTools.removeSubtitles,
     upscaleVideo:materialTools.upscaleVideo,
@@ -1124,17 +1179,46 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
       else if (target.kind === "video") reportVideoDropError?.(message);
     }
   });
+  function syncHistoryOffset(activeShotId, editorTop, editorHeight, shotFoot, scale) {
+    for (const [id, col] of columns) {
+      if (id === activeShotId && editorHeight > 0 && scale > 0 && editorTop >= shotFoot - 4) {
+        const neededScreen = Math.max(0, (editorTop + editorHeight + 16) - shotFoot);
+        const worldOffset = Math.round(neededScreen / scale);
+        col.style.setProperty("--sc-history-offset", worldOffset + "px");
+      } else if (col.style.getPropertyValue("--sc-history-offset")) {
+        col.style.removeProperty("--sc-history-offset");
+      }
+    }
+  }
   function dockVideo() {
-    // Floating right inspector card is positioned by CSS so it never collides with canvas nodes.
-    editor.style.left = "";
-    editor.style.top = "";
+    if (editor.hidden || !columns.has(view.shotId) || !viewport.clientWidth) {
+      editor.style.left = "";
+      editor.style.top = "";
+      syncHistoryOffset(null, 0, 0, 0, 1);
+      return;
+    }
+    if (viewport.clientWidth <= 760) {
+      editor.style.left = "";
+      editor.style.top = "";
+      syncHistoryOffset(null, 0, 0, 0, 1);
+      return;
+    }
+    const box = position(view.shotId);
+    const taskSpace = columns.get(view.shotId)?.querySelector(".sc-task")?.offsetHeight || 0;
+    const dockBox = taskSpace ? { ...box, height: box.height + taskSpace + 12 } : box;
+    dockNodeEditor(editor, dockBox, viewport, view, { topClearance: 84, viewportTop: 66, viewportBottom: 64 });
+    const editorTop = parseFloat(editor.style.top);
+    const shotFoot = view.y + (box.y + box.height) * view.scale;
+    syncHistoryOffset(view.shotId, Number.isFinite(editorTop) ? editorTop : 0, editor.offsetHeight || 0, shotFoot, view.scale);
   }
   function openCanvasMetrics() {
     const wide = viewport.clientWidth > 760;
-    const rightReserve = !editor.hidden && wide ? (editor.offsetWidth || 356) + 28 : 16;
+    const rightReserve = 16;
     const leftReserve = wide ? 64 : 16;
     const topReserve = 66;
-    const bottomReserve = !editor.hidden && !wide ? Math.min(viewport.clientHeight * 0.55, editor.offsetHeight + 24) : 70;
+    const bottomReserve = !editor.hidden
+      ? Math.min(viewport.clientHeight * (wide ? 0.48 : 0.55), (editor.offsetHeight || 280) + 84)
+      : 70;
     return {
       left: leftReserve,
       top: topReserve,
@@ -1234,6 +1318,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
     registerColumnVideos(id, item, history);
     const loading = item?.status === "running" && !selectedShotVideoCandidate(item);
     const existingWave = column.querySelector("[data-sc-wave-canvas]");
+    const cardMeta = { ...metaOpts, historyCount: previousShotVideos(item, history).length };
     if (loading && existingWave) {
       // Update progress text & wave dataset in-place so the 3D particle loop never restarts on heartbeat.
       const shotBtn = column.querySelector(".sc-shot");
@@ -1244,9 +1329,9 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
       const pill = column.querySelector("[data-sc-progress-pill]");
       if (pill) pill.textContent = runningBadgeText(item);
       existingWave.dataset.waveProgress = runningWavePercent(item);
-      column._markup = card(shot, active, item, e, readinessFor(id), metaOpts);
+      column._markup = card(shot, active, item, e, readinessFor(id), cardMeta);
     } else {
-      const markup = card(shot, active, item, e, readinessFor(id), metaOpts);
+      const markup = card(shot, active, item, e, readinessFor(id), cardMeta);
       if (column._markup !== markup) {
         column.querySelector(".sc-node-preview").outerHTML = markup;
         sizeVideo(column, selectedShotVideoCandidate(item));
@@ -1259,9 +1344,14 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
     // History and task updates must not replace a playing media element unless the list changed.
     const details = cardDetails(id, item, history, e, active, metaOpts);
     if (column._details !== details) {
+      const hadDetails = column._details !== undefined;
       if (activeHistoryNode && column.contains(activeHistoryNode)) clearActiveHistoryNode();
       column.querySelector("[data-sc-card-details]").innerHTML = details;
       column._details = details;
+      if (hadDetails) {
+        const detailsRect = columnDetailsRect(id);
+        if (detailsRect) material?.evadeRect?.(detailsRect);
+      }
       arrange();
     }
     updateFilmstrip();
@@ -1272,9 +1362,21 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
   }
   function updateReferences() {
     const extras = materialTools.nodeInputs(view.shotId).images.filter(i=>i.slotType);
-    const tiles = referenceTiles(plan, selected(), e, [...extras,...getOverrides(view.shotId)]);
+    const continuityNodes = material?.continuityNodes ? material.continuityNodes(view.shotId) : [];
+    const expanded = editor.classList.contains("sc-expanded");
+    const tiles = referenceTiles(plan, selected(), e, [...extras,...getOverrides(view.shotId)], {
+      continuityNodes,
+      warnContinuity: continuityWarned,
+      expanded
+    });
     const row = find(".sc-refs");
     if (tiles !== row._markup) { row.innerHTML = tiles; row._markup = tiles; }
+  }
+  function setContinuityWarning(warned) {
+    const next = Boolean(warned);
+    if (continuityWarned === next) return;
+    continuityWarned = next;
+    updateReferences();
   }
   function bindCopyRequestPrompt(container, promptText) {
     const copyBtn = container?.querySelector("[data-sc-copy-request-prompt]");
@@ -1467,7 +1569,8 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
       : [["镜头意图",shot.storyPurpose],["画面构图",shot.beats[0]?.framing],["动作与节拍",shot.beats.map(b=>b.startSeconds+"–"+b.endSeconds+" 秒 · "+b.visibleAction).join("\n")],["结束状态",shot.continuityOut]];
     presetValues=choices.filter(([,value])=>value);
     presetEditor={field,start:field.selectionStart,end:field.selectionEnd};
-    popup(trigger.textContent,`<div class="sc-presets">${presetValues.map(([label,value],i)=>`<button type="button" data-sc-insert="${i}"><strong>${e(label)}</strong><span>${e(value)}</span></button>`).join("") || "<p>这一镜暂未指定运镜。</p>"}</div>`,"presets");
+    const presetTitle = trigger.textContent.trim() || trigger.getAttribute("aria-label") || trigger.title || "预设提示词";
+    popup(presetTitle,`<div class="sc-presets">${presetValues.map(([label,value],i)=>`<button type="button" data-sc-insert="${i}"><strong>${e(label)}</strong><span>${e(value)}</span></button>`).join("") || "<p>这一镜暂未指定运镜。</p>"}</div>`,"presets");
   },true);
   function setTimelineOpen(open) {
     if (!timelineHost || !timelineEditor) return;
@@ -1582,8 +1685,20 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
         const value=presetValues[Number(d.scInsert)][1];
         field.setRangeText((start && field.value[start-1]!=="\n" ? "\n" : "")+value,start,end,"end");
         field.dispatchEvent(new Event("input",{bubbles:true}));
+        if (panel?.classList.contains("sc-inspector")) {
+          if (view.tab !== "prompt") inspector("prompt");
+          syncPromptMeta();
+        }
       }
-      dialog.close();lastFocus=field;
+      dialog.close();
+      lastFocus = panel?.classList.contains("sc-inspector") && !promptRawEditing
+        ? (root.querySelector("#shotVideoPromptReader") || viewport)
+        : field;
+    }
+    if (d.scOpenResults !== undefined) {
+      if (d.scOpenResults && d.scOpenResults !== view.shotId) select(d.scOpenResults, false);
+      inspector("results");
+      return;
     }
     if (d.scShot !== undefined) select(d.scShot, false);
     if (d.scTab) inspector(d.scTab);
@@ -1599,6 +1714,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
       b.setAttribute("aria-expanded", String(expanded));
       b.title = expanded ? "收起编辑器" : "展开编辑器";
       b.setAttribute("aria-label", b.title);
+      dockVideo();
     }
     if (d.scZoom) zoom(d.scZoom === "1" ? 1.2 : 1/1.2);
     if (d.scArrange !== undefined) previewLayout();
@@ -1607,6 +1723,10 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
     if (d.scFit !== undefined) center(true);
     if (d.scZoom || d.scFit !== undefined) changed();
     if (d.scClose !== undefined) dialog.close();
+    if (d.scSelectContinuity !== undefined) {
+      const node = material.nodes.get(d.scSelectContinuity);
+      if (node) material.selectNode(node);
+    }
     if (d.scRef !== undefined) referenceDialog(Number(d.scRef));
     if (d.scRefLocal !== undefined || d.scRefAction === "upload") {
       const fileInput = dialog.querySelector("[data-sc-file]");
@@ -1897,8 +2017,20 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
   const editorResize = new ResizeObserver(()=>{dockVideo();material.dock();});
   editorResize.observe(editor);editorResize.observe(material.panel);
 
-  return {root, showShot, inspector, center, setTimelineOpen, syncPromptReader, flashPromptReviewDone, enterPromptEdit, togglePromptEdit, dispose: () => {stopReviewScanTimer(); if (reviewFlashTimer) clearTimeout(reviewFlashTimer); particleWaves.dispose(); timelineInstance?.dispose(); mediaToolbar?.dispose?.(); setPreview(null); endLayoutPreview(false); observer.disconnect(); editorResize.disconnect(); navigation.dispose(); nodeDrop?.dispose(); material.dispose(); window.removeEventListener("keyup",spaceUp);window.removeEventListener("blur",spaceUp);}, refreshImageParameters: material.refreshParameters, refreshMaterials: material.render, refreshJobs: material.refreshJobs, imagePending:material.imagePending,
-    insertShotImage(id, asset) { return material.addImages(id, [asset], position(id), 1, {connectToShot:true}); },
+  return {root, showShot, inspector, center, setTimelineOpen, syncPromptReader, flashPromptReviewDone, enterPromptEdit, togglePromptEdit, setContinuityWarning,
+    hasContinuity: id => Boolean(material.continuityNodes?.(id)?.length),
+    disconnectContinuity: id => {
+      const count = material.disconnectContinuity ? material.disconnectContinuity(id) : 0;
+      if (count) { continuityWarned = false; updateReferences(); }
+      return count;
+    },
+    dispose: () => {restoreDockedModalControls(); stopReviewScanTimer(); if (reviewFlashTimer) clearTimeout(reviewFlashTimer); particleWaves.dispose(); timelineInstance?.dispose(); mediaToolbar?.dispose?.(); setPreview(null); endLayoutPreview(false); observer.disconnect(); editorResize.disconnect(); navigation.dispose(); nodeDrop?.dispose(); material.dispose(); window.removeEventListener("keyup",spaceUp);window.removeEventListener("blur",spaceUp);}, refreshImageParameters: material.refreshParameters, refreshMaterials: material.render, refreshJobs: material.refreshJobs, imagePending:material.imagePending,
+    insertShotImage(id, asset) {
+      const preferLeft = Boolean(asset?.tailFrameSource?.shotId);
+      const node = material.addImages(id, [asset], position(id), 1, { connectToShot: true, preferLeft });
+      if (id === view.shotId) updateReferences();
+      return node;
+    },
     syncEmptySlots(seedSlots = []) {
       const filled = material.syncEmptySlots(seedSlots);
       if (filled.length) updateReferences();

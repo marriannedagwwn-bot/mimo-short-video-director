@@ -7,7 +7,7 @@ import {
   normalizeStyleBibleAttachment, findStyleBiblePreset, buildStyleBibleDirectingGuide,
   STYLE_BIBLE_ID_MAX_CHARS, STYLE_BIBLE_TITLE_MAX_CHARS, STYLE_BIBLE_CONTENT_MAX_CHARS
 } from "../src/director-plan-style-bibles.js";
-import { storyboardPrompt, storyboardPromptWithLockedDialogue, shotPrompt } from "../src/storyboard-prompts.js";
+import { storyboardPrompt, storyboardPromptWithLockedDialogue, shotPrompt, shotPromptFinalReviewPrompt } from "../src/storyboard-prompts.js";
 import { storyboardReviewPrompt, validateStoryboardReview } from "../src/storyboard-review.js";
 import { storyboardRevisionPrompt } from "../src/storyboard-revision-prompt.js";
 import { contentDigest } from "../src/production-lineage.js";
@@ -21,17 +21,17 @@ const base = { durationWindow: { min: 30, max: 45 }, targetDurationSeconds: 36, 
 const editorial = input => ({ input, plan: {}, items: [{ ref: "I1" }], keptContent: [] });
 
 test("disabled and absent attachments preserve the pre-change storySource digest and prompt bytes", () => {
-  // Baseline without a style bible. Updated 2026-12-14 after adding person-carrier front/back
-  // spatial ordering, Q-version half-squat chair-shuffling physics, full-chibi bubble diagram
-  // rules, and static-vs-moving ending consistency across design, review, and shot writers.
+  // Baseline without a style bible. Updated 2026-12-16 after run-ea11266e A01-A03 film inspection:
+  // granulated 3D floor-pet/furniture blocking, low-angle pet closeup furniture-leg anchoring,
+  // high-chair vs floor-pet height-gap guard, and cel-shaded mouth-crumb anti-drool translation.
   const golden = {
-    design: "0e3d47afd4823c7b4e10bbd6c5566242b88f0259642a637b314fb65b13d3dd60",
-    locked: "3359914ff961a247780d3e673017af260b0db7276340a8fc4839f136d06b4fce",
-    review: "4e2b11f48e1e2a712fa65f329d3dc511bdd3308d4bfe9b1ff3195d2ea0faf306",
+    design: "ac7a2dfe7e0b8aafe63da4299f22d0f69d7cb51ae750392639a04c74a850d709",
+    locked: "4bc4d4d06f91f9619865353834be49aa29d0d1f09ae9a814aab850e0e323a39e",
+    review: "e181baabfa7ae1cff0c4f5fae635c770bb781f9b1596f38fce49b89cfefa2968",
     revision: "3fa85ab8e4ce335f87c450ae8ba37f2b65840a2d6c883a30735bc5258590fde1",
-    Seedance: "7ead06e0bfc0140c132ae8a631bf1035c7d6c83effb5e83cdee5cea6dffe7fa0",
-    MiniMax: "49fa4af8b8db97bd3a04c09c844a5dd02e6b49519bd354ab097a07982e77d486",
-    Veo: "221a01083fa8c19f27a34350f4ac6df61e4df55c4cf01f88faeae80746e49bf8"
+    Seedance: "67757707a8e7b26e760ac961fdae7dfe7d060022da120d1fc4865ef247ebf404",
+    MiniMax: "4037fd3fda264048109db2fd15b09add4e2caf035ac276eb4d514994ab82302a",
+    Veo: "f86edb64fb6e3ab99e2ba806a58c0f3ec33b3c8bf8c6a2f8db5de6c54ebdd73c"
   };
   for (const optional of [{}, { styleBible: null }, { styleBible: { ...bible, enabled: false } }]) {
     const source = normalizeStorySource({ storyMode: "fullStoryText", storyText: "灯灭了。", ...optional });
@@ -151,5 +151,29 @@ test("采纳成稿冻结当前系列圣经，稍后开始时提交同一份快�
     await app.planLibraryUi.refresh();
     await app.runWorkflow();
     assert.deepEqual(submitted, normalizeStorySource({ ...replay.storySource, styleBible: expected }));
+  }
+});
+
+test("granulated 3D pet/character spatial blocking and cel-shaded mouth-crumb anti-drool rules carry across design, review, and all shot prompt writers", () => {
+  const designPrompt = storyboardPrompt(base);
+  const reviewPrompt = storyboardReviewPrompt(editorial(base));
+  assert.match(designPrompt, /多角色与地面宠物\/幼崽的三维站位必须讲碎/u);
+  assert.match(designPrompt, /贴地宠物\/低处物件特写必带近处局部家具参照物/u);
+  assert.match(designPrompt, /严禁在桌沿胸上中近景硬塞「右下角前景露出地板宠物脑袋」/u);
+  assert.match(reviewPrompt, /地面宠物或幼崽的三维站位是否讲碎到具体家具参照物/u);
+  assert.match(reviewPrompt, /贴地特写漏掉紧邻桌腿\/椅轮参照物导致瞬移到房间中央/u);
+
+  for (const provider of ["Seedance", "MiniMax", "Veo"]) {
+    const sp = shotPrompt({ ...base, target: { provider } });
+    assert.match(sp, /多角色与地面宠物\/幼崽的三维站位必须讲碎/u, provider);
+    assert.match(sp, /嘴部防碎屑液化/u, provider);
+    assert.match(sp, /嘴唇边缘与下巴毛发保持纯黑\/原肤色干爽洁净/u, provider);
+
+    const doctor = shotPromptFinalReviewPrompt(
+      { shot: { shotId: "A02", beats: [] }, target: { provider } },
+      "画面中央蹲着芝麻酥，嘴角一圈醒目白色奶粉胡子。"
+    );
+    assert.match(doctor, /严查地面宠物\/幼崽与坐姿角色的三维站位是否讲碎/u, provider);
+    assert.match(doctor, /防赛璐璐视频画成怪异流口水白沫/u, provider);
   }
 });
