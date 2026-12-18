@@ -5073,7 +5073,7 @@ function paintCanvasCreditButton(button, result, label) {
   amount.hidden = !quoted;
   amount.textContent = quoted ? String(result.cost) : "";
   button.setAttribute("aria-label", quoted ? label + "，预计 " + result.cost + " 积分" : label);
-  tip.textContent = result?.error || (result?.pending ? "正在查询报价" : quoted && !result.allowed ? "积分不足" : "");
+  tip.textContent = result?.error || (result?.pending ? "正在查询报价" : quoted && !result.allowed ? "积分不足" : result?.note || "");
   if (tip.textContent && button.disabled) {
     control.tabIndex = 0;
     control.setAttribute("role", "group");
@@ -5084,16 +5084,20 @@ function paintCanvasCreditButton(button, result, label) {
   }
 }
 
+function usesVideoQuote(setting) {
+  return setting.provider === "LibTV" || (setting.provider === "Dreamina" && state.providers.Dreamina?.mode === "direct");
+}
+
 function mountCanvasBilling(root, imageTools) {
   const badge = root.querySelector("[data-sc-credits]");
   const inputs = () => {
     const account = state.providers?.LibTV?.billingAccount;
     const video = shotVideoSetting(), image = imageGenerationSetting();
-    if (!account && video.provider !== "LibTV" && image.provider !== "LibTV") return null;
+    if (!account && !usesVideoQuote(video) && image.provider !== "LibTV") return null;
     const node = canvasView?.nodes?.get(canvasView.materialId);
     let spec = null;
     if (!canvasView.deselected && node?.type === "image") spec = imageTools.billingSpec(node);
-    else if (!canvasView.deselected && !node && video.provider === "LibTV") {
+    else if (!canvasView.deselected && !node && usesVideoQuote(video)) {
       const id = canvasView.shotId, context = shotFrameContext(id);
       if (context && state.shotVideoGeneration.shotId === id) {
         const assets = allReferenceAssetDescriptors(id);
@@ -5106,6 +5110,10 @@ function mountCanvasBilling(root, imageTools) {
           audioDurations:assets.filter(a=>a.mediaType==="audio").map(a=>a.durationSeconds)};
       }
     }
+    if (spec?.type === "video" && video.provider === "Dreamina") {
+      return {account:{provider:"Dreamina",direct:true,version:state.providers.Dreamina.version},spec,selection:canvasView.shotId};
+    }
+    if (!account && !spec) return null;
     return {account,spec,selection:canvasView.materialId || canvasView.shotId};
   };
   const billing = canvasCreditCheck(inputs,(result,input) => {
@@ -5116,7 +5124,11 @@ function mountCanvasBilling(root, imageTools) {
     const activeMatNode = canvasView?.nodes?.get(canvasView.materialId);
     const activeShotBusy = isShotVideoRunning(canvasView?.shotId || state.shotVideoGeneration.shotId, canvasView?.variantId);
     if (imageButton && input?.spec?.type === "image") imageButton.disabled = !result?.allowed || isMaterialNodeLocked(activeMatNode, canvasView?.variantId) || imageBusy;
-    paintCanvasCreditButton(elements.confirmGenerateShotVideo, input?.spec?.type === "video" && !activeShotBusy ? result : null, canvasGenerateShotVideoLabel());
+    const videoQuote = input?.spec?.type === "video" && !activeShotBusy ? result : null;
+    const note = videoQuote && input.account?.provider === "Dreamina"
+      ? (input.spec.videoDurations.length ? "仅估算输出积分，参考视频可能另计。" : "预计生成 " + input.spec.count + " 条的总积分，实际扣分以即梦为准。")
+      : "";
+    paintCanvasCreditButton(elements.confirmGenerateShotVideo, note ? {...videoQuote,note} : videoQuote, canvasGenerateShotVideoLabel());
     paintCanvasCreditButton(imageButton, input?.spec?.type === "image" && !imageBusy ? result : null, "生成图片");
   });
   canvasBilling = billing;
@@ -6552,7 +6564,7 @@ function syncCanvasGenerateButton() {
   // 缺图时点击仅解释所缺素材；可提交的镜头仍需满足所有生成条件。
   const explainMissing = validation?.status === "missing_visual_reference";
   elements.confirmGenerateShotVideo.disabled = state.shotVideoGeneration.running || (!explainMissing && (
-    !validation?.ok || (shotVideoSetting().provider === "LibTV" && !canvasBilling?.allowed)
+    !validation?.ok || (usesVideoQuote(shotVideoSetting()) && !canvasBilling?.allowed)
     || !currentShotInputPrompt() || !shotVideoResolutionState().ready
   ));
   if (storyboardCanvas && !state.shotVideoGeneration.running) {
@@ -8005,7 +8017,7 @@ async function generateShotVideo(shotId, promptOverride = "", options = {}) {
   const productionContext = currentPlanProductionContext(variant.id);
   const mediaArtifactId = shotVideoArtifactId(variant.id, shotId);
   const count = Math.max(1, Math.min(4, Number(options.count) || 1));
-  const billing = storyboardCanvas && videoSetting.provider === "LibTV" ? canvasBilling : null;
+  const billing = storyboardCanvas && usesVideoQuote(videoSetting) ? canvasBilling : null;
   const submitStartedAt = new Date().toISOString();
   const pendingSubmit = { cancelled: false, provider: videoSetting.provider };
   pendingShotVideoSubmissions.set(mediaArtifactId, pendingSubmit);
@@ -8037,7 +8049,7 @@ async function generateShotVideo(shotId, promptOverride = "", options = {}) {
     const referenceAssets = await collectAllReferenceAssets(shotId, snap?.descriptors || null);
     assertWorkspaceCurrent(workspaceEpoch);
     throwIfSubmitCancelled();
-    if (billing || (storyboardCanvas && videoSetting.provider === "LibTV")) {
+    if (billing || (storyboardCanvas && usesVideoQuote(videoSetting))) {
       if (!billing || billing !== canvasBilling || options.promptKey !== state.shotVideoGeneration.promptKey || state.shotVideoGeneration.shotId !== shotId) throw Error("本镜模型已变化，请核对新的积分报价。");
       await billing.verify(shotId, "video", count);
       assertWorkspaceCurrent(workspaceEpoch);

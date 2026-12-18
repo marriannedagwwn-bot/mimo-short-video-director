@@ -36,6 +36,7 @@ import { LOCAL_FLUX_MODEL, IMAGE_GENERATION_PROVIDERS, GEMINI_IMAGE_SUPPORTED_AS
 import { lovartImageClient, lovartQuotes, decideLovartQuote, recoverLovartShotVideo } from "./src/lovart-media.js";
 import { dreaminaImageClient, extractDreaminaVideoReceipts, recoverDreaminaShotVideo, resumeDreaminaShotVideo, dreaminaTaskHistory, dreaminaTaskStatus, withDreaminaDownload } from "./src/dreamina-media.js";
 import { directModelSpec, directResolution, dreaminaPublicCatalogSpecs } from "./src/dreamina-direct-models.js";
+import { quoteDreaminaVideo } from "./src/dreamina-quote.js";
 import { DreaminaError } from "./src/dreamina-http.js";
 import { dreaminaImageModelSpec } from "./src/dreamina-cli.js";
 import { authorizeLovartGeneration, lovartConnection, dreaminaConnection, dreaminaDirectAction, canvasAccountStatus, connectLovartAccount, disconnectCanvasAccount, useLibTvDirectOnly, libTvDirectAction, libTvCatalog, libTvImageFormats, libTvVideoResolutions, localLibTvRequest, cancelDreaminaLogin, pollDreaminaLogin, startDreaminaLogin, switchCanvasAccount } from "./src/libtv-connection.js";
@@ -2767,6 +2768,15 @@ const server = http.createServer(async (request, response) => {
       if (request.method === "GET" && url.pathname === "/api/canvas-account") return json(response, 200, {
         ...await canvasAccountStatus(), supportsDreaminaDirect: true
       });
+      if (request.method === "POST" && url.pathname === "/api/canvas-account/dreamina/quote") {
+        const body = await readJson(request, {limit:4096});
+        try {
+          return json(response, 200, await quoteDreaminaVideo(await dreaminaConnection(body?.version), body?.spec));
+        } catch (error) {
+          if (error instanceof DreaminaError) throw new InputError(error.message);
+          throw error;
+        }
+      }
       if (request.method === "POST" && url.pathname === "/api/canvas-account/dreamina/direct") {
         const body = await readJson(request, { limit: 1024 });
         if (!body || typeof body !== "object" || Array.isArray(body)) throw new InputError("即梦直连请求格式无效。");

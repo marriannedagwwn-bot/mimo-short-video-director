@@ -140,7 +140,7 @@ export async function readDreaminaCatalogRows({ signal, fetchImpl } = {}) {
       key: required(row?.model_req_key, "model_req_key"),
       name: required(row?.model_name, "model_name").trim(),
       resolution_map:row.resolution_map, default_resolution_type:row.default_resolution_type,
-      input_image_limit:row.input_image_limit, options:row.options, fps:row.fps
+      input_image_limit:row.input_image_limit, options:row.options, fps:row.fps, commercial_config:row.commercial_config
     }));
   }
   return { images: models("image_data"), videos: models("video_data"),

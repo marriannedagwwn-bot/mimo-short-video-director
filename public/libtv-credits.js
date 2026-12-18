@@ -3,11 +3,12 @@ const installHint = "请在此 Chrome 的扩展程序中加载或重新加载 to
 
 export function queryLibTvCredits(account, spec) {
   if (!account) return Promise.reject(Error("请先在画布右上角登录 LibTV。"));
-  if (account.direct) return fetch("/api/libtv/direct/quote",{
+  const dreamina = account.provider === "Dreamina";
+  if (account.direct) return fetch(dreamina ? "/api/canvas-account/dreamina/quote" : "/api/libtv/direct/quote",{
     method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({version:account.version,spec})
   }).then(async response=>{
     const data = await response.json();
-    if (!response.ok) throw Error(data.error?.message || data.error || "LibTV 直连报价失败。");
+    if (!response.ok) throw Error(data.error?.message || data.error || (dreamina ? "即梦报价失败。" : "LibTV 直连报价失败。"));
     return data;
   });
   return Promise.reject(Error("请在画布账号里重新扫码连接 LibTV。"));
@@ -66,9 +67,12 @@ export function canvasCreditCheck(inputs, paint, query = queryLibTvCredits) {
   return { refresh, async verify(selection, type, count) {
     const requested = inputs();
     if (!requested?.spec || requested.selection !== selection || requested.spec.type !== type || requested.spec.count !== count) throw Error("当前节点或模型已变化，请重新检查报价。");
+    const preview = key === JSON.stringify(requested) ? current?.cost : undefined;
     const result = await refresh(true);
     if (!result || JSON.stringify(requested) !== JSON.stringify(inputs())) throw Error("生成参数已变化，请核对新的积分报价。");
     if (!result.allowed) throw Error(result.error || "积分不足");
+    if (requested.account?.provider === "Dreamina" && preview !== result.cost)
+      throw Error("即梦报价已更新为 " + result.cost + " 积分，请核对后重新点击生成。");
   }, get allowed() { return current?.allowed === true && key === JSON.stringify(inputs()); },
   dispose() { revision++; pending = null; key = undefined; } };
 }
