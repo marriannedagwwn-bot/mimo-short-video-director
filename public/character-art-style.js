@@ -21,6 +21,7 @@ export const DEFAULT_CHARACTER_ART_STYLE = "二维日系动画";
 // 页面下拉里的预设；用户也可以自己写。
 export const CHARACTER_ART_STYLE_PRESETS = Object.freeze([
   "二维日系动画",
+  "2.5D日系Q版轻喜剧动画（清晰深色描边2D赛璐璐Q版角色，搭配电影级暖光3D精装实景摄影背景、明亮阳光光斑、暖黄氛围灯与浅景深奶油虚化）",
   "日系治愈2D番剧动画（柔和暖棕细线、赛璐璐暖光）",
   "三维卡通动画",
   "水彩绘本",

@@ -27,8 +27,11 @@ test("角色画风：默认二维日系动画；包含日系治愈2D番剧预设
   assert.equal(DEFAULT_CHARACTER_ART_STYLE, "二维日系动画");
   assert.ok(CHARACTER_ART_STYLE_PRESETS.includes(DEFAULT_CHARACTER_ART_STYLE));
   const healingPreset = "日系治愈2D番剧动画（柔和暖棕细线、赛璐璐暖光）";
+  const comedy25dPreset = "2.5D日系Q版轻喜剧动画（清晰深色描边2D赛璐璐Q版角色，搭配电影级暖光3D精装实景摄影背景、明亮阳光光斑、暖黄氛围灯与浅景深奶油虚化）";
   assert.ok(CHARACTER_ART_STYLE_PRESETS.includes(healingPreset));
   assert.equal(isValidCharacterArtStyle(healingPreset), true);
+  assert.ok(CHARACTER_ART_STYLE_PRESETS.includes(comedy25dPreset));
+  assert.equal(isValidCharacterArtStyle(comedy25dPreset), true);
   assert.equal(normalizeCharacterArtStyle("  水彩\n绘本   风格 "), "水彩 绘本 风格");
   assert.equal(normalizeCharacterArtStyle(""), "");
   assert.equal(normalizeCharacterArtStyle(undefined), "");
