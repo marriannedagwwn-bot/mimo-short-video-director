@@ -347,7 +347,7 @@ test("Q 版个性表情、开心飘花氛围与萌系动作人声在剧本、风
 });
 
 test("按原文拆场贴合节奏、分镜审阅/修订与单镜瞬发喜剧反应防慢动作", async () => {
-  const { findStyleBiblePreset } = await import("../src/director-plan-style-bibles.js");
+  const { findStyleBiblePreset, buildStyleBibleDirectingGuide } = await import("../src/director-plan-style-bibles.js");
   const { storySceneScriptPrompt } = await import("../src/story-entry-prompts.js");
   const { storyboardPrompt, shotPrompt, shotPromptFinalReviewPrompt } = await import("../src/storyboard-prompts.js");
   const { storyboardReviewPrompt } = await import("../src/storyboard-review.js");
@@ -407,7 +407,21 @@ test("按原文拆场贴合节奏、分镜审阅/修订与单镜瞬发喜剧反�
   assert.match(doctor, /保留其干脆短拍，绝不强行匀秒拉慢/u);
   assert.match(doctor, /严禁用「明亮清晰的双眼」或「大眼睛」覆盖/u);
   assert.match(doctor, /立刻删去矛盾词并强制展开成纯视觉几何形态——豆豆眼写纯黑实心小圆点/u);
-  assert.match(doctor, /气泡轻响啵、惊呆喜剧重音噔/u);
+  assert.match(doctor, /彻底删改一切非物理的虚拟卡通\/喜剧\/综艺\/电子贴片音效（包括惊呆喜剧重音噔、气泡轻响啵、石化咔嚓/u);
+  assert.doesNotMatch(doctor, /保留[^，。；\n]*惊呆喜剧重音噔|短促动漫戏剧拟音/u);
   assert.match(sp, /全员同步 O_O 拍必须对包括冷面主角在内的每一位角色逐一点名写出/u);
-  assert.match(sp, /气泡轻响啵、惊呆喜剧重音噔/u);
+  assert.match(sp, /严禁写入任何非物理的虚拟卡通\/喜剧\/综艺\/电子贴片音效（如惊呆喜剧重音噔、气泡轻响啵、石化咔嚓/u);
+  assert.doesNotMatch(sp, /保留[^，。；\n]*惊呆喜剧重音噔|短促动漫戏剧拟音/u);
+  assert.match(spH3, /严禁生成任何非物理的虚拟卡通\/喜剧\/综艺\/电子贴片音效（如惊呆喜剧重音噔、气泡轻响啵、石化咔嚓/u);
+  assert.doesNotMatch(spH3, /保留[^，。；\n]*惊呆喜剧重音噔|短促动漫戏剧拟音/u);
+  const spGoogle = shotPrompt({ durationWindow: { min: 45, max: 60 }, targetDurationSeconds: 52, targetAspectRatio: "16:9", target: { provider: "Veo" } });
+  assert.match(spGoogle, /严禁使用任何非物理的虚拟卡通\/喜剧\/综艺\/电子贴片音效（如惊呆喜剧重音噔、气泡轻响啵、石化咔嚓/u);
+  assert.doesNotMatch(spGoogle, /保留[^，。；\n]*惊呆喜剧重音噔|短促动漫戏剧拟音/u);
+  const guide = buildStyleBibleDirectingGuide({ presetId: preset.id, title: preset.title, content: preset.content });
+  assert.match(styledDesign, /严禁给惊呆、O_O 变眼、脑补气泡或漫画符号硬配任何非物理的虚拟卡通\/喜剧\/综艺\/电子贴片音效/u);
+  assert.doesNotMatch(styledDesign, /短促动漫戏剧拟音/u);
+  assert.match(guide.storyboardGuide, /严禁给呆愣、惊呆、冒符号或冷场强配任何非物理的虚拟卡通\/喜剧\/综艺贴片音效/u);
+  assert.match(guide.shotPromptGuide, /严禁写入任何非物理的虚拟卡通\/喜剧\/综艺贴片音效/u);
+  assert.doesNotMatch(guide.storyboardGuide, /允许使用[^，。；\n]*惊呆喜剧重音/u);
+  assert.doesNotMatch(guide.shotPromptGuide, /保留[^，。；\n]*惊呆喜剧重音/u);
 });

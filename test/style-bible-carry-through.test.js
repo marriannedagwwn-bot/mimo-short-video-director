@@ -21,17 +21,15 @@ const base = { durationWindow: { min: 30, max: 45 }, targetDurationSeconds: 36, 
 const editorial = input => ({ input, plan: {}, items: [{ ref: "I1" }], keptContent: [] });
 
 test("disabled and absent attachments preserve the pre-change storySource digest and prompt bytes", () => {
-  // Baseline without a style bible. Updated 2026-12-19 after run-9e779154 & run-7b48f0c2 scene aesthetics upgrade:
-  // pure-positive rich interior materials/warm lamps, balanced stage framing, directional sunlight,
-  // and closeup shallow-DOF background blur in storyboard design guidance.
+  // Baseline without a style bible after removing non-physical comedy sound effects.
   const golden = {
-    design: "d04d3745b402c95f7da95a68c3f27617499bb51bfce11b3f3d7b8256a32a6287",
-    locked: "6ba54233d10a9ed7cc63c77f5dd40008a3428465d842b8fdbdd88620888b3df6",
+    design: "84e80d03232a03f8fb27eb686c55c139b43e8b74ff640b09ed36c7918c4de62c",
+    locked: "cfb346e0d0f154ad7b2c7d65c1097701058589d633d9faf1ed5d5e4214cfe65f",
     review: "e181baabfa7ae1cff0c4f5fae635c770bb781f9b1596f38fce49b89cfefa2968",
     revision: "3fa85ab8e4ce335f87c450ae8ba37f2b65840a2d6c883a30735bc5258590fde1",
-    Seedance: "67757707a8e7b26e760ac961fdae7dfe7d060022da120d1fc4865ef247ebf404",
-    MiniMax: "4037fd3fda264048109db2fd15b09add4e2caf035ac276eb4d514994ab82302a",
-    Veo: "f86edb64fb6e3ab99e2ba806a58c0f3ec33b3c8bf8c6a2f8db5de6c54ebdd73c"
+    Seedance: "6b4066e66f251ca668e47d748a5712fc97de8e31530b5782bf35a53ed4d8d342",
+    MiniMax: "cc824948dfc9ac5c64ac015dc98c25f1425d41aeda3bc7dab3de642a550c3f08",
+    Veo: "04fcf401592aa23ace71edbb9ef5db6fa0568117dbe35c811633951d571d997d"
   };
   for (const optional of [{}, { styleBible: null }, { styleBible: { ...bible, enabled: false } }]) {
     const source = normalizeStorySource({ storyMode: "fullStoryText", storyText: "灯灭了。", ...optional });
