@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
-import { canvasDefaultNodes, comparisonSamples, formatVideoBytes, parseShotPromptBlocks, previousShotVideos, runningBadgeText, storyboardCanvasHtml, videoAttributeItems } from "../public/storyboard-canvas.js";
+import { videoHistoryEntries, canvasDefaultNodes, comparisonSamples, formatVideoBytes, parseShotPromptBlocks, previousShotVideos, runningBadgeText, storyboardCanvasHtml, videoAttributeItems } from "../public/storyboard-canvas.js";
 import { mountMaterialNodes } from "../public/storyboard-material-nodes.js";
 import { loadAppUi, uiFixture, uiTask } from "./helpers/app-ui-harness.js";
 
@@ -32,18 +32,18 @@ test("视频节点按签发顺序上画布，未生成镜显示分镜空卡并�
   assert.match(html, /src="\/sample\.mp4#t=0\.1"/);
 });
 
-test("选中视频带声音播放已采用的样片，未采用样片静音排在下方，播放控件仅出现在选中节点", () => {
+test("选中视频带声音播放已采用的样片，未采用样片仅在打开历史时加载，播放控件仅出现在选中节点", () => {
   const { animationPlan: plan } = uiFixture();
   const [first,second]=plan.shotPlan;
   const item = {status:"ready",selectedIndex:1,result:{videos:[{outputUrl:"/old.mp4"},{outputUrl:"/adopted.mp4"}]}};
   const html = storyboardCanvasHtml(plan,first.shotId,id=>[first.shotId,second.shotId].includes(id)?item:null,escape);
   const covers = [...html.matchAll(/<video ([^>]+)>/g)].map(match=>match[1]);
-  assert.equal(covers.length,4);
+  assert.equal(covers.length,2);
   assert.match(covers[0],/playsinline .*src="\/adopted\.mp4"/);
   assert.doesNotMatch(covers[0],/\bmuted\b/);
-  assert.match(covers[1],/muted .*src="\/old\.mp4#t=0\.1"/);
-  assert.match(covers[2],/muted .*src="\/adopted\.mp4#t=0\.1"/);
-  assert.match(covers[3],/muted .*src="\/old\.mp4#t=0\.1"/);
+  assert.match(covers[1],/muted .*src="\/adopted\.mp4#t=0\.1"/);
+  assert.doesNotMatch(html,/old\.mp4/);
+  assert.equal((html.match(/data-sc-video-history=/g)||[]).length,2);
   assert.equal((html.match(/class="sc-player"/g) || []).length,1);
   assert.match(html,/<\/button><div class="sc-player"/);
   assert.match(html,/type="range" data-player-seek/);
@@ -903,7 +903,7 @@ test("画布连线使用统一收敛总线与圆角绕行，流光按真实路�
   }
 });
 
-test("视频节点顶部展示模型、分辨率与文件大小，删除样片弹窗入口，历史视频以节点纵向排在下方", () => {
+test("视频节点顶部展示模型、分辨率与文件大小，历史视频只在时钟浮窗中展示", () => {
   assert.equal(formatVideoBytes(0), "");
   assert.equal(formatVideoBytes(512), "512 B");
   assert.equal(formatVideoBytes(840 * 1024), "840 KB");
@@ -988,13 +988,15 @@ test("视频节点顶部展示模型、分辨率与文件大小，删除样片�
   assert.match(html, /<span class="sc-cover">[\s\S]*?<span class="sc-frame-hud"><span class="sc-video-attrs"[^>]*data-sc-video-url="\/v1\.mp4"[^>]*>.*本地 AI 超清（动漫）.*2K · 2560×1440.*12\.4 MB/);
   // 生成中的节点画面内也展示目标模型与分辨率
   assert.match(html, /<span class="sc-cover">[\s\S]*?LibTV · Seedance 2\.0.*1080p/);
-  // 第一镜下方依次排开未采纳样片和历史版本节点，属性信息与采用/换回/不可换回按钮均内嵌于 .sc-history-card 画面顶部 HUD 中
-  assert.match(html, /data-sc-history-stack="A01"/);
-  assert.match(html, /data-sc-history-node="0"[\s\S]*class="sc-history-card"[\s\S]*class="sc-frame-hud is-history"[\s\S]*720p · 1280×720[\s\S]*2\.5 MB[\s\S]*data-sc-adopt-node="0"[^>]*>采用此版<\/button>/);
-  assert.match(html, /data-sc-history-node="shot-r2"[\s\S]*class="sc-history-card"[\s\S]*class="sc-frame-hud is-history"[\s\S]*1080p · 1920×1080[\s\S]*6\.2 MB[\s\S]*data-sc-adopt-node="shot-r2"[^>]*>换回此版<\/button>/);
-  assert.match(html, /data-sc-history-node="shot-r1"[\s\S]*class="sc-history-card"[\s\S]*disabled title="上一镜已变化">不可换回<\/button>/);
-  // 第二镜生成中时，下方保留已保存的上一版视频节点
-  assert.match(html, /data-sc-history-stack="A02"[\s\S]*上一版 · 已保存[\s\S]*4\.1 MB[\s\S]*当前已保存/);
+  assert.match(html, /data-sc-video-history="A01"/);
+  assert.match(html, /data-sc-video-history="A02"/);
+  assert.doesNotMatch(html, /sc-history-stack|sc-history-pill|data-sc-history-node|s2-prev\.mp4/);
+  const entries = videoHistoryEntries(states[first.shotId],histories[first.shotId]);
+  assert.equal(entries[0].current,true);
+  assert.equal(entries.find(v=>v.key==="0").action,"采用此版");
+  assert.equal(entries.find(v=>v.key==="shot-r2").action,"换回此版");
+  assert.equal(entries.find(v=>v.key==="shot-r1").blocked,"上一镜已变化");
+  assert.equal(videoHistoryEntries(states[second.shotId],histories[second.shotId])[0].current,true);
 });
 
 test("抽帧与插入尾帧默认不抢占焦点、不弹出图片编辑器，并仍正常放置与连线", async () => {
@@ -1329,7 +1331,7 @@ test("尾帧优先落到左侧输入区、可被正确识别断开，且历史�
         } : null)
       }
     );
-    assert.match(canvasHtml, /data-sc-open-results="A02"[^>]*>历史 1 版</);
+    assert.match(canvasHtml, /data-sc-video-history="A02"/);
     const toolbarSrc = await fs.readFile(new URL("../public/storyboard-media-toolbar.js", import.meta.url), "utf8");
     assert.doesNotMatch(toolbarSrc, /inspectorRightClear/, "顶部媒体工具条不应再按旧版右侧面板宽度向左挤压");
 
