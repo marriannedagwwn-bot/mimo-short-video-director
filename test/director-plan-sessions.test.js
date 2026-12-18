@@ -188,6 +188,117 @@ test("director-plan-controller：exportSnapshot / loadSnapshot 完整往返并�
   assert.equal(exported.mediaAssets.length, 1);
 });
 
+test("P0 回归（蛋糕卷丢戏复现）：同选题卡共创后再点出稿不重置 planState，切新卡才重置，且 adoptedTopicRef 持久化与旧快照兼容", async () => {
+  const controller = createDirectorPlanController({ enableFinalReview: true });
+  controller.beginTopics({ count: 2 });
+  const topicMsg = controller.finishTopics({
+    topics: [
+      {
+        id: "T1",
+        title: "银狼：点刀哥，你对我的键盘做了什么？",
+        tagline: "键盘按键全被猫压歪",
+        openingHook: "开场卡键",
+        coreConflict: "互相甩锅",
+        escalationSecond: "越修越歪",
+        endingTwist: "猫一屁股通关",
+        cast: ["银狼", "刃", "芝麻酥"],
+        estimatedSeconds: 75,
+        narrativeMode: "dramatic"
+      },
+      {
+        id: "T2",
+        title: "银狼：最后一卷蛋糕，凭本事说话",
+        tagline: "原始卡片：骗星看鞋扎空盘",
+        openingHook: "两人死盯半块蛋糕卷",
+        coreConflict: "流萤来切一半",
+        escalationSecond: "银狼骗星看鞋后盲扎空盘",
+        endingTwist: "三人 O_O 看猫吃完",
+        cast: ["银狼", "星", "芝麻酥", "流萤"],
+        estimatedSeconds: 80,
+        narrativeMode: "dramatic",
+        engineId: "seed-engine-03",
+        engineName: "文明谈判遭本能截胡"
+      }
+    ]
+  });
+
+  // 1) 首次点 T2「聊聊」：初始化策划单并记下 adoptedTopicRef
+  const firstPick = controller.prepareTopicPick(topicMsg.id, "T2", { autoDraft: false });
+  assert.equal(firstPick.ok, true);
+  assert.equal(firstPick.action, "adopt_and_discuss");
+  assert.equal(firstPick.preservedCoCreation, false);
+  assert.deepEqual(controller.adoptedTopicRef, { messageId: topicMsg.id, topicId: "T2" });
+
+  // 2) 模拟多轮共创：改标题、加上「铅块猫爪压盘拔河」与作者拍板
+  controller.beginTurn({ freeText: "中段保留铅块猫爪压盘拔河，最后改由芝麻酥吃掉" });
+  controller.finishTurn({
+    planTurn: {
+      reply: "已把拔河和猫吃收尾写入最新策划单！",
+      planState: {
+        ...controller.planState,
+        workingTitle: "银狼：谁先松手谁是小狗",
+        confirmed: [
+          ...controller.planState.confirmed,
+          { id: "D9", topic: "中段拔河", statement: "银狼拼老命跟铅块猫爪拔河抢盘子", source: "author" }
+        ],
+        beatPreview: [
+          { order: 1, label: "起手", summary: "银狼和星死盯最后半块蛋糕卷", status: "confirmed", approxSeconds: 18 },
+          { order: 2, label: "假笑", summary: "流萤路过想平分，转身两人继续亮餐具", status: "confirmed", approxSeconds: 18 },
+          { order: 3, label: "铅块拔河", summary: "银狼骗星看鞋却和铅块猫爪拔河死活撬不动盘子", status: "confirmed", approxSeconds: 22 },
+          { order: 4, label: "翻倒回扣", summary: "芝麻酥一口吞掉松爪，银狼向后翻倒被星补刀旧规则", status: "confirmed", approxSeconds: 22 }
+        ]
+      },
+      questions: []
+    }
+  });
+
+  // 3) 即使标题已在共创中改名，再次点同一张 T2 卡片「直接出稿」绝不能重置回原始 T2 卡片
+  const sameCardDraft = controller.prepareTopicPick(topicMsg.id, "T2", { autoDraft: true });
+  assert.equal(sameCardDraft.ok, true);
+  assert.equal(sameCardDraft.action, "draft_existing_plan");
+  assert.equal(sameCardDraft.preservedCoCreation, true);
+  assert.equal(controller.planState.workingTitle, "银狼：谁先松手谁是小狗");
+  assert.match(controller.planState.beatPreview[2].summary, /铅块猫爪拔河/u);
+  assert.ok(controller.planState.confirmed.some((d) => d.id === "D9" && d.source === "author"));
+
+  // 4) 同卡再点「继续共创」也不重置
+  const sameCardChat = controller.prepareTopicPick(topicMsg.id, "T2", { autoDraft: false });
+  assert.equal(sameCardChat.action, "continue_existing_plan");
+  assert.equal(sameCardChat.preservedCoCreation, true);
+  assert.match(controller.planState.beatPreview[2].summary, /铅块猫爪拔河/u);
+
+  // 5) 持久化进 DirectorPlanSessionStore 再恢复，adoptedTopicRef 与 selectedEngine 完整往返
+  const { store, cleanup } = await tempStore();
+  try {
+    const saved = store.save({ series: "星铁", snapshot: controller.exportSnapshot() });
+    const loaded = store.get(saved.session.id);
+    assert.deepEqual(loaded.snapshot.adoptedTopicRef, { messageId: topicMsg.id, topicId: "T2" });
+    assert.deepEqual(loaded.snapshot.planState.selectedEngine, { id: "seed-engine-03", name: "文明谈判遭本能截胡" });
+
+    const restored = createDirectorPlanController({ enableFinalReview: true });
+    restored.loadSnapshot(loaded.snapshot);
+    assert.deepEqual(restored.adoptedTopicRef, { messageId: topicMsg.id, topicId: "T2" });
+
+    // 6) 旧历史快照（无 adoptedTopicRef 字段）也能凭 pickedTopicId 自动恢复防重置保护
+    const legacySnapshot = structuredClone(loaded.snapshot);
+    delete legacySnapshot.adoptedTopicRef;
+    const restoredLegacy = createDirectorPlanController({ enableFinalReview: true });
+    restoredLegacy.loadSnapshot(legacySnapshot);
+    assert.deepEqual(restoredLegacy.adoptedTopicRef, { messageId: topicMsg.id, topicId: "T2" });
+    const legacyDraftPick = restoredLegacy.prepareTopicPick(topicMsg.id, "T2", { autoDraft: true });
+    assert.equal(legacyDraftPick.preservedCoCreation, true);
+
+    // 7) 切换到另一张新卡 T1 时，应按新卡重新初始化并更新 adoptedTopicRef
+    const switchCard = restored.prepareTopicPick(topicMsg.id, "T1", { autoDraft: true });
+    assert.equal(switchCard.preservedCoCreation, false);
+    assert.equal(switchCard.action, "adopt_and_draft");
+    assert.deepEqual(restored.adoptedTopicRef, { messageId: topicMsg.id, topicId: "T1" });
+    assert.equal(restored.planState.workingTitle, "银狼：点刀哥，你对我的键盘做了什么？");
+  } finally {
+    await cleanup();
+  }
+});
+
 test("createPlanHistoryUi：自动恢复当前分镜故事对应规划、保存、另存修订、重命名与删除，且零浏览器存储", async () => {
   const src = await fs.readFile(new URL("../public/director-plan-history-ui.js", import.meta.url), "utf8");
   assert.equal(/\b(?:localStorage|sessionStorage|indexedDB)\s*\./u.test(src), false);

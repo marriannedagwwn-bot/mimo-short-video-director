@@ -1154,3 +1154,129 @@ test("新版导演终审卡片：展示本篇戏眼、最值得记住的画面�
   assert.match(html, /精简腾空间 · 第 3 场厨房念统计数据平行切镜/u);
   assert.match(html, /底线防穿帮复核（3\/5 项通过 · 修正 2 项）/u);
 });
+
+test("UI 同卡共创保护：已采用卡片改显「继续共创 / 按最新策划出稿」，再点出稿直传最新共创策划单", async () => {
+  const draftBodies = [];
+  const turnBodies = [];
+  const network = stubFetch({
+    "/api/director-agent/plan/sessions": () => ({
+      ok: true,
+      session: { id: "plan-same-topic-guard", series: "星铁" }
+    }),
+    "/api/director-agent/plan/turn": (body) => {
+      turnBodies.push(body);
+      return {
+        ok: true,
+        result: {
+          planTurn: {
+            reply: "切换新方向开聊",
+            planPatch: {},
+            planState: body.planState,
+            questions: []
+          }
+        },
+        usage: { calls: 1, promptTokens: 20, completionTokens: 20, totalTokens: 40 }
+      };
+    },
+    "/api/director-agent/plan/draft": (body) => {
+      draftBodies.push(body);
+      return {
+        ok: true,
+        result: {
+          draft: {
+            title: body.planState?.workingTitle || "出稿标题",
+            storyText: "**1　内　餐厅　日　（0–20 秒）**\n银狼跟芝麻酥拔河抢盘子。\n> 银狼：松爪！",
+            estimatedSeconds: 75,
+            suggestedFixedCharacter: "",
+            suggestedVertical: "",
+            dialogueLines: [{ speaker: "银狼", line: "松爪！" }],
+            aiFilledDetails: [],
+            notes: []
+          }
+        },
+        usage: { calls: 1, promptTokens: 40, completionTokens: 60, totalTokens: 100 }
+      };
+    }
+  });
+  const app = await loadAppUi({ fetch: network.fetch, confirm: () => true });
+  app.browserWorkspaceForTest.adopt({ id: "ws-same-topic-guard", generation: 1 });
+  app.setSourceLoadingForTest(false);
+  app.setDirectorAgentStartedForTest(true);
+  app.elements.fixedCharacter.value = "银狼，星核猎手黑客少女";
+  app.elements.vertical.value = "星铁日常轻喜剧";
+
+  app.directorPlan.beginTopics({ count: 2 });
+  const topicMsg = app.directorPlan.finishTopics({
+    topics: [
+      {
+        id: "T1",
+        title: "刃：别碰我的猫粮",
+        tagline: "另一张未选中卡",
+        openingHook: "开场A",
+        coreConflict: "冲突A",
+        escalationSecond: "升级A",
+        endingTwist: "结尾A",
+        cast: ["刃", "星"],
+        estimatedSeconds: 75,
+        narrativeMode: "dramatic"
+      },
+      {
+        id: "T2",
+        title: "银狼：最后一卷蛋糕",
+        tagline: "初始卡片文案",
+        openingHook: "两人死盯蛋糕",
+        coreConflict: "流萤想切一半",
+        escalationSecond: "原始扎空盘",
+        endingTwist: "原始 O_O 收尾",
+        cast: ["银狼", "星", "芝麻酥"],
+        estimatedSeconds: 80,
+        narrativeMode: "dramatic"
+      }
+    ]
+  });
+
+  // 选中 T2 进入共创后，再写入共创后的新节拍
+  app.directorPlan.prepareTopicPick(topicMsg.id, "T2", { autoDraft: false });
+  app.directorPlan.beginTurn({ freeText: "改成跟铅块猫爪拔河" });
+  app.directorPlan.finishTurn({
+    planTurn: {
+      reply: "已更新拔河中段",
+      planState: {
+        ...app.directorPlan.planState,
+        beatPreview: [
+          { order: 1, label: "起手", summary: "盯蛋糕", status: "confirmed", approxSeconds: 20 },
+          { order: 2, label: "拔河", summary: "银狼跟铅块猫爪拔河撬不动盘子", status: "confirmed", approxSeconds: 30 },
+          { order: 3, label: "回扣", summary: "猫松爪银狼翻倒被星补刀旧规矩", status: "confirmed", approxSeconds: 25 }
+        ]
+      },
+      questions: []
+    }
+  });
+  app.renderDirectorPlan();
+
+  // 检查 UI 按钮文案（T2 为已采用卡，T1 为未采用卡）
+  const html = app.elements.directorPlanMessages.innerHTML;
+  assert.match(html, /data-dp-pick-topic-plan="[^"]+:T2"[^>]*>继续共创<\/button>/u);
+  assert.match(html, /data-dp-pick-topic-draft="[^"]+:T2"[^>]*>按最新策划出稿 →<\/button>/u);
+  assert.match(html, /data-dp-pick-topic-plan="[^"]+:T1"[^>]*>选这个，接着细聊<\/button>/u);
+
+  // 1. 再次点同一张卡 T2「继续共创」：不应发重复 turn，也不应重置已共创节拍
+  await app.pickDirectorPlanTopic(topicMsg.id, "T2", { autoDraft: false });
+  assert.equal(turnBodies.length, 0, "Clicking continue on same adopted topic should not resend opening turn");
+  assert.ok(app.directorPlan.planState.beatPreview.some((b) => b.summary.includes("铅块猫爪拔河")));
+
+  // 2. 再次点同一张卡 T2「按最新策划出稿」：走真实 pickDirectorPlanTopic，直传最新共创策划单而非退回初始卡
+  await app.pickDirectorPlanTopic(topicMsg.id, "T2", { autoDraft: true });
+  assert.equal(draftBodies.length, 1);
+  assert.ok(
+    draftBodies[0].planState.beatPreview.some((b) => b.summary.includes("铅块猫爪拔河")),
+    `draft payload must keep co-created tug-of-war beat instead of resetting to T2: ${JSON.stringify(draftBodies[0].planState.beatPreview)}`
+  );
+
+  // 3. 切到另一张卡 T1：才真正切题并重开共创 turn
+  app.directorPlan.setViewMode("plan");
+  await app.pickDirectorPlanTopic(topicMsg.id, "T1", { autoDraft: false });
+  assert.equal(turnBodies.length, 1, "Switching to another topic card should trigger a new turn");
+  assert.equal(app.directorPlan.adoptedTopicRef?.topicId, "T1");
+  assert.equal(app.directorPlan.planState.workingTitle, "刃：别碰我的猫粮");
+});

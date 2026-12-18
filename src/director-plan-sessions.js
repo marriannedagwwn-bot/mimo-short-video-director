@@ -61,6 +61,14 @@ function normalizeRunId(value) {
   return String(value).replace(/[\u0000-\u001f]/gu, "").trim().slice(0, 120);
 }
 
+function normalizeAdoptedTopicRef(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const messageId = String(raw.messageId || "").replace(/[\u0000-\u001f]/gu, "").trim().slice(0, 64);
+  const topicId = String(raw.topicId || "").replace(/[\u0000-\u001f]/gu, "").trim().slice(0, 32);
+  if (!messageId || !topicId) return null;
+  return { messageId, topicId };
+}
+
 function normalizeUsageTotal(value) {
   const src = value && typeof value === "object" ? value : {};
   return {
@@ -408,6 +416,7 @@ export class DirectorPlanSessionStore {
       parsed = {};
     }
     const mediaAssets = this.#hydrateMediaAssets(parsed.mediaAssets);
+    const adoptedTopicRef = normalizeAdoptedTopicRef(parsed.adoptedTopicRef);
     const snapshot = {
       sequence: Math.max(0, Math.floor(Number(parsed.sequence) || 0)),
       messages: Array.isArray(parsed.messages) ? parsed.messages : [],
@@ -420,7 +429,8 @@ export class DirectorPlanSessionStore {
       usageTotal: normalizeUsageTotal(parsed.usageTotal),
       mediaAssets,
       imageSeq: Math.max(0, Math.floor(Number(parsed.imageSeq) || 0)),
-      videoSeq: Math.max(0, Math.floor(Number(parsed.videoSeq) || 0))
+      videoSeq: Math.max(0, Math.floor(Number(parsed.videoSeq) || 0)),
+      ...(adoptedTopicRef ? { adoptedTopicRef } : {})
     };
     return {
       session: this.#rowToSummary(row),
@@ -489,6 +499,8 @@ export class DirectorPlanSessionStore {
     const referencedHashes = new Set();
     const storedMediaAssets = this.#dehydrateMediaAssets(rawSnapshot.mediaAssets, referencedHashes);
 
+    const adoptedTopicRef = normalizeAdoptedTopicRef(rawSnapshot.adoptedTopicRef);
+
     const storedSnapshot = {
       sequence: Math.max(0, Math.floor(Number(rawSnapshot.sequence) || messages.length)),
       messages,
@@ -501,7 +513,8 @@ export class DirectorPlanSessionStore {
       usageTotal: normalizeUsageTotal(rawSnapshot.usageTotal),
       mediaAssets: storedMediaAssets,
       imageSeq: Math.max(0, Math.floor(Number(rawSnapshot.imageSeq) || 0)),
-      videoSeq: Math.max(0, Math.floor(Number(rawSnapshot.videoSeq) || 0))
+      videoSeq: Math.max(0, Math.floor(Number(rawSnapshot.videoSeq) || 0)),
+      ...(adoptedTopicRef ? { adoptedTopicRef } : {})
     };
 
     const now = new Date().toISOString();

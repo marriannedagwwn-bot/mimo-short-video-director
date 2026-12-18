@@ -12714,14 +12714,17 @@ async function requestDirectorPlanTopics({ direction = "", count, more = false }
 
 async function pickDirectorPlanTopic(messageId, topicId, { autoDraft = true } = {}) {
   if (directorPlanReadingFiles || planLibraryUi.busy || directorPlan.pendingKind) return null;
-  const topic = directorPlan.findTopic(messageId, topicId);
-  if (!topic) return null;
-  directorPlan.markTopicPicked(messageId, topicId);
-  directorPlan.adoptTopicToPlan(topic, { lockConfirmed: autoDraft });
+  const decision = directorPlan.prepareTopicPick(messageId, topicId, { autoDraft });
+  if (!decision?.ok) return null;
+  const { topic, action } = decision;
   renderDirectorPlan();
   void planHistoryUi.saveNow();
   if (autoDraft) {
     return requestDirectorPlanDraftNow({ draftFormat: "sceneScript" });
+  }
+  if (action === "continue_existing_plan") {
+    elements.directorPlanInput?.focus();
+    return null;
   }
   return sendDirectorPlanTurn({
     freeText: `我对选题「${topic.title}」感兴趣，先按这个方向聊聊。开场、中段和结尾都还可以改，挑 1–2 个最影响戏眼和动作拉扯的关键分叉问我。`,

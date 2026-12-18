@@ -72,7 +72,8 @@ export function renderDirectorPlanMessages(el, controller, { scrollToEnd = false
   }
   const active = controller.activeQuestions;
   const busy = Boolean(controller.pendingKind);
-  const items = messages.map((msg) => messageHtml(msg, active, busy)).join("");
+  const adoptedTopicRef = controller.adoptedTopicRef || null;
+  const items = messages.map((msg) => messageHtml(msg, active, busy, adoptedTopicRef)).join("");
   const waitingText = controller.pendingKind === "turn"
     ? "正在顺着你的想法推演下一轮分叉…"
     : controller.pendingKind === "topics"
@@ -136,7 +137,7 @@ export function libraryRefsHtml(refs, memeCandidateCount) {
   return `<details class="dp-library-refs"><summary>本次参考 · ${summaryText || `${refs.length} 条系列资料`}</summary><ul>${rows}</ul></details>`;
 }
 
-function messageHtml(msg, activeQuestions, busy = false) {
+function messageHtml(msg, activeQuestions, busy = false, adoptedTopicRef = null) {
   const who = msg.role === "user" ? "" : msg.role === "error" ? "故事规划助手 · 出错了" : "故事规划助手";
   const whoHtml = who ? `<span class="dp-msg-who">${escapeHtml(who)}</span>` : "";
   const body = msg.text ? `<p class="dp-msg-body">${escapeHtml(msg.text)}</p>` : "";
@@ -144,7 +145,7 @@ function messageHtml(msg, activeQuestions, busy = false) {
   const attachments = files.length ? `<p class="dp-msg-attachments">${files.join("　")}</p>` : "";
   const meta = msg.meta ? `<p class="dp-msg-meta">${escapeHtml(msg.meta)}</p>` : "";
   const qCard = msg.questions?.length ? questionCardHtml(msg, activeQuestions) : "";
-  const topicsCard = msg.topics?.length ? topicsCardHtml(msg, busy) : "";
+  const topicsCard = msg.topics?.length ? topicsCardHtml(msg, busy, adoptedTopicRef) : "";
   const bibleBadge = msg.styleBible?.title ? `<small class="dp-library-bible-badge">已按《${escapeHtml(msg.styleBible.title)}》构思</small>` : "";
   return `<div class="dp-msg dp-msg-${escapeHtml(msg.role)}">${whoHtml}${body}${attachments}${topicsCard}${qCard}${libraryRefsHtml(msg.libraryRefs, msg.memeCandidateCount)}${bibleBadge}${meta}</div>`;
 }
@@ -153,8 +154,9 @@ function stripTopicBeatPrefix(text) {
   return String(text || "").trim().replace(/^(?:【)?(?:起手|升级一|升级二|中段升级|狠收尾|收尾)(?:[（(][^）)]*[）)])?(?:】)?\s*[:：]\s*/u, "");
 }
 
-function renderSingleTopicCard(msg, topic, busy = false) {
+function renderSingleTopicCard(msg, topic, busy = false, adoptedTopicRef = null) {
   const picked = msg.pickedTopicId === topic.id;
+  const isActiveAdopted = Boolean(adoptedTopicRef && adoptedTopicRef.messageId === msg.id && adoptedTopicRef.topicId === topic.id);
   const review = topic.review || null;
   const isTop2 = review?.verdict === "KEEP_TOP2";
   const isKilled = review?.verdict === "KILL";
@@ -211,28 +213,28 @@ function renderSingleTopicCard(msg, topic, busy = false) {
     </ul>
     ${reviewBlock}
     <div class="dp-topic-actions">
-      <button type="button" class="outline-button" data-dp-pick-topic-plan="${escapeHtml(msg.id)}:${escapeHtml(topic.id)}"${busy ? " disabled" : ""}>选这个，接着细聊</button>
-      <button type="button" class="primary-button dp-topic-draft-btn" data-dp-pick-topic-draft="${escapeHtml(msg.id)}:${escapeHtml(topic.id)}"${busy ? " disabled" : ""}>选这个，直接出完整剧本 →</button>
+      <button type="button" class="outline-button" data-dp-pick-topic-plan="${escapeHtml(msg.id)}:${escapeHtml(topic.id)}"${busy ? " disabled" : ""}>${isActiveAdopted ? "继续共创" : "选这个，接着细聊"}</button>
+      <button type="button" class="primary-button dp-topic-draft-btn" data-dp-pick-topic-draft="${escapeHtml(msg.id)}:${escapeHtml(topic.id)}"${busy ? " disabled" : ""}>${isActiveAdopted ? "按最新策划出稿 →" : "选这个，直接出完整剧本 →"}</button>
     </div>
   </article>`;
 }
 
-function topicsCardHtml(msg, busy = false) {
+function topicsCardHtml(msg, busy = false, adoptedTopicRef = null) {
   const list = Array.isArray(msg.topics) ? msg.topics : [];
   const topList = list.filter((t) => t?.review?.verdict === "KEEP_TOP2");
   const killedList = list.filter((t) => t?.review?.verdict === "KILL");
   let bodyHtml = "";
   if (topList.length && killedList.length) {
     const pickedKilled = killedList.some((t) => t.id === msg.pickedTopicId);
-    const topCards = topList.map((topic) => renderSingleTopicCard(msg, topic, busy)).join("");
-    const killedCards = killedList.map((topic) => renderSingleTopicCard(msg, topic, busy)).join("");
+    const topCards = topList.map((topic) => renderSingleTopicCard(msg, topic, busy, adoptedTopicRef)).join("");
+    const killedCards = killedList.map((topic) => renderSingleTopicCard(msg, topic, busy, adoptedTopicRef)).join("");
     bodyHtml = `<div class="dp-topics-list">${topCards}</div>
       <details class="dp-topics-killed"${pickedKilled ? " open" : ""}>
         <summary>查看被盲评淘汰的 ${killedList.length} 条候选（含毙稿理由，可随时反选）</summary>
         <div class="dp-topics-list">${killedCards}</div>
       </details>`;
   } else {
-    const cards = list.map((topic) => renderSingleTopicCard(msg, topic, busy)).join("");
+    const cards = list.map((topic) => renderSingleTopicCard(msg, topic, busy, adoptedTopicRef)).join("");
     bodyHtml = `<div class="dp-topics-list">${cards}</div>`;
   }
   return `${bodyHtml}<div class="dp-topics-footer"><button type="button" class="outline-button dp-more-topics-btn" data-dp-more-topics${busy ? " disabled" : ""}>换一批选题</button></div>`;

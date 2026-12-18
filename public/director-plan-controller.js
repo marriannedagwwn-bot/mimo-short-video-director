@@ -50,6 +50,35 @@ export function createDirectorPlanController({ maxMessages = 120, enableFinalRev
   let stagedMedia = [];
   let imageSeq = 0;
   let videoSeq = 0;
+  let adoptedTopicRef = null;
+
+  function normalizeTopicRef(ref, list = messages) {
+    if (!ref || typeof ref !== "object") return null;
+    const messageId = String(ref.messageId || "").trim();
+    const topicId = String(ref.topicId || "").trim();
+    if (!messageId || !topicId) return null;
+    const msg = list.find((item) => item.id === messageId);
+    if (!msg?.topics?.some((t) => t.id === topicId)) return null;
+    return { messageId, topicId };
+  }
+
+  function inferLegacyAdoptedTopicRef(list, state) {
+    const hasPlan = Boolean(
+      state?.premise
+      || state?.workingTitle
+      || (Array.isArray(state?.confirmed) && state.confirmed.length)
+      || (Array.isArray(state?.beatPreview) && state.beatPreview.length)
+    );
+    if (!hasPlan) return null;
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const msg = list[i];
+      const pickedId = String(msg?.pickedTopicId || "").trim();
+      if (pickedId && Array.isArray(msg.topics) && msg.topics.some((t) => t.id === pickedId)) {
+        return { messageId: msg.id, topicId: pickedId };
+      }
+    }
+    return null;
+  }
 
   function push(message) {
     const entry = { id: `plan-msg-${++sequence}`, ...message };
@@ -96,6 +125,14 @@ export function createDirectorPlanController({ maxMessages = 120, enableFinalRev
     get usageTotal() { return { ...usageTotal }; },
     get mediaAssets() { return mediaAssets; },
     get stagedMedia() { return stagedMedia; },
+    get adoptedTopicRef() { return adoptedTopicRef ? { ...adoptedTopicRef } : null; },
+    isTopicAdopted(messageId, topicId) {
+      return Boolean(
+        adoptedTopicRef
+        && adoptedTopicRef.messageId === String(messageId || "")
+        && adoptedTopicRef.topicId === String(topicId || "")
+      );
+    },
     get hasContent() {
       return Boolean(
         messages.length
@@ -120,7 +157,8 @@ export function createDirectorPlanController({ maxMessages = 120, enableFinalRev
         usageTotal: { ...usageTotal },
         mediaAssets: mediaAssets.map(serializeMediaForSnapshot),
         imageSeq,
-        videoSeq
+        videoSeq,
+        ...(adoptedTopicRef ? { adoptedTopicRef: { ...adoptedTopicRef } } : {})
       };
     },
 
@@ -164,6 +202,9 @@ export function createDirectorPlanController({ maxMessages = 120, enableFinalRev
       }, 0);
       imageSeq = Math.max(maxImgSeq, Math.floor(Number(src.imageSeq) || 0));
       videoSeq = Math.max(maxVidSeq, Math.floor(Number(src.videoSeq) || 0));
+      adoptedTopicRef = src.adoptedTopicRef !== undefined
+        ? normalizeTopicRef(src.adoptedTopicRef, messages)
+        : inferLegacyAdoptedTopicRef(messages, planState);
     },
 
     setFinalReviewEnabled(value) {
@@ -193,6 +234,7 @@ export function createDirectorPlanController({ maxMessages = 120, enableFinalRev
       stagedMedia = [];
       imageSeq = 0;
       videoSeq = 0;
+      adoptedTopicRef = null;
     },
 
     allocateMediaSlot(kind) {
@@ -493,9 +535,17 @@ export function createDirectorPlanController({ maxMessages = 120, enableFinalRev
       }
     },
 
-    adoptTopicToPlan(topic, options) {
+    adoptTopicToPlan(topic, options = {}) {
       closePendingQuestionCard("superseded", "已改用新选定的选题");
       planState = buildPlanStateFromTopic(topic, options);
+      if (options?.messageId) {
+        adoptedTopicRef = normalizeTopicRef({
+          messageId: options.messageId,
+          topicId: options.topicId || topic?.id
+        }, messages);
+      } else {
+        adoptedTopicRef = null;
+      }
       draft = null;
       draftVersion = "polished";
       draftViewMode = "read";
@@ -504,6 +554,35 @@ export function createDirectorPlanController({ maxMessages = 120, enableFinalRev
       draftQuoteSeq = 0;
       viewMode = "plan";
       return planState;
+    },
+
+    prepareTopicPick(messageId, topicId, { autoDraft = true } = {}) {
+      const topic = this.findTopic(messageId, topicId);
+      if (!topic) return { ok: false };
+      this.markTopicPicked(messageId, topicId);
+      const hasCurrentPlan = Boolean(
+        planState.premise
+        || planState.confirmed.length
+        || planState.beatPreview.length
+      );
+      if (this.isTopicAdopted(messageId, topicId) && hasCurrentPlan) {
+        if (autoDraft) {
+          closePendingQuestionCard("superseded", "已按最新策划直接出稿");
+          draftQuotes = [];
+          draftQuoteSeq = 0;
+          viewMode = "plan";
+          return { ok: true, topic, action: "draft_existing_plan", preservedCoCreation: true };
+        }
+        viewMode = "plan";
+        return { ok: true, topic, action: "continue_existing_plan", preservedCoCreation: true };
+      }
+      this.adoptTopicToPlan(topic, { lockConfirmed: autoDraft, messageId, topicId });
+      return {
+        ok: true,
+        topic,
+        action: autoDraft ? "adopt_and_draft" : "adopt_and_discuss",
+        preservedCoCreation: false
+      };
     },
 
     allProposedTopicTitles() {
