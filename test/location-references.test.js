@@ -16,7 +16,7 @@ import {
   withLocationReference,
   withoutLocationReference
 } from "../public/location-references.js";
-import { buildLocationReferenceImagePrompt, defaultReferenceLocation, layoutWithoutCharacters, locationImageSize, openingLighting } from "../public/location-reference-prompt.js";
+import { buildLocationReferenceImagePrompt, defaultReferenceLocation, layoutWithoutCharacters, locationImageSize, openingLighting, sceneArtStyleForLocationImage } from "../public/location-reference-prompt.js";
 import { buildJimengImageRequestBody } from "../src/jimeng-client.js";
 import { ensureStoryboardPlan } from "../src/storyboard-contract.js";
 import { OutputContractError } from "../src/validation.js";
@@ -348,7 +348,7 @@ test("空景提示词：删掉写到登记角色名的分句，画风为空整�
     "布局：院门在画面左前方；院中央铺一大块蓝白条塑料布，摊满带壳沾泥的花生；右侧是屋檐；院里一棵树。",
     "光线：午后暖黄的光",
     "画风：二维日系动画",
-    "构图：动画电影实景正常透视平视全景，机位置于场景内部自然取景（室内场景必须有完整天花板、四周封闭墙面与地面，严禁画成无天花板的微缩模型盒、建筑剖面图或三面舞台箱；室外场景自然延展天空与远景，不凭空添无关杂物）；画面干净清爽、光影柔和不过度写实杂乱，留出前景角色表演空间，未点名亮起的电子屏幕与灯具一律熄灭不发光，画面中不要出现多余文字、招牌字母或水印。",
+    "构图：电影级正常透视平视取景，机位置于场景内部自然取景，优先采用横平竖直的正面或微偏平视舞台构图与标准中焦视角，避免夸张广角畸变与尖锐大斜墙（室内场景必须有完整天花板、四周封闭墙面与地面，严禁画成无天花板的微缩模型盒、建筑剖面图或三面舞台箱；室外场景自然延展通透天空与层次远景），前景地面平整开阔、留出角色表演空间，不在画面底缘凭空切入遮挡主体的前景台面。\n质感与氛围：电影级高精致度场景美术，真实物理材质与细腻光影过渡（室内空间自然呈现深浅温润实木纹理与地板柔光反光、厚实蓬松长毛地毯与布艺织物褶皱、瓷砖与金属自然高光、通透窗景与贴合空间格调的精装软装如简约装饰画、大型真叶绿植、垂坠窗帘等，饱满温暖有生活气息；室外空间注重自然材质肌理、植被层次与通透天光空气感）；光影突出明确主光方向、明暗纵深与冷暖色温层次（日景与开灯室内突出明朗斜射阳光光斑、地板柔光反射与温暖琥珀色台灯/壁灯微光烘托；暗场及剧情明确关闭的灯具、未点名亮起的电子屏幕一律保持熄灭不发光），画面中不要出现多余文字、招牌字母或水印。",
     "本次需要输出 2 张候选图，都是同一个地点、同样的布局，取景角度可以轻微变化。"
   ].join("\n"));
   assert.doesNotMatch(buildLocationReferenceImagePrompt({ location: YARD_LOCATION, characterNames: [], artStyle: "" }), /画风|候选图/u);
@@ -442,6 +442,90 @@ test("空景光线保留开场静态细节与设备熄灭状态，同时截断�
     openingLighting("S2为明亮清透的午后暖阳由右侧落地窗斜洒入客厅，室内吊灯保持熄灭不发光；S4经过四十分钟后转为晚阳。", { firstSceneId: "S2" }),
     "明亮清透的午后暖阳由右侧落地窗斜洒入客厅，室内吊灯保持熄灭不发光"
   );
+
+  // 2026-12-19（run-9e779154 走廊矮柜实测回归）：S1 句首无「在」字的动态推碰/滑落描述不能漏进开场空景，
+  // 仅保留开场静置礼盒状态；合法反例：同场 S1 静态平放/闭合描述照常保留。
+  const corridorPrompt = buildLocationReferenceImagePrompt({
+    location: {
+      name: "住宅走廊矮柜旁",
+      sourceSceneIds: ["S1", "S2", "S3"],
+      layout: "走廊靠墙摆放胡桃木矮柜，台面中段放着小狐狸图案礼盒，右角摆着陶瓷花瓶。",
+      lighting: "午后明朗阳光斜射入走廊，在木地板上投出柔和光斑。"
+    },
+    characterNames: ["银狼", "刃", "芝麻酥"],
+    props: [
+      {
+        name: "小狐狸图案礼盒与狐狸限定掌机",
+        appearanceAndSupport: "浅米底印有小狐狸轮廓图案的方形硬质礼盒，平放于走廊矮柜台面中段；S1被热瓷盘推碰后盒盖滑落至矮柜台面右缘斜放，敞开的盒底托盘内平躺着崭新锃亮、屏幕完整熄灭的深灰配橙狐狸限定掌机。"
+      },
+      {
+        name: "陶瓷花瓶",
+        appearanceAndSupport: "S1开场整齐静置在住宅走廊矮柜台面右角的米白哑光陶瓷花瓶。"
+      }
+    ],
+    artStyle: "2.5D日系Q版轻喜剧动画"
+  });
+  assert.match(corridorPrompt, /浅米底印有小狐狸轮廓图案的方形硬质礼盒，平放于走廊矮柜台面中段/u);
+  assert.doesNotMatch(corridorPrompt, /推碰|滑落|敞开的盒底托盘|深灰配橙狐狸限定掌机/u);
+  assert.match(corridorPrompt, /S1开场整齐静置在住宅走廊矮柜台面右角的米白哑光陶瓷花瓶/u);
+
+  // 2026-12-19（run-7b48f0c2 厨房退回描边实测回归）：2.5D 混合画风生空景时剥离人物赛璐璐/描边/动画词，
+  // 防止厨房等线条密集场景退回动漫线稿；合法反例：纯 2D/水彩/3D 统一画风原样保留。
+  const hybridNew = "2.5D日系Q版轻喜剧动画（清晰深色描边2D赛璐璐Q版角色，搭配电影级暖光3D精装实景摄影背景、明亮阳光光斑、暖黄氛围灯与浅景深奶油虚化）";
+  const hybridOld = "2.5D 日系动画风格，赛璐璐人物，半写实 3D 背景，低饱和度配色，柔和电影级光影。";
+  for (const style of [hybridNew, hybridOld]) {
+    const kitchenPrompt = buildLocationReferenceImagePrompt({
+      location: { name: "温馨厨房", sourceSceneIds: ["S1"], layout: "胡桃木橱柜配奶白石台面，右侧明亮窗户。", lighting: "清晨阳光斜射入室，台面暖黄灯带开启" },
+      artStyle: style
+    });
+    assert.match(kitchenPrompt, /^画风：电影级3D精装建筑室内渲染与电影实景摄影质感/mu);
+    assert.doesNotMatch(kitchenPrompt, /赛璐璐|描边|Q版|低饱和/u);
+  }
+  assert.equal(sceneArtStyleForLocationImage("二维日系动画"), "二维日系动画");
+  assert.equal(sceneArtStyleForLocationImage("水彩绘本"), "水彩绘本");
+  assert.equal(sceneArtStyleForLocationImage("三维卡通动画"), "三维卡通动画");
+  assert.equal(sceneArtStyleForLocationImage(""), "");
+
+  // 2026-12-19（run-7b48f0c2 实测回归）：即使 layout 未点名道具名、且道具说明后半句提到角色名或后续变化，
+  // 只要道具开场静态部分明确点名了本场地，就必须带入开场初态；同时绝不漏入手持道具或后续带入/推开/碎屏态。
+  const run7bProps = [
+    {
+      name: "不锈钢自动喂食器（带凹痕金属食盆）",
+      appearanceAndSupport: "圆润银白色机身配半圆形不锈钢金属食盆，稳稳摆放在温馨厨房料理台左端桌角；不锈钢食盆内壁完全干燥光洁、无任何食物残留。"
+    },
+    {
+      name: "烤盘与金属夹子",
+      appearanceAndSupport: "深灰色长方形不粘烘焙烤盘与细长银色不锈钢食品夹；S1开场稳放于温馨厨房料理台中右侧，烤盘内排列着刚出炉、冒着细密热气的金黄小鱼干，刃夹完最后一条后烤盘内无剩余鱼干。"
+    },
+    {
+      name: "限定掌机礼盒与限定掌机本体",
+      appearanceAndSupport: "印有银紫色几何线条的硬质哑光白限量版掌机方盒；S1开场礼盒刚拆封、盒盖虚扣摆在走廊尽头矮柜台面中央，被热白瓷盘边缘推开后白色盒盖滑落至矮柜左侧台面；S3掌机屏面彻底碎裂成密布蛛网状裂纹。"
+    },
+    {
+      name: "白瓷盘与金黄小鱼干",
+      appearanceAndSupport: "温润釉面圆形浅口白瓷盘；S1盛满金黄小鱼干，由银狼单手端出厨房并稳放于走廊尽头矮柜台面右后靠墙一侧。"
+    },
+    {
+      name: "易拉罐汽水",
+      appearanceAndSupport: "蓝银撞色金属易拉罐汽水；S1至S2前半段始终稳握在银狼左手中。"
+    }
+  ];
+  const kitchenWithProps = buildLocationReferenceImagePrompt({
+    location: { name: "温馨厨房", sourceSceneIds: ["S1", "S2"], layout: "料理台左端留有宠物喂食区桌角，中右侧为备餐区。", lighting: "清晨阳光斜射入室" },
+    characterNames: ["银狼", "刃", "芝麻酥", "星"],
+    props: run7bProps
+  });
+  assert.match(kitchenWithProps, /不锈钢自动喂食器（.*稳稳摆放在温馨厨房料理台左端桌角/u);
+  assert.match(kitchenWithProps, /烤盘与金属夹子（.*S1开场稳放于温馨厨房料理台中右侧，烤盘内排列着刚出炉、冒着细密热气的金黄小鱼干）/u);
+  assert.doesNotMatch(kitchenWithProps, /刃夹完|限定掌机|易拉罐汽水/u);
+
+  const corridorWithProps = buildLocationReferenceImagePrompt({
+    location: { name: "走廊尽头矮柜旁", sourceSceneIds: ["S1", "S3"], layout: "左侧靠墙摆着浅胡桃木低矮边柜，柜面平整宽阔。", lighting: "清晨阳光斜洒入走廊" },
+    characterNames: ["银狼", "刃", "芝麻酥", "星"],
+    props: run7bProps
+  });
+  assert.match(corridorWithProps, /限定掌机礼盒与限定掌机本体（.*S1开场礼盒刚拆封、盒盖虚扣摆在走廊尽头矮柜台面中央）/u);
+  assert.doesNotMatch(corridorWithProps, /被热白瓷盘边缘推开|盒盖滑落|彻底碎裂|白瓷盘|不锈钢自动喂食器|易拉罐汽水/u);
 });
 
 test("空景参照另一个地点的场景图：多一行说明参考图管什么，不带时逐字不变", () => {

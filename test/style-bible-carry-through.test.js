@@ -21,12 +21,12 @@ const base = { durationWindow: { min: 30, max: 45 }, targetDurationSeconds: 36, 
 const editorial = input => ({ input, plan: {}, items: [{ ref: "I1" }], keptContent: [] });
 
 test("disabled and absent attachments preserve the pre-change storySource digest and prompt bytes", () => {
-  // Baseline without a style bible. Updated 2026-12-16 after run-ea11266e A01-A03 film inspection:
-  // granulated 3D floor-pet/furniture blocking, low-angle pet closeup furniture-leg anchoring,
-  // high-chair vs floor-pet height-gap guard, and cel-shaded mouth-crumb anti-drool translation.
+  // Baseline without a style bible. Updated 2026-12-19 after run-9e779154 & run-7b48f0c2 scene aesthetics upgrade:
+  // pure-positive rich interior materials/warm lamps, balanced stage framing, directional sunlight,
+  // and closeup shallow-DOF background blur in storyboard design guidance.
   const golden = {
-    design: "ac7a2dfe7e0b8aafe63da4299f22d0f69d7cb51ae750392639a04c74a850d709",
-    locked: "4bc4d4d06f91f9619865353834be49aa29d0d1f09ae9a814aab850e0e323a39e",
+    design: "d04d3745b402c95f7da95a68c3f27617499bb51bfce11b3f3d7b8256a32a6287",
+    locked: "6ba54233d10a9ed7cc63c77f5dd40008a3428465d842b8fdbdd88620888b3df6",
     review: "e181baabfa7ae1cff0c4f5fae635c770bb781f9b1596f38fce49b89cfefa2968",
     revision: "3fa85ab8e4ce335f87c450ae8ba37f2b65840a2d6c883a30735bc5258590fde1",
     Seedance: "67757707a8e7b26e760ac961fdae7dfe7d060022da120d1fc4865ef247ebf404",

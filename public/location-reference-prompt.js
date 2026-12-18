@@ -7,7 +7,22 @@
 import { normalizeCharacterArtStyle } from "./character-art-style.js";
 
 const EMPTY_SCENE_HEAD = "生成一张场景参考图：只画地点本身，画面里不要出现任何人物或动物。";
-const EMPTY_SCENE_FRAMING = "构图：动画电影实景正常透视平视全景，机位置于场景内部自然取景（室内场景必须有完整天花板、四周封闭墙面与地面，严禁画成无天花板的微缩模型盒、建筑剖面图或三面舞台箱；室外场景自然延展天空与远景，不凭空添无关杂物）；画面干净清爽、光影柔和不过度写实杂乱，留出前景角色表演空间，未点名亮起的电子屏幕与灯具一律熄灭不发光，画面中不要出现多余文字、招牌字母或水印。";
+const EMPTY_SCENE_FRAMING = "构图：电影级正常透视平视取景，机位置于场景内部自然取景，优先采用横平竖直的正面或微偏平视舞台构图与标准中焦视角，避免夸张广角畸变与尖锐大斜墙（室内场景必须有完整天花板、四周封闭墙面与地面，严禁画成无天花板的微缩模型盒、建筑剖面图或三面舞台箱；室外场景自然延展通透天空与层次远景），前景地面平整开阔、留出角色表演空间，不在画面底缘凭空切入遮挡主体的前景台面。\n质感与氛围：电影级高精致度场景美术，真实物理材质与细腻光影过渡（室内空间自然呈现深浅温润实木纹理与地板柔光反光、厚实蓬松长毛地毯与布艺织物褶皱、瓷砖与金属自然高光、通透窗景与贴合空间格调的精装软装如简约装饰画、大型真叶绿植、垂坠窗帘等，饱满温暖有生活气息；室外空间注重自然材质肌理、植被层次与通透天光空气感）；光影突出明确主光方向、明暗纵深与冷暖色温层次（日景与开灯室内突出明朗斜射阳光光斑、地板柔光反射与温暖琥珀色台灯/壁灯微光烘托；暗场及剧情明确关闭的灯具、未点名亮起的电子屏幕一律保持熄灭不发光），画面中不要出现多余文字、招牌字母或水印。";
+
+const HYBRID_3D_BG_CUE_RE = /(?:3D|半写实|写实背景|实景背景|精装.*背景|实拍.*背景)/iu;
+const ANIME_CHAR_CUE_RE = /(?:2\.5D|2D|赛璐璐|Q版|描边|日系.*动画)/iu;
+const PURE_CINEMATIC_3D_SCENE_STYLE = "电影级3D精装建筑室内渲染与电影实景摄影质感（真实物理材质肌理、深浅温润实木与蓬松织物质感、明亮温暖的斜射阳光光斑与地板柔光反光、温暖琥珀色局部氛围灯光晕、自然电影级色彩层次与柔和空气感）";
+
+// 2.5D 混合画风（2D 赛璐璐描边角色 + 3D 精装实景背景）生空景图时，绝不能把「赛璐璐」「描边」「Q版动画」
+// 这些属于人物的词带进空景提示词，否则生图模型会在橱柜、瓷砖、门框上画满动漫线稿；空景只保留纯正向的电影级 3D 实景渲染风格。
+export function sceneArtStyleForLocationImage(artStyle) {
+  const normalized = normalizeCharacterArtStyle(artStyle);
+  if (!normalized) return "";
+  if (HYBRID_3D_BG_CUE_RE.test(normalized) && ANIME_CHAR_CUE_RE.test(normalized)) {
+    return PURE_CINEMATIC_3D_SCENE_STYLE;
+  }
+  return normalized;
+}
 
 // 与角色参考图的 1728x2304 同属即梦 2K 档。尺寸与 JPEG 格式在即梦上还没真跑过，
 // 供应商拒绝就原样报错，不回退到别的尺寸。
@@ -149,29 +164,46 @@ function propAppearsInLayout(prop, location) {
   return tokens.some((token) => token.length >= 4 && layoutText.includes(token.slice(-3)));
 }
 
+const PROP_DYNAMIC_CHANGE_RE = /(?:(?:在\s*)?S\d+[^，,。；;]{0,20}(?:亮起|打开|倒空|滑落|推碰|推开|撞开|取走|拿走|端走|抱|夺回|插进|碎裂|踩碎|拔出|丢落|滚停|消失|吃尽)|被[^，,。；;]{0,16}(?:推开|撞开|推碰|打开|拿起|端走|端放|打碎|踩碎|拔出|取走|抱起|移走|按亮|掀开|丢落)|(?:滑落至|翻倒|碎裂|踩碎|吃尽|滚停|被拔出|夹完))/u;
+
+function locationMatchKeys(locName) {
+  const raw = String(locName || "").trim();
+  if (!raw) return [];
+  const short = raw.replace(/的/gu, "");
+  const trimmedTail = short.replace(/[旁边形前后里内外处上中下]+$/u, "");
+  const trimmedHead = short.replace(/^(?:门外|屋内|室内|室外|屋外)/u, "");
+  const trimmedBoth = trimmedHead.replace(/[旁边形前后里内外处上中下]+$/u, "");
+  return [...new Set([raw, short, trimmedTail, trimmedHead, trimmedBoth].filter((key) => key.length >= 2))];
+}
+
+function propMentionsLocation(text, propName, locKeys) {
+  if (!locKeys.length) return false;
+  const body = String(text || "");
+  const name = String(propName || "");
+  return locKeys.some((key) => body.includes(key) || name.includes(key));
+}
+
 export function openingLocationPropStates(location = {}, props = [], characterNames = []) {
   const list = Array.isArray(props) ? props.filter((row) => row && typeof row === "object") : [];
   if (!list.length) return "";
   const names = (Array.isArray(characterNames) ? characterNames : []).map((name) => String(name || "").trim()).filter(Boolean);
   const firstScene = Array.isArray(location?.sourceSceneIds) ? String(location.sourceSceneIds[0] || "").trim() : "";
-  const locName = String(location?.name || "").trim();
-  const shortLocName = locName.replace(/的/gu, "");
+  const locKeys = locationMatchKeys(location?.name);
   const lines = [];
   for (const prop of list) {
-    if (!propAppearsInLayout(prop, location)) continue;
+    const inLayout = propAppearsInLayout(prop, location);
     const raw = String(prop.appearanceAndSupport || "").trim();
     if (!raw) continue;
     const sentences = raw.split(/[。；;\n]+/u).map((s) => s.trim()).filter(Boolean);
     const keptSentences = [];
     for (const sentence of sentences) {
-      const probe = stripLocationOwnership(sentence, names);
-      if (names.some((name) => probe.includes(name))) continue;
       if (firstScene && /\bS\d+\b/u.test(sentence) && !new RegExp(`(?<![A-Za-z0-9])${firstScene}(?![A-Za-z0-9])`, "u").test(sentence)) continue;
       const cleanParts = sentence.split(/[，,]/u).map((p) => p.trim()).filter(Boolean);
       const staticParts = [];
       for (const part of cleanParts) {
         if (staticParts.length > 0 && TEMPORAL_LIGHTING_TRANSITION.test(part)) break;
-        if (/在\s*S\d+.*?(?:亮起|打开|倒空|滑落|取走|抱|夺回|插进)/u.test(part)) break;
+        if (names.length && mentionsCharacter(part, names)) break;
+        if (PROP_DYNAMIC_CHANGE_RE.test(part)) break;
         staticParts.push(part);
       }
       if (staticParts.length) keptSentences.push(staticParts.join("，"));
@@ -179,10 +211,10 @@ export function openingLocationPropStates(location = {}, props = [], characterNa
     }
     if (!keptSentences.length) continue;
     const joined = keptSentences.join("；");
-    // 道具只属于明确提及本场地、或本场开场有状态约束（熄灭/关闭/黑屏/亮着/摆放在/码放在）的固定陈设
-    const mentionsLoc = locName && (joined.includes(locName) || (shortLocName.length >= 2 && joined.includes(shortLocName))
-      || String(prop.name || "").includes(locName) || (shortLocName.length >= 2 && String(prop.name || "").includes(shortLocName)));
-    const hasExplicitState = /熄灭|关闭|黑屏|不发光|亮着|数字|密封|平整|摆放在|码放在|静置/u.test(joined);
+    // 道具属于本场地的条件：layout 已点名，或开场静态说明明确点名了本场地（即使 layout 漏写也不丢失开场摆在场内的剧情道具）。
+    const mentionsLoc = propMentionsLocation(joined, prop.name, locKeys);
+    if (!inLayout && !mentionsLoc) continue;
+    const hasExplicitState = /熄灭|关闭|黑屏|不发光|亮着|数字|密封|平整|摆放在|摆在|码放在|静置|平放于|稳放于|置于|位于|闭合|虚扣/u.test(joined);
     if (!mentionsLoc && !hasExplicitState) continue;
     const label = String(prop.name || "").replace(/（[^）]*）|\([^)]*\)/gu, "").trim();
     lines.push(label ? `${label}（${joined}）` : joined);
@@ -220,7 +252,7 @@ export function buildLocationReferenceImagePrompt({ location = {}, characterName
   const firstSceneId = Array.isArray(location?.sourceSceneIds) ? String(location.sourceSceneIds[0] || "").trim() : "";
   const lighting = openingLighting(location?.lighting, { characterNames, firstSceneId });
   const propStates = openingLocationPropStates(location, props, characterNames);
-  const style = normalizeCharacterArtStyle(artStyle);
+  const style = sceneArtStyleForLocationImage(artStyle);
   const total = Number(count) || 1;
   const referenceName = String(referenceLocationName || "").trim();
   return [
