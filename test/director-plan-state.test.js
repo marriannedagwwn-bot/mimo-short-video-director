@@ -283,3 +283,57 @@ test("选题请求校验与选题转策划单：count 边界、未知字段拦�
   assert.equal(checkedFour.beatPreview[2].status, "confirmed");
   assert.deepEqual(checkedFour.beatPreview.map((b) => b.approxSeconds), [12, 23, 25, 20]);
 });
+
+test("可选字段向后兼容：confirmed[].source 与 selectedEngine 缺省兼容旧快照，并正确区分作者硬锁与 AI 软填充", () => {
+  // 1) 严格向后兼容：不含 source 与 selectedEngine 的旧 planState 正常过检
+  const legacy = normalizeDirectorPlanState({
+    workingTitle: "旧版蛋糕卷",
+    narrativeMode: "dramatic",
+    premise: "抢最后半块蛋糕",
+    openingPremises: [],
+    confirmed: [{ id: "D1", topic: "核心选题", statement: "旧版无 source 字段" }],
+    delegated: [],
+    lockedDialogue: [],
+    openTopics: [],
+    beatPreview: []
+  });
+  assert.equal(legacy.confirmed[0].source, undefined);
+  assert.equal(legacy.selectedEngine, undefined);
+
+  // 2) buildPlanStateFromTopic 产出 source: "ai_topic" 并保留 selectedEngine
+  const fromCard = buildPlanStateFromTopic({
+    title: "银狼：最后一卷蛋糕",
+    tagline: "抢最后半块草莓蛋糕卷",
+    openingHook: "两人死盯盘中蛋糕",
+    coreConflict: "流萤拿刀切一半引发假笑",
+    escalationSecond: "骗星看鞋却与猫爪拔河",
+    endingTwist: "猫一口吞掉并回扣旧规矩",
+    cast: ["银狼", "星", "芝麻酥", "流萤"],
+    estimatedSeconds: 80,
+    narrativeMode: "dramatic",
+    engineId: "seed-engine-03",
+    engineName: "文明谈判遭本能截胡"
+  });
+  const checkedCard = normalizeDirectorPlanState(fromCard);
+  assert.ok(checkedCard.confirmed.every((d) => d.source === "ai_topic"));
+  assert.deepEqual(checkedCard.selectedEngine, { id: "seed-engine-03", name: "文明谈判遭本能截胡" });
+
+  // 3) 共创补丁可按 decisionSource 标成 author，并原样保留 selectedEngine
+  const patched = applyDirectorPlanPatch(checkedCard, {
+    addConfirmed: [{ topic: "中段博弈", statement: "银狼跟铅块猫爪拔河撬不动盘子" }],
+    updateConfirmed: [{ id: "D6", statement: "猫吃掉蛋糕后银狼翻倒，星补刀旧规则", reasonFromAuthor: "作者改由猫吃并保留拔河" }],
+    removeConfirmed: [],
+    addDelegated: []
+  }, { allowModifyExisting: true, decisionSource: "author" });
+  const updatedD6 = patched.state.confirmed.find((d) => d.id === "D6");
+  const added = patched.state.confirmed.find((d) => d.topic === "中段博弈");
+  assert.equal(updatedD6?.source, "author");
+  assert.equal(added?.source, "author");
+  assert.deepEqual(patched.state.selectedEngine, { id: "seed-engine-03", name: "文明谈判遭本能截胡" });
+
+  // 4) 非法 source 显式拒收
+  assert.throws(() => normalizeDirectorPlanState({
+    ...legacy,
+    confirmed: [{ id: "D1", topic: "核心", statement: "内容", source: "unknown" }]
+  }), DirectorPlanInputError);
+});

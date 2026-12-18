@@ -287,6 +287,97 @@ export function mockDirectorPlanEngineExtract({ sourceTitle = "" } = {}) {
   });
 }
 
+export function normalizeEngineIdealScenes(rawIdealScenes = "") {
+  const text = String(rawIdealScenes || "").trim();
+  const nums = [...text.matchAll(/\d+/gu)].map((m) => Number(m[0])).filter((n) => Number.isFinite(n) && n > 0);
+  if (!nums.length) return "3-4场";
+  const rawMin = nums[0];
+  const rawMax = nums.length >= 2 ? Math.max(nums[0], nums[1]) : nums[0];
+  const clampedMin = Math.max(3, Math.min(4, rawMin));
+  const clampedMax = Math.max(clampedMin, Math.min(5, rawMax));
+  return clampedMin === clampedMax ? `${clampedMin}场` : `${clampedMin}-${clampedMax}场`;
+}
+
+export function sanitizeEngineAvoidDomains(engine = {}, { characterNames = [] } = {}) {
+  const rawDomains = Array.isArray(engine?.antiCopyGuard?.bannedDomains)
+    ? engine.antiCopyGuard.bannedDomains
+    : [];
+  const names = [...new Set(
+    (Array.isArray(characterNames) ? characterNames : [])
+      .map((n) => String(n || "").trim())
+      .filter(Boolean)
+  )];
+  const cleaned = [];
+  for (const item of rawDomains) {
+    const text = String(item || "").trim();
+    if (!text || text.length > 24) continue;
+    const touchesCharacter = names.some((name) => (
+      name.length >= 2
+        ? text.includes(name)
+        : (text === name || text.startsWith(`${name}的`) || text.startsWith(`${name}家`) || text.endsWith(`给${name}`))
+    ));
+    if (touchesCharacter) continue;
+    if (!cleaned.includes(text)) cleaned.push(text);
+    if (cleaned.length >= 3) break;
+  }
+  return cleaned;
+}
+
+function summarizeEngineRoleDynamics(roleSlotTraits = {}) {
+  if (!roleSlotTraits || typeof roleSlotTraits !== "object") return [];
+  return Object.values(roleSlotTraits)
+    .map((v) => String(v || "").trim())
+    .filter(Boolean)
+    .slice(0, 3);
+}
+
+export function buildV7StoryEnginesSection(engines = [], { count = 2, characterNames = [] } = {}) {
+  const list = Array.isArray(engines) ? engines.filter(Boolean) : [];
+  if (!list.length) return "";
+  const cards = list.map((eng) => {
+    const avoidDomains = sanitizeEngineAvoidDomains(eng, { characterNames });
+    const roleDynamics = summarizeEngineRoleDynamics(eng.roleSlotTraits);
+    return {
+      id: String(eng.id || "").trim(),
+      engineName: String(eng.engineName || eng.name || "").trim(),
+      category: String(eng.category || "").trim(),
+      coreHumanMisalignment: String(eng.coreHumanMisalignment || "").trim(),
+      ...(roleDynamics.length ? { roleDynamics } : {}),
+      infoGapPattern: String(eng.infoGapPattern || "").trim(),
+      rhythmBudget: {
+        idealScenes: normalizeEngineIdealScenes(eng.rhythmBudget?.idealScenes),
+        maxDialogueLines: String(eng.rhythmBudget?.maxDialogueLines || "12-18句").trim()
+      },
+      ...(avoidDomains.length ? { avoidOriginalDomains: avoidDomains } : {})
+    };
+  });
+  return `## 【候选故事引擎库（已按最少使用与类别分散抽出 ${cards.length} 张，供本批 ${count} 条选题按需选用）】
+使用规则：
+1. 本批 ${count} 条选题优先各自挑选不同类别与机制的引擎，借用其中的「人性错位（coreHumanMisalignment）」与「信息差模式（infoGapPattern）」来构思全新日常故事，让矛盾从本系列角色的真实性格与关系自然长出；不要把 roleDynamics 当成机械槽位硬凑人数，也允许在作者指定了明确方向时跳过引擎自由构思（跳过则 engineId / engineName 留空）。
+2. 每张引擎里的 avoidOriginalDomains 是该引擎提取源片的旧题材领域，首轮构思必须避开这些旧领域，换到全新的生活情境与原生道具里重新生长！
+3. 严禁机械复读「两重错位叠加：一是…二是…」这类模板句式，直接用干脆利落的大白话写清人物欲望、误判与因果推进；选用了哪张引擎就在输出中如实填上对应的 engineId 与 engineName。
+${JSON.stringify(cards)}`;
+}
+
+export function buildV7SelectedEngineContext(engine, { characterNames = [] } = {}) {
+  if (!engine || typeof engine !== "object") return "";
+  const id = String(engine.id || "").trim();
+  const name = String(engine.engineName || engine.name || "").trim();
+  if (!id && !name) return "";
+  const avoidDomains = sanitizeEngineAvoidDomains(engine, { characterNames });
+  const roleDynamics = summarizeEngineRoleDynamics(engine.roleSlotTraits);
+  const lines = [
+    `## 【当前延续的故事引擎（保持核心错位与推进张力；作者本轮新意见始终优先）】`,
+    `- 引擎：${name || id}${engine.category ? `（${engine.category}）` : ""}${id ? ` [${id}]` : ""}`
+  ];
+  if (engine.coreHumanMisalignment) lines.push(`- 核心人性错位：${engine.coreHumanMisalignment}`);
+  if (engine.infoGapPattern) lines.push(`- 信息差推进：${engine.infoGapPattern}`);
+  if (roleDynamics.length) lines.push(`- 角色张力分工参考：${roleDynamics.join("；")}`);
+  lines.push(`- 推荐场数与台词预算：${normalizeEngineIdealScenes(engine.rhythmBudget?.idealScenes)}，对白 ${engine.rhythmBudget?.maxDialogueLines || "12-18句"}`);
+  if (avoidDomains.length) lines.push(`- 避开旧题材领域：${avoidDomains.join(" / ")}`);
+  return lines.join("\n");
+}
+
 export function buildStoryEnginesTopicsSection(engines = [], count = 6) {
   const list = Array.isArray(engines) ? engines.filter(Boolean) : [];
   if (!list.length) return "";

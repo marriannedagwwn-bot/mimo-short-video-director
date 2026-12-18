@@ -1040,9 +1040,13 @@ test("Hybrid cross-stage prompts eliminate 2-3 person turn conflict, reconstruct
     const turnCall = geminiPrompts.find((p) => p.schemaName === "director_v7_stage1_turn");
     assert.ok(turnCall, "Hybrid turn should call Gemini with director_v7_stage1_turn schema");
     assert.match(turnCall.systemPrompt, /2–4 名角色/u);
-    assert.match(turnCall.systemPrompt, /五种轮换喜剧骨架/u);
+    assert.match(turnCall.systemPrompt, /喜剧欲望因果链/u);
+    assert.match(turnCall.systemPrompt, /功能道具不超过 2 件/u);
+    assert.match(turnCall.systemPrompt, /严禁连续 18 秒以上/u);
     assert.match(turnCall.systemPrompt, /严禁编造「高频率肌肉热身」/u);
     assert.doesNotMatch(turnCall.systemPrompt, /至少 4 名角色/u);
+    assert.doesNotMatch(turnCall.systemPrompt, /自然选用最多 1 件原生小物件/u);
+    assert.doesNotMatch(turnCall.systemPrompt, /具体家具哪一侧几步远/u);
     assert.match(turnCall.prompt, /"reply":/u, "Prompt itself must specify explicit JSON keys because GeminiClient only sets responseMimeType=application/json");
     assert.match(turnCall.prompt, /"fourBeats":/u);
     assert.doesNotMatch(turnCall.systemPrompt, /2–3 位核心人物/u);
@@ -2172,7 +2176,10 @@ test("replays 2026-12-16 single-victim Silver Wolf / Sandrone streak samples and
     });
     assert.equal(topicCallCount, 2, "Should reject 3rd consecutive Silver Wolf lead on call 1 and rotate on call 2");
     assert.match(capturedTopicPrompts[0], /近期主角防连庄硬约束：最近已连续两集以「银狼」作为标题主视角/u);
-    assert.match(capturedTopicPrompts[0], /示范 B · 高冷长辈现代常识盲区破功/u);
+    assert.match(capturedTopicPrompts[0], /候选故事引擎库/u);
+    assert.doesNotMatch(capturedTopicPrompts[0], /示范 B · 高冷长辈现代常识盲区破功/u);
+    assert.doesNotMatch(capturedTopicPrompts[0], /【跨班底爆款选题结构示范/u);
+    assert.doesNotMatch(capturedTopicPrompts[0], /两重错位叠加：一是温馨对照组/u);
     assert.equal(topicsRes.topics.length, 2);
     assert.deepEqual(
       topicsRes.topics.map((t) => t.title.split("：")[0]),
@@ -2367,6 +2374,397 @@ test("本地小模型按需拉起用完即关，健康检查不误唤醒，且�
     assert.equal(reviseRes.metadata.storyPlanner.provider, "Gemini");
     assert.match(reviseRes.draft.storyText, /空奶粉罐/u);
   } finally {
+    library.db?.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("P1 回归：36 引擎贯通 V7 选题→记账→多轮共创，前提校验拦截「提到椅子但未立禁令」，终审区分作者硬锁与无代价软收尾", async () => {
+  const { DirectorPlanLibrary } = await import("../src/director-plan-library.js");
+  const { directorPlanDraftPolishPrompt } = await import("../src/director-plan-prompts.js");
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "v7-p1-regression-"));
+  const library = new DirectorPlanLibrary(path.join(tmpDir, "library.sqlite"));
+  try {
+    library.save({
+      series: "星铁",
+      kind: "character",
+      subject: "银狼",
+      facet: "人设与OOC红线",
+      detail: "毒舌游戏宅小姨，爱耍小聪明偷懒。"
+    });
+    library.save({
+      series: "星铁",
+      kind: "character",
+      subject: "刃",
+      facet: "人设与OOC红线",
+      detail: "冷面护短猫奴，话少。"
+    });
+    library.save({
+      series: "星铁",
+      kind: "character",
+      subject: "星",
+      facet: "人设与OOC红线",
+      detail: "Q版幼崽，叫刃二舅、银狼小姨。"
+    });
+
+    const bundle = buildDirectorV7LibraryBundle({
+      library,
+      series: "星铁",
+      creatorContext: { fixedCharacter: "", vertical: "星铁日常轻喜剧" },
+      topicCount: 2
+    });
+    assert.ok(bundle.storyEngines.length >= 4 && bundle.storyEngines.length <= 6, "Should sample 4-6 diverse engines from library.sqlite");
+    assert.equal(bundle.counts.storyEngine, bundle.storyEngines.length);
+    const capturedTopics = [];
+    const capturedTurns = [];
+    let pickedEnginesFromPrompt = [];
+    const mockGemini = {
+      async generateJson({ prompt, systemPrompt, responseSchema }) {
+        if (responseSchema?.name === "director_v7_stage1_turn") {
+          capturedTurns.push({ prompt, systemPrompt });
+          return {
+            reply: "按你的想法把拔河中段保留，让猫吃掉蛋糕后触发银狼翻倒。",
+            workingTitle: "银狼：谁先松手谁输",
+            narrativeMode: "dramatic",
+            mechanism: "银狼拿旧规矩下套反被铅块猫爪拖进翻车局",
+            openingHook: "餐桌正中半块蛋糕，银狼和星瞪眼举叉",
+            newConfirmed: ["结局归属：最后让芝麻酥把蛋糕吃掉"],
+            delegated: [],
+            lockedDialogue: [],
+            fourBeats: [
+              "起手：银狼立下谁先松手谁输的规矩",
+              "升级：银狼骗星看鞋伸手抢盘",
+              "破防：铅块猫爪按住盘沿拔河撬不动",
+              "收网：猫吞完松爪，银狼翻倒被星回扣旧规矩"
+            ],
+            openTopics: [],
+            questions: [],
+            readinessStatus: "ready_for_draft",
+            readinessSummary: "可出稿"
+          };
+        }
+        capturedTopics.push({ prompt, systemPrompt });
+        const engineJsonMatch = prompt.match(/## 【候选故事引擎库[\s\S]*?\n(\[\{[\s\S]*?\}\])/u);
+        assert.ok(engineJsonMatch, "Topic prompt must contain serialized candidate story engines JSON array");
+        pickedEnginesFromPrompt = JSON.parse(engineJsonMatch[1]);
+        assert.ok(pickedEnginesFromPrompt.length >= 4 && pickedEnginesFromPrompt.length <= 6);
+        const firstEngine = pickedEnginesFromPrompt[0];
+        const secondEngine = pickedEnginesFromPrompt[1];
+        return {
+          blueprints: [
+            {
+              engineId: firstEngine.id,
+              engineName: firstEngine.engineName,
+              title: "刃：这把伞我只借不送",
+              mechanism: "刃死守借伞规矩却被星用字面逻辑带歪",
+              openingHook: "玄关雨声里刃递出黑伞冷脸立规矩",
+              fourBeats: [
+                "1. 起手／0-20秒：刃叮嘱不许弄湿伞面，星乖巧点头",
+                "2. 升级／20-45秒：星把伞倒过来装猫避雨",
+                "3. 破防／45-68秒：银狼看戏拍视频却被猫甩一身水",
+                "4. 收网／68-85秒：刃淡定撑走银狼的雨衣给猫盖上"
+              ],
+              endingFreeze: "银狼浑身湿透举着干爽黑伞呆滞，刃淡定关门"
+            },
+            {
+              engineId: secondEngine.id,
+              engineName: secondEngine.engineName,
+              title: "星：小姨说这局能躺赢",
+              mechanism: "银狼偷懒甩锅带娃反被幼崽直球断电反杀",
+              openingHook: "客厅里银狼塞手柄给星自己躺平",
+              fourBeats: [
+                "1. 起手／0-20秒：银狼教星只按红色键帮挂机",
+                "2. 升级／20-45秒：星顺手把排插红开关按灭",
+                "3. 破防／45-68秒：屏幕全黑银狼跳脚",
+                "4. 收网／68-85秒：星指着熄灭红灯认真邀功"
+              ],
+              endingFreeze: "银狼死盯黑屏，星高举排插邀功定格"
+            }
+          ]
+        };
+      }
+    };
+
+    const workflow = new WorkflowService({
+      clients: {
+        Gemini: mockGemini,
+        DirectorV7: new DirectorV7Client({ model: DIRECTOR_V7_HYBRID_MODEL })
+      },
+      directorPlanLibrary: library,
+      stageDefaults: {
+        storyPlanner: { provider: DIRECTOR_V7_PROVIDER, model: DIRECTOR_V7_HYBRID_MODEL, maxCompletionTokens: 16384 }
+      }
+    });
+
+    const topicsRes = await workflow.createDirectorPlanTopics({
+      series: "星铁",
+      count: 2,
+      enableTopicReview: false,
+      creatorContext: { fixedCharacter: "", vertical: "星铁日常轻喜剧" }
+    });
+    const chosenEngine = pickedEnginesFromPrompt[0];
+    assert.equal(topicsRes.topics[0].engineId, chosenEngine.id);
+    assert.equal(topicsRes.topics[0].engineName, chosenEngine.engineName);
+    assert.match(capturedTopics[0].prompt, /候选故事引擎库/u);
+    assert.doesNotMatch(capturedTopics[0].prompt, /【跨班底爆款选题结构示范/u);
+    assert.doesNotMatch(capturedTopics[0].prompt, /两重错位叠加：一是温馨对照组/u);
+
+    // 验证已写入 story_engine_usage（记录 1 次）
+    const usageStats = library.storyEngineUsageStats("星铁");
+    assert.equal(usageStats.get(chosenEngine.id)?.useCount, 1);
+
+    // 验证选中卡片进入多轮共创后，engine 贯通到 createTurn，且新增决定标记为 source: "author"
+    const stateFromCard = buildPlanStateFromTopic(topicsRes.topics[0], { lockConfirmed: false });
+    assert.equal(stateFromCard.selectedEngine?.id, chosenEngine.id);
+    assert.ok(stateFromCard.confirmed.every((d) => d.source === "ai_topic"));
+
+    const turnRes = await workflow.createDirectorPlanTurn({
+      series: "星铁",
+      creatorContext: { fixedCharacter: "", vertical: "星铁日常轻喜剧" },
+      planState: stateFromCard,
+      history: [],
+      userInput: { freeText: "最后让芝麻酥把蛋糕吃掉", answers: [] }
+    });
+    assert.match(capturedTurns[0].prompt, /当前延续的故事引擎/u);
+    assert.ok(capturedTurns[0].prompt.includes(chosenEngine.engineName));
+    const authorDecision = turnRes.planTurn.planState.confirmed.find((d) => d.topic === "结局归属");
+    assert.equal(authorDecision?.source, "author");
+
+    // 校验 Stage-3 终审提示词：区分硬锁/软实现、严禁无代价软收尾、含 18 秒台词支点红线
+    const polishPrompt = directorPlanDraftPolishPrompt({
+      creatorContext: { fixedCharacter: "银狼", vertical: "星铁日常轻喜剧" },
+      planState: turnRes.planTurn.planState,
+      initialDraft: {
+        title: "测试",
+        storyText: "**1　内　餐厅　日　（0–20 秒）**\n银狼和星抢蛋糕。\n> 银狼：给我！",
+        estimatedSeconds: 75,
+        dialogueLines: [{ speaker: "银狼", line: "给我！" }]
+      }
+    });
+    assert.match(polishPrompt, /策划决定权限分层/u);
+    assert.match(polishPrompt, /作者共创硬锁/u);
+    assert.match(polishPrompt, /AI 自动填充软实现/u);
+    assert.match(polishPrompt, /老实掏钱买单 \+ 开心比耶道谢/u);
+    assert.match(polishPrompt, /连续 18 秒以上/u);
+
+    // 校验 Codex 椅子反例：第 1 场仅泛提「椅子在那边」而未下达禁令必须被 lint 拦截，真立禁令必须放行
+    const chairPlanState = {
+      ...stateFromCard,
+      premise: "菈乌玛叮嘱『奶油定型前绝对不准离开这张椅子』，哥伦比娅背着椅子蹭去偷吃蛋糕"
+    };
+    const bypassScript = [
+      "**1　内　客厅　夜　（0–20 秒）**",
+      "客厅餐桌旁放着木椅和草莓蛋糕，哥伦比娅坐在木椅上，菈乌玛站在桌边叮嘱。",
+      "> 菈乌玛：椅子在那边。草莓蛋糕要等奶油定型之后才能动哦。",
+      "> 哥伦比娅：嗯。",
+      "菈乌玛转身离开客厅，哥伦比娅低头盯着草莓蛋糕露出期待眼神。",
+      "**2　内　客厅　夜　（20–50 秒）**",
+      "哥伦比娅起身把木椅顶在屁股后面一步步蹭向餐桌，稳稳把椅子放回桌边，伸手抓起大草莓大口咬下。",
+      "> 哥伦比娅：好吃。",
+      "**3　内　客厅　夜　（50–75 秒）**",
+      "菈乌玛推门回到客厅看见空盘子和坐在木椅上的哥伦比娅，双眼瞬间变成空白圆圈眼。",
+      "> 菈乌玛：蛋糕呢？",
+      "> 哥伦比娅：没离开椅子。"
+    ].join("\n\n").padEnd(500, "　");
+
+    const bypassLint = lintDirectorV7Script(bypassScript, {
+      libraryBundle: bundle,
+      creatorContext: { fixedCharacter: "哥伦比娅" },
+      planState: chairPlanState
+    });
+    assert.ok(
+      bypassLint.issues.some((i) => i.code === "DIRECTOR_V7_BLUEPRINT_RULE_ANCHOR_MISSING"),
+      `Mentioning '椅子在那边' without a prohibition rule must still fail lint: ${JSON.stringify(bypassLint.issues)}`
+    );
+
+    const validChairScript = bypassScript.replace(
+      "> 菈乌玛：椅子在那边。草莓蛋糕要等奶油定型之后才能动哦。",
+      "> 菈乌玛：奶油定型前绝对不准离开这张椅子哦。"
+    );
+    const validChairLint = lintDirectorV7Script(validChairScript, {
+      libraryBundle: bundle,
+      creatorContext: { fixedCharacter: "哥伦比娅" },
+      planState: chairPlanState
+    });
+    assert.equal(
+      validChairLint.issues.some((i) => i.code === "DIRECTOR_V7_BLUEPRINT_RULE_ANCHOR_MISSING"),
+      false,
+      `Explicit prohibition on chair in scene 1 must pass rule anchor check: ${JSON.stringify(validChairLint.issues)}`
+    );
+  } finally {
+    library.db?.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Stage-1/2 死锁回归：回放 plan-531c56ec140d4229 原始失败样本（上游超长幼崽引述台词 + 转身回厨房/冲到走廊/隔门画外音）与三轮失败透明诊断", async () => {
+  const { serializeServerError } = await import("../src/server-error.js");
+  const { createApiRequestError } = await import("../public/compiler-observability.js");
+  const { createDirectorPlanController } = await import("../public/director-plan-controller.js");
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "v7-stage2-deadlock-"));
+  const library = seedStarRailLibrary(tmpDir);
+  let stage2Mode = "repair_from_dequoted";
+  const stage2Prompts = [];
+
+  // 原始失败选题样本（2026-12-18 plan-531c56ec140d4229：第 4 拍给星塞入 32 字单句台词）
+  const overlongStarTopic = {
+    id: "T2",
+    title: "刃：说了它在热身，用不着你管",
+    tagline: "刃在厨房烤小鱼干，芝麻酥猛拍空喂食器，银狼端走鱼盘搁去走廊矮柜看戏，反被肥猫踩碎新拆封限定掌机",
+    openingHook: "厨房料理台边，芝麻酥啪啪猛拍空喂食器，刃面无表情擦着烤盘，对倚在门框喝汽水的银狼冷冷开口：「没饿，它在热身。」",
+    coreConflict: "升级与假转机／20-45秒：银狼眼珠一转端起那盘小鱼干：「行，我端去走廊柜子上放着，它敢追出去扑食你就帮我刷一周碗！」银狼顺手把鱼盘搁在门外走廊的矮柜高处，转身回厨房抱臂看戏；芝麻酥立刻迈着实心圆步慢悠悠踱出厨房，刃抱臂闭目养神：「赌就赌，它只看风景。」",
+    escalationSecond: "不可逆破防／45-68秒：走廊突然传来「咔嚓」一声闷响，银狼得意挑眉正要开口讨债，穿小幽灵睡衣的星抱着空牛奶盒慢吞吞走进厨房，仰起小脸好奇发问：「小姨，能踩出彩色雪花的扁盒子，贵不贵呀？」银狼随口接话：「什么扁盒子，家里哪有那玩意？」",
+    endingTwist: "代价回扣／68-85秒：星指了指走廊矮柜方向，认真补充第二句：「就是你刚拆开快递、印着小狐狸的那个新游戏机呀，芝麻酥踩在上面吃鱼干呢！」银狼手里的汽水罐当场捏瘪喷出一股白沫，冲到走廊一看——矮柜上空鱼盘被舔得反光，芝麻酥正稳稳蹲在碎成蛛网花屏的限定掌机上打呼噜。 → 走廊矮柜旁，银狼捧着屏幕碎裂闪雪花的限定掌机僵在原地，厨房门内传来刃冷淡低沉的一句回扣：「嗯，没扑空，算你赢。」伴随芝麻酥响亮的呼噜声。",
+    cast: ["银狼", "星", "芝麻酥", "刃"],
+    estimatedSeconds: 80,
+    narrativeMode: "dramatic"
+  };
+
+  // 合法反例选题：银狼拉开刃的衣柜门说 15 字长句，主语是银狼而非刃，绝不误报刃超 14 字红线
+  const validWardrobeTopic = {
+    id: "T1",
+    title: "银狼：解气的事，小姨从不白帮忙",
+    tagline: "银狼收了流萤蛋糕跑腿费，顺水推舟忽悠星拿旧贴纸贴满刃的黑风衣清库存",
+    openingHook: "阳台栏杆边，星举着卷边贴纸册抗议，刃抱起芝麻酥冷淡开口：「风吹的。」",
+    coreConflict: "衣帽间里，银狼拉开刃挂满一整排黑风衣的衣柜门，煞有介事指点：「他最讨厌花里胡哨，贴满他就破防了。」还在星宝面前转了个圈：「快贴满，某些人明天没衣服穿喽！」",
+    escalationSecond: "门外流萤端着茶盘探头验收旧贴纸清理进度，银狼咬了一口草莓蛋糕卷晃了晃空册皮：「清干净了，一张没留。」",
+    endingTwist: "刃抱猫推门进来取风衣，芝麻酥伸爪拍了一下发光贴纸喵了一声，刃摸猫头低声说：「喜欢？留着吧。」直接披着贴纸风衣淡定离开。",
+    cast: ["银狼", "星", "芝麻酥", "刃"],
+    estimatedSeconds: 80,
+    narrativeMode: "dramatic"
+  };
+
+  // 原始失败剧本样本：Stage-2 照搬 32 字单句台词触发 DIRECTOR_V7_SPEECH_LENGTH_OOC
+  const rawFailedScreenplay = [
+    "**1　内　厨房　日　（0–20 秒）**",
+    "厨房料理台边，芝麻酥抬起圆黑爪子啪啪猛拍空喂食器，刃面无表情擦着烤盘，对倚在门框喝汽水的银狼冷冷开口。",
+    "> 刃：没饿，它在热身。",
+    "银狼嗤笑一声，指着被拍出凹痕的不锈钢喂食器拆台。",
+    "> 银狼：点刀哥，盆都拍瘪了还嘴硬？",
+    "> 芝麻酥：喵～",
+    "刃把刚烤好的小鱼干装进瓷盘，冷脸死撑。",
+    "> 刃：猫有分寸，从不乱扑。",
+    "**2　内　走廊　日　（20–45 秒）**",
+    "银狼眼珠一转端起那盘小鱼干走到走廊矮柜旁。",
+    "> 银狼：行，我端去走廊柜子上放着，它敢追出去扑食你就帮我刷一周碗！",
+    "银狼顺手把鱼盘搁在门外走廊的矮柜高处，转身回厨房抱臂看戏；芝麻酥立刻迈着实心圆步慢悠悠踱出厨房，刃在厨房料理台边抱臂闭目养神。",
+    "> 刃：赌就赌，它只看风景。",
+    "**3　内　厨房　日　（45–68 秒）**",
+    "走廊突然传来咔嚓一声闷响，银狼得意挑眉正要开口讨债，穿小幽灵睡衣的星抱着空牛奶盒慢吞吞走进厨房，仰起小脸好奇发问。",
+    "> 星：小姨，踩出雪花的扁盒子贵吗？",
+    "> 银狼：什么扁盒子，家里哪有那玩意？",
+    "**4　内　走廊　日　（68–85 秒）**",
+    "星指了指走廊矮柜方向，认真补充第二句。",
+    "> 星：就是你刚拆开快递、印着小狐狸的那个新游戏机呀，芝麻酥踩在上面吃鱼干呢！",
+    "银狼手里的汽水罐当场捏瘪喷出一股白沫，冲到走廊一看——矮柜上空鱼盘被舔得反光，芝麻酥正稳稳蹲在碎成蛛网花屏的限定掌机上打呼噜。走廊矮柜旁，银狼捧着屏幕碎裂闪雪花的限定掌机僵在原地，厨房门内传来刃冷淡低沉的一句回扣，伴随芝麻酥响亮的呼噜声。",
+    "> 刃：嗯，没扑空，算你赢。"
+  ].join("\n\n");
+
+  // 合法反例剧本：星拆为两句幼崽短句，且「转身回厨房 + 冲到走廊 + 厨房门内传来刃」动线合法零误报
+  const validSplitScreenplay = rawFailedScreenplay.replace(
+    "> 星：就是你刚拆开快递、印着小狐狸的那个新游戏机呀，芝麻酥踩在上面吃鱼干呢！",
+    "> 星：就印小狐狸的新游戏机呀！\n\n星伸出小短手指了指门外矮柜。\n\n> 星：芝麻酥正踩在上面吃鱼呢！"
+  );
+
+  const mockServer = await startMockDualBrainServer(async (body) => {
+    const userPrompt = body.messages.find((m) => m.role === "user")?.content || "";
+    stage2Prompts.push(userPrompt);
+    if (stage2Mode === "always_fail") {
+      return { content: rawFailedScreenplay };
+    }
+    return { content: validSplitScreenplay };
+  });
+
+  try {
+    const bundle = buildDirectorV7LibraryBundle({
+      library,
+      series: "星铁",
+      creatorContext: { fixedCharacter: "", vertical: "星铁日常轻喜剧" }
+    });
+
+    // 1) 上游 Stage-1 选题核验：精准拦截星 32 字长句，且不误杀银狼在「刃的衣柜 / 星宝面前」说的长句
+    const badTopicIssues = lintDirectorV7TopicCandidate(overlongStarTopic, { libraryBundle: bundle });
+    assert.ok(
+      badTopicIssues.some((i) => i.code === "DIRECTOR_V7_TOPIC_SPEECH_LENGTH_OOC" && i.reason.includes("星")),
+      `Expected topic speech length OOC for 星, got ${JSON.stringify(badTopicIssues)}`
+    );
+    const goodTopicIssues = lintDirectorV7TopicCandidate(validWardrobeTopic, { libraryBundle: bundle });
+    assert.deepEqual(goodTopicIssues, []);
+
+    // 2) Stage-2 分场剧本核验：原始 32 字台词被拦，拆短后配合「转身回厨房/冲到走廊/厨房门内传来刃」合法过检（不误报瞬移）
+    const savedFailedPlanState = buildPlanStateFromTopic(overlongStarTopic, { lockConfirmed: true });
+    const rawFailedLint = lintDirectorV7Script(rawFailedScreenplay, {
+      libraryBundle: bundle,
+      planState: savedFailedPlanState
+    });
+    assert.deepEqual(rawFailedLint.issues.map((i) => i.code), ["DIRECTOR_V7_SPEECH_LENGTH_OOC"]);
+
+    const validSplitLint = lintDirectorV7Script(validSplitScreenplay, {
+      libraryBundle: bundle,
+      planState: savedFailedPlanState
+    });
+    assert.deepEqual(validSplitLint.issues, []);
+
+    // 3) 实际入口 WorkflowService.createDirectorPlanDraft：
+    //    (a) 已存策划单中的非锁定超长台词在喂给 Stage-2 前自动转为去引号「台词大意 + 拆短句要求」；
+    const v7Client = new DirectorV7Client({
+      baseUrl: mockServer.baseUrl,
+      model: DIRECTOR_V7_HYBRID_MODEL,
+      loraModel: "qwen4-director-v7-lora"
+    });
+    const workflow = new WorkflowService({
+      clients: {
+        Gemini: { generateJson: async () => ({}) },
+        DirectorV7: v7Client
+      },
+      directorPlanLibrary: library,
+      stageDefaults: {
+        storyPlanner: { provider: DIRECTOR_V7_PROVIDER, model: DIRECTOR_V7_HYBRID_MODEL, maxCompletionTokens: 16384 }
+      }
+    });
+
+    const okDraft = await workflow.createDirectorPlanDraft({
+      series: "星铁",
+      enableFinalReview: false,
+      creatorContext: { fixedCharacter: "", vertical: "星铁日常轻喜剧", targetDurationSeconds: 80 },
+      planState: savedFailedPlanState
+    });
+    assert.equal(stage2Prompts.length, 1);
+    assert.doesNotMatch(stage2Prompts[0], /就是你刚拆开快递、印着小狐狸的那个新游戏机呀/u);
+    assert.match(stage2Prompts[0], /「就是你刚拆开快递。」停顿半秒，分句接着说：「印着小狐狸的那个新游戏机呀。」又补上一句：「芝麻酥踩在上面吃鱼干呢！」/u);
+    assert.match(okDraft.draft.storyText, /就印小狐狸的新游戏机呀/u);
+
+    //    (b) 当 Stage-2 连续三次违规时，ModelPipelineError.diagnostics 完整保留 3 次尝试诊断，且服务端序列化与前端 failDraft 直接透出具体违规原因
+    stage2Mode = "always_fail";
+    const err = await workflow.createDirectorPlanDraft({
+      series: "星铁",
+      enableFinalReview: false,
+      creatorContext: { fixedCharacter: "", vertical: "星铁日常轻喜剧", targetDurationSeconds: 80 },
+      planState: savedFailedPlanState
+    }).then(() => null, (e) => e);
+
+    assert.ok(err instanceof ModelPipelineError);
+    assert.equal(err.code, "STAGE_CONTRACT_EXHAUSTED");
+    assert.match(err.message, /角色「星」违反短句人设红线/u);
+    assert.deepEqual(
+      err.diagnostics.map((d) => [d.metadata?.attempt, d.code]),
+      [
+        [1, "DIRECTOR_V7_SPEECH_LENGTH_OOC"],
+        [2, "DIRECTOR_V7_SPEECH_LENGTH_OOC"],
+        [3, "DIRECTOR_V7_SPEECH_LENGTH_OOC"]
+      ]
+    );
+
+    const serialized = serializeServerError(err);
+    assert.equal(serialized.status, 502);
+    assert.equal(serialized.body.details.length, 3);
+    const apiErr = createApiRequestError(serialized.body, serialized.status);
+    const controller = createDirectorPlanController();
+    const errMsgEntry = controller.failDraft(apiErr);
+    assert.match(errMsgEntry.text, /角色「星」违反短句人设红线（上限 18 个有效字，当前 32 字）/u);
+  } finally {
+    await mockServer.close();
     library.db?.close();
     await fs.rm(tmpDir, { recursive: true, force: true });
   }

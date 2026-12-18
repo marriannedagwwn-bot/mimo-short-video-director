@@ -107,7 +107,7 @@ import {
   selectCrossCastTuningScripts
 } from "./director-plan-comedy-prototypes.js";
 import { authorTexts, planSeries, libraryInstructions, librarySuggestionsSchema, normalizeLibraryControl, validateSuggestions } from "./director-plan-library.js";
-import { DirectorPlanInputError, normalizeDirectorPlanMedia, turnAllowsModifyingExistingConfirmed } from "../public/director-plan-state.js";
+import { DirectorPlanInputError, inferTurnDecisionSource, normalizeDirectorPlanMedia, turnAllowsModifyingExistingConfirmed } from "../public/director-plan-state.js";
 import {
   STORY_PLANNER_REVIEW_STAGE,
   STORY_PLANNER_STAGE,
@@ -986,7 +986,11 @@ export class WorkflowService {
       prompt, retryPromptBuilder: directorPlanTurnRetryPrompt,
       responseSchema: { name: DIRECTOR_PLAN_TURN_MODEL_SCHEMA_NAME, schema },
       validate: candidate => {
-        const options = { planState: turn.planState, allowModifyExisting };
+        const options = {
+          planState: turn.planState,
+          allowModifyExisting,
+          decisionSource: inferTurnDecisionSource(turn.userInput)
+        };
         if (!context) return ensureDirectorPlanTurnContract(candidate, options);
         const { librarySuggestions, memeUses, ...base } = candidate || {};
         const result = ensureDirectorPlanTurnContract(base, options);
@@ -1048,7 +1052,8 @@ export class WorkflowService {
           library: this.directorPlanLibrary,
           series,
           creatorContext: topicsInput.creatorContext,
-          control
+          control,
+          topicCount: topicsInput.count
         });
         const mergedExcludeTitles = [...new Set([
           ...(topicsInput.excludeTitles || []),
@@ -1062,6 +1067,14 @@ export class WorkflowService {
         });
         if (libraryBundle.series && this.directorPlanLibrary) {
           this.directorPlanLibrary.recordTopicHistory(libraryBundle.series, data.topics, { source: "topic" });
+          if (typeof this.directorPlanLibrary.recordStoryEngineUse === "function") {
+            const usedEngines = (data.topics || [])
+              .filter((t) => t?.engineId && !String(t.engineId).startsWith("proto-"))
+              .map((t) => ({ engineId: t.engineId, episodeTitle: t.title || "" }));
+            if (usedEngines.length) {
+              this.directorPlanLibrary.recordStoryEngineUse(libraryBundle.series, usedEngines);
+            }
+          }
         }
         return {
           topics: data.topics,

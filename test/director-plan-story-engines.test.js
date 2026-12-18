@@ -202,6 +202,55 @@ test("WorkflowService：从参考视频提炼故事引擎 + 无参考刷选题�
   assert.ok(!section.includes("bannedDomains"));
 });
 
+test("V7 故事引擎裁剪与场数契约规范化：对齐 3–5 场红线、明示剔除角色名后的避开旧领域、去除原片动作 pacingKey", async () => {
+  const {
+    normalizeEngineIdealScenes,
+    sanitizeEngineAvoidDomains,
+    buildV7StoryEnginesSection,
+    buildV7SelectedEngineContext
+  } = await import("../src/director-plan-story-engines.js");
+
+  assert.equal(normalizeEngineIdealScenes("1-2场"), "3场");
+  assert.equal(normalizeEngineIdealScenes("2-3场"), "3场");
+  assert.equal(normalizeEngineIdealScenes("3-4场"), "3-4场");
+  assert.equal(normalizeEngineIdealScenes("4-6场"), "4-5场");
+  assert.equal(normalizeEngineIdealScenes("5-6场"), "4-5场");
+
+  const sampleEngine = {
+    id: "seed-engine-11",
+    engineName: "护短滤镜硬刚客观铁证",
+    category: "嘴硬打脸",
+    coreHumanMisalignment: "角色A对着客观铁证强行护短",
+    roleSlotTraits: { A: "嘴硬护短家长", B: "毒舌拆台搭档", C: "天真补刀幼崽" },
+    infoGapPattern: "真相在眼前但A死不承认",
+    rhythmBudget: {
+      idealScenes: "2-3场",
+      maxDialogueLines: "10-16句",
+      pacingKey: "搬离目标物X的过程可加入一次脱力滑落的二次打击"
+    },
+    antiCopyGuard: {
+      bannedDomains: ["居家宠物称重", "电子台秤量体重", "刃的卧室"],
+      bannedEventMechanics: ["抬起宠物时脱力手滑二次砸扁受害者"],
+      bannedSurfaceWords: ["刃", "银狼", "200斤"]
+    }
+  };
+
+  const domains = sanitizeEngineAvoidDomains(sampleEngine, { characterNames: ["刃", "银狼", "星"] });
+  assert.deepEqual(domains, ["居家宠物称重", "电子台秤量体重"]);
+
+  const v7Section = buildV7StoryEnginesSection([sampleEngine], { count: 2, characterNames: ["刃", "银狼", "星"] });
+  assert.match(v7Section, /候选故事引擎库/u);
+  assert.match(v7Section, /"idealScenes":"3场"/u);
+  assert.match(v7Section, /居家宠物称重/u);
+  assert.doesNotMatch(v7Section, /脱力滑落的二次打击/u, "Must strip narrow source-episode pacingKey action hints");
+  assert.doesNotMatch(v7Section, /bannedEventMechanics|roleSlotTraits/u);
+
+  const selectedCtx = buildV7SelectedEngineContext(sampleEngine, { characterNames: ["刃", "银狼", "星"] });
+  assert.match(selectedCtx, /当前延续的故事引擎/u);
+  assert.match(selectedCtx, /护短滤镜硬刚客观铁证/u);
+  assert.match(selectedCtx, /避开旧题材领域：居家宠物称重 \/ 电子台秤量体重/u);
+});
+
 test("清空故事引擎堆叠补丁后恢复 6 套对话喜剧机关与 4.0 分镜防拖沓收尾指引", async () => {
   const { PURE_COMEDY_STANDARD, COMEDY_PLOT_ENGINES } = await import("../src/director-plan-comedy-engines.js");
   const { directorPlanTurnPrompt, directorPlanTopicsPrompt, directorPlanDraftPrompt, directorPlanDraftPolishPrompt } = await import("../src/director-plan-prompts.js");

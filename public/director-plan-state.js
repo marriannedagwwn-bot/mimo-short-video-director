@@ -17,6 +17,7 @@ export const DIRECTOR_PLAN_BEAT_STATUSES = Object.freeze(["confirmed", "delegate
 export const DIRECTOR_PLAN_DRAFT_FORMATS = Object.freeze(["sceneScript", "prose"]);
 export const DIRECTOR_PLAN_READINESS_STATUSES = Object.freeze(["gathering", "discussing", "ready_for_draft"]);
 export const DIRECTOR_PLAN_CHOICE_TYPES = Object.freeze(["option", "custom", "delegate", "skip"]);
+export const DIRECTOR_PLAN_DECISION_SOURCES = Object.freeze(["author", "ai_topic", "ai_turn"]);
 
 export const DIRECTOR_PLAN_LIMITS = Object.freeze({
   freeTextChars: 1500,
@@ -76,7 +77,8 @@ export const DIRECTOR_PLAN_TOPICS_LIMITS = Object.freeze({
 const CREATOR_CONTEXT_KEYS = ["fixedCharacter", "vertical", "constraints", "characterArtStyle", "aspectRatio", "targetDurationSeconds"];
 const PLAN_STATE_KEYS = [
   "schemaVersion", "workingTitle", "narrativeMode", "premise",
-  "openingPremises", "confirmed", "delegated", "lockedDialogue", "openTopics", "beatPreview"
+  "openingPremises", "confirmed", "delegated", "lockedDialogue", "openTopics", "beatPreview",
+  "selectedEngine"
 ];
 const TURN_INPUT_KEYS = ["creatorContext", "planState", "history", "userInput", "media", "modelOverrides"];
 const DRAFT_INPUT_KEYS = ["creatorContext", "planState", "draftFormat", "existingDraft", "revisionInstruction", "media", "modelOverrides", "enableFinalReview"];
@@ -153,7 +155,7 @@ export function normalizeDirectorPlanCreatorContext(value) {
 
 export function normalizeDirectorPlanState(value) {
   if (value === undefined || value === null) return createEmptyDirectorPlanState();
-  exactKeys(value, "planState", PLAN_STATE_KEYS, { optional: ["schemaVersion"] });
+  exactKeys(value, "planState", PLAN_STATE_KEYS, { optional: ["schemaVersion", "selectedEngine"] });
   if (value.schemaVersion !== undefined && value.schemaVersion !== DIRECTOR_PLAN_STATE_SCHEMA_VERSION) {
     throw new DirectorPlanInputError(`planState.schemaVersion 必须是 ${DIRECTOR_PLAN_STATE_SCHEMA_VERSION}`);
   }
@@ -164,11 +166,16 @@ export function normalizeDirectorPlanState(value) {
     throw new DirectorPlanInputError(`planState.narrativeMode 只能是 ${DIRECTOR_PLAN_NARRATIVE_MODES.join(" 或 ")}`);
   }
   const confirmed = normalizeItemArray(value.confirmed, "planState.confirmed", DIRECTOR_PLAN_LIMITS.confirmed, (item, name) => {
-    exactKeys(item, name, ["id", "topic", "statement"]);
+    exactKeys(item, name, ["id", "topic", "statement", "source"], { optional: ["source"] });
+    const rawSource = item.source === undefined || item.source === null ? "" : String(item.source).trim();
+    if (rawSource && !DIRECTOR_PLAN_DECISION_SOURCES.includes(rawSource)) {
+      throw new DirectorPlanInputError(`${name}.source 只能是 ${DIRECTOR_PLAN_DECISION_SOURCES.join(" / ")}`);
+    }
     return {
       id: boundedText(item.id, `${name}.id`, 24, { required: true }),
       topic: boundedText(item.topic, `${name}.topic`, DIRECTOR_PLAN_LIMITS.topicChars, { required: true }),
-      statement: boundedText(item.statement, `${name}.statement`, DIRECTOR_PLAN_LIMITS.statementChars, { required: true })
+      statement: boundedText(item.statement, `${name}.statement`, DIRECTOR_PLAN_LIMITS.statementChars, { required: true }),
+      ...(rawSource ? { source: rawSource } : {})
     };
   });
   assertUniqueIds(confirmed, "planState.confirmed");
@@ -203,6 +210,20 @@ export function normalizeDirectorPlanState(value) {
       approxSeconds: Math.round(approxSeconds)
     };
   });
+  let selectedEngine = null;
+  if (value.selectedEngine !== undefined && value.selectedEngine !== null) {
+    exactKeys(value.selectedEngine, "planState.selectedEngine", ["id", "name", "category"], { optional: ["id", "name", "category"] });
+    const engId = boundedText(value.selectedEngine.id, "planState.selectedEngine.id", 64);
+    const engName = boundedText(value.selectedEngine.name, "planState.selectedEngine.name", 80);
+    const engCategory = boundedText(value.selectedEngine.category, "planState.selectedEngine.category", 40);
+    if (engId || engName) {
+      selectedEngine = {
+        id: engId,
+        name: engName,
+        ...(engCategory ? { category: engCategory } : {})
+      };
+    }
+  }
   return {
     schemaVersion: DIRECTOR_PLAN_STATE_SCHEMA_VERSION,
     workingTitle: boundedText(value.workingTitle, "planState.workingTitle", DIRECTOR_PLAN_LIMITS.titleChars),
@@ -213,7 +234,8 @@ export function normalizeDirectorPlanState(value) {
     delegated,
     lockedDialogue: normalizeStringList(value.lockedDialogue, "planState.lockedDialogue", DIRECTOR_PLAN_LIMITS.lockedDialogue, DIRECTOR_PLAN_LIMITS.statementChars),
     openTopics: normalizeStringList(value.openTopics, "planState.openTopics", DIRECTOR_PLAN_LIMITS.openTopics, DIRECTOR_PLAN_LIMITS.topicChars),
-    beatPreview
+    beatPreview,
+    ...(selectedEngine ? { selectedEngine } : {})
   };
 }
 
@@ -387,17 +409,17 @@ export function buildPlanStateFromTopic(topic, { lockConfirmed = true } = {}) {
   const punchUp = truncateText(String(topic.review?.punchUp || "").trim(), DIRECTOR_PLAN_LIMITS.statementChars);
 
   const confirmed = [];
-  if (tagline) confirmed.push({ id: `D${confirmed.length + 1}`, topic: "核心选题", statement: tagline });
-  if (cast.length) confirmed.push({ id: `D${confirmed.length + 1}`, topic: "出镜角色", statement: truncateText(cast.join("、"), DIRECTOR_PLAN_LIMITS.statementChars) });
+  if (tagline) confirmed.push({ id: `D${confirmed.length + 1}`, topic: "核心选题", statement: tagline, source: "ai_topic" });
+  if (cast.length) confirmed.push({ id: `D${confirmed.length + 1}`, topic: "出镜角色", statement: truncateText(cast.join("、"), DIRECTOR_PLAN_LIMITS.statementChars), source: "ai_topic" });
   if (lockConfirmed) {
-    if (openingHook) confirmed.push({ id: `D${confirmed.length + 1}`, topic: escalationSecond ? `起手（${r1.range}）` : "前5秒钩子", statement: openingHook });
-    if (coreConflict) confirmed.push({ id: `D${confirmed.length + 1}`, topic: escalationSecond ? `升级一（${r2.range}）` : "中段冲突升级", statement: coreConflict });
-    if (escalationSecond) confirmed.push({ id: `D${confirmed.length + 1}`, topic: `升级二（${r3.range}）`, statement: escalationSecond });
-    if (endingTwist) confirmed.push({ id: `D${confirmed.length + 1}`, topic: escalationSecond ? `狠收尾（${r4.range}）` : "结尾回旋镖", statement: endingTwist });
-    if (visualPeakMoment) confirmed.push({ id: `D${confirmed.length + 1}`, topic: "Q版画面爆点", statement: visualPeakMoment });
-    if (delayedColdGag) confirmed.push({ id: `D${confirmed.length + 1}`, topic: "慢半拍冷碎梗", statement: delayedColdGag });
-    if (codaPunch) confirmed.push({ id: `D${confirmed.length + 1}`, topic: "尾声二次暴击", statement: codaPunch });
-    if (punchUp) confirmed.push({ id: `D${confirmed.length + 1}`, topic: "总编导加狠一刀", statement: punchUp });
+    if (openingHook) confirmed.push({ id: `D${confirmed.length + 1}`, topic: escalationSecond ? `起手（${r1.range}）` : "前5秒钩子", statement: openingHook, source: "ai_topic" });
+    if (coreConflict) confirmed.push({ id: `D${confirmed.length + 1}`, topic: escalationSecond ? `升级一（${r2.range}）` : "中段冲突升级", statement: coreConflict, source: "ai_topic" });
+    if (escalationSecond) confirmed.push({ id: `D${confirmed.length + 1}`, topic: `升级二（${r3.range}）`, statement: escalationSecond, source: "ai_topic" });
+    if (endingTwist) confirmed.push({ id: `D${confirmed.length + 1}`, topic: escalationSecond ? `狠收尾（${r4.range}）` : "结尾回旋镖", statement: endingTwist, source: "ai_topic" });
+    if (visualPeakMoment) confirmed.push({ id: `D${confirmed.length + 1}`, topic: "Q版画面爆点", statement: visualPeakMoment, source: "ai_topic" });
+    if (delayedColdGag) confirmed.push({ id: `D${confirmed.length + 1}`, topic: "慢半拍冷碎梗", statement: delayedColdGag, source: "ai_topic" });
+    if (codaPunch) confirmed.push({ id: `D${confirmed.length + 1}`, topic: "尾声二次暴击", statement: codaPunch, source: "ai_topic" });
+    if (punchUp) confirmed.push({ id: `D${confirmed.length + 1}`, topic: "总编导加狠一刀", statement: punchUp, source: "ai_topic" });
   }
 
   const state = createEmptyDirectorPlanState();
@@ -405,6 +427,11 @@ export function buildPlanStateFromTopic(topic, { lockConfirmed = true } = {}) {
   state.narrativeMode = narrativeMode;
   state.premise = tagline || title;
   state.confirmed = confirmed;
+  const engId = truncateText(String(topic.engineId || "").trim(), 64);
+  const engName = truncateText(String(topic.engineName || "").trim(), 80);
+  if (engId || engName) {
+    state.selectedEngine = { id: engId, name: engName };
+  }
   if (!lockConfirmed) {
     state.openTopics = ["中段动作与喜剧升级", "结尾落点方式"];
   }
@@ -426,13 +453,25 @@ export function turnAllowsModifyingExistingConfirmed(userInput) {
   return (userInput?.answers || []).some((answer) => answer.choiceType === "custom" && String(answer.text || "").trim());
 }
 
+export function inferTurnDecisionSource(userInput) {
+  if (String(userInput?.freeText || "").trim()) return "author";
+  const answers = Array.isArray(userInput?.answers) ? userInput.answers : [];
+  if (answers.some((answer) => answer?.choiceType === "option" || answer?.choiceType === "custom")) {
+    return "author";
+  }
+  return "ai_turn";
+}
+
 /**
  * 确定性合并每轮增量 patch 到当前 planState。
  * 不管模型写了什么，未被 updateConfirmed / removeConfirmed 点名的旧决定都原样保留。
  */
-export function applyDirectorPlanPatch(planState, patch, { allowModifyExisting = true } = {}) {
+export function applyDirectorPlanPatch(planState, patch, { allowModifyExisting = true, decisionSource = "" } = {}) {
   const base = normalizeDirectorPlanState(planState);
   const next = structuredClone(base);
+  const normalizedDecisionSource = DIRECTOR_PLAN_DECISION_SOURCES.includes(String(decisionSource || "").trim())
+    ? String(decisionSource).trim()
+    : "";
   const errors = [];
   const pushError = (code, path, reason) => errors.push({ code, path, reason });
 
@@ -480,6 +519,10 @@ export function applyDirectorPlanPatch(planState, patch, { allowModifyExisting =
     }
     target.topic = truncateText(topic, DIRECTOR_PLAN_LIMITS.topicChars);
     target.statement = truncateText(statement, DIRECTOR_PLAN_LIMITS.statementChars);
+    const nextSource = DIRECTOR_PLAN_DECISION_SOURCES.includes(String(entry?.source || "").trim())
+      ? String(entry.source).trim()
+      : normalizedDecisionSource;
+    if (nextSource) target.source = nextSource;
     updatedConfirmed.push({ ...target, reasonFromAuthor: reason });
   }
 
@@ -514,10 +557,14 @@ export function applyDirectorPlanPatch(planState, patch, { allowModifyExisting =
     }
     const duplicate = next.confirmed.find((item) => item.topic === topic && item.statement === statement);
     if (duplicate) continue;
+    const entrySource = DIRECTOR_PLAN_DECISION_SOURCES.includes(String(entry?.source || "").trim())
+      ? String(entry.source).trim()
+      : normalizedDecisionSource;
     const item = {
       id: `D${nextDIndex++}`,
       topic: truncateText(topic, DIRECTOR_PLAN_LIMITS.topicChars),
-      statement: truncateText(statement, DIRECTOR_PLAN_LIMITS.statementChars)
+      statement: truncateText(statement, DIRECTOR_PLAN_LIMITS.statementChars),
+      ...(entrySource ? { source: entrySource } : {})
     };
     next.confirmed.push(item);
     addedConfirmed.push(item);

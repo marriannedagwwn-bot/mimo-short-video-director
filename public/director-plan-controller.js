@@ -9,6 +9,28 @@ import {
 } from "./director-plan-state.js";
 import { formatStageUsageSuffix } from "./token-usage-format.js";
 
+function formatDirectorPlanErrorReason(error) {
+  const base = String(error?.message || "").trim() || "未知原因";
+  const rawDetails = Array.isArray(error?.details) ? error.details : [];
+  if (!rawDetails.length) return base;
+  let maxAttempt = 0;
+  for (const item of rawDetails) {
+    const att = Number(item?.metadata?.attempt || item?.attempt || 0);
+    if (Number.isFinite(att) && att > maxAttempt) maxAttempt = att;
+  }
+  const latestDetails = maxAttempt > 0
+    ? rawDetails.filter((item) => Number(item?.metadata?.attempt || item?.attempt || 0) === maxAttempt)
+    : rawDetails;
+  const extraReasons = [];
+  for (const item of latestDetails) {
+    const text = String(item?.message || item?.reason || "").trim();
+    if (!text || base.includes(text) || extraReasons.includes(text)) continue;
+    extraReasons.push(text);
+    if (extraReasons.length >= 3) break;
+  }
+  return extraReasons.length ? `${base}（${extraReasons.join("；")}）` : base;
+}
+
 export function createDirectorPlanController({ maxMessages = 120, enableFinalReview = false } = {}) {
   let sequence = 0;
   let messages = [];
@@ -393,7 +415,7 @@ export function createDirectorPlanController({ maxMessages = 120, enableFinalRev
       accumulateUsage(usage);
       return push({
         role: "error",
-        text: `故事规划这一轮没有完成：${error?.message || "未知原因"}。你可以修改刚才的话再试。`,
+        text: `故事规划这一轮没有完成：${formatDirectorPlanErrorReason(error)}。你可以修改刚才的话再试。`,
         meta: usageText(usage, "失败前")
       });
     },
@@ -453,7 +475,7 @@ export function createDirectorPlanController({ maxMessages = 120, enableFinalRev
       accumulateUsage(usage);
       return push({
         role: "error",
-        text: `AI 生成选题失败：${error?.message || "未知原因"}。你可以补充一点方向再试。`,
+        text: `AI 生成选题失败：${formatDirectorPlanErrorReason(error)}。你可以补充一点方向再试。`,
         meta: usageText(usage, "失败前")
       });
     },
@@ -661,7 +683,7 @@ export function createDirectorPlanController({ maxMessages = 120, enableFinalRev
       accumulateUsage(usage);
       return push({
         role: "error",
-        text: `生成完整故事成稿失败：${error?.message || "未知原因"}。你可以检查策划单后再试。`,
+        text: `生成完整故事成稿失败：${formatDirectorPlanErrorReason(error)}。你可以检查策划单后再试。`,
         meta: usageText(usage, "失败前")
       });
     },

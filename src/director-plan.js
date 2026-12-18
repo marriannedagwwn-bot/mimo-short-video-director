@@ -57,7 +57,7 @@ export function normalizeDirectorPlanTopicsRequest(input) {
   }
 }
 
-export function ensureDirectorPlanTurnContract(candidate, { planState, allowModifyExisting = true } = {}) {
+export function ensureDirectorPlanTurnContract(candidate, { planState, allowModifyExisting = true, decisionSource = "" } = {}) {
   const checked = validateDirectorPlanTurnStrict(candidate);
   if (!checked.ok) {
     throw new OutputContractError("故事规划助手的输出不符合格式", checked.diagnostics);
@@ -103,7 +103,7 @@ export function ensureDirectorPlanTurnContract(candidate, { planState, allowModi
 
   let merged;
   try {
-    merged = applyDirectorPlanPatch(planState, candidate.planPatch, { allowModifyExisting });
+    merged = applyDirectorPlanPatch(planState, candidate.planPatch, { allowModifyExisting, decisionSource });
   } catch (error) {
     if (error instanceof DirectorPlanPatchError) {
       throw new OutputContractError(error.message, error.details);
