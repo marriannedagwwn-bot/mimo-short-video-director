@@ -153,6 +153,7 @@
 .sc-model-menu { position:fixed; z-index:65; box-sizing:border-box; width:min(420px,calc(100vw - 16px)); margin:0; padding:4px; overflow:auto; overscroll-behavior:contain;
   color-scheme:dark; background:#1e1e1e; color:#eee; border:1px solid #3c3c3c; border-radius:var(--sc-menu-radius); box-shadow:0 8px 28px #0005;
   scrollbar-width:thin; scrollbar-color:#515151 transparent; font:500 14px/1.35 var(--font-sans,system-ui); }
+.sc-model-menu .sc-model-group { padding:10px 12px 4px; font-size:12px; font-weight:600; color:#bcbcbc; }
 .sc-model-menu button { width:100%; display:flex; align-items:center; gap:12px; min-height:55px; padding:9px 11px; border:0; border-radius:13px; background:transparent; color:inherit; font:inherit; text-align:left; cursor:pointer; }
 .sc-model-menu button[aria-checked="true"] { background:#2d2d2d; }
 .sc-model-menu button:hover { background:#333; }

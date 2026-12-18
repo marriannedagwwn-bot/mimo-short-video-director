@@ -44,6 +44,9 @@ import {
 import { ProductionStateError } from "./production-lineage.js";
 import { afterDurableProviderCall, beforeDurableProviderCall, currentDurableTaskContext } from "./durable-task-context.js";
 import { generateLovartVideo } from "./lovart-media.js";
+import { directModelSpec, dreaminaPublicCatalogSpecs } from "./dreamina-direct-models.js";
+import { usesDreaminaDirect } from "./libtv-connection.js";
+import { unverifiedReference } from "./dreamina-direct-media.js";
 import { generateDreaminaVideo } from "./dreamina-media.js";
 import { generateLibTvVideo } from "./libtv-media.js";
 import { assertWorkspaceMediaLifetime, requireWorkspaceMediaDirectory } from "./workspace-media-lifetime.js";
@@ -102,7 +105,14 @@ export async function generateShotVideo(options = {}) {
   const providerRuntime = shotVideoRuntimeConfig(videoProvider, process.env, videoModel);
   const generationMode = normalizeShotVideoGenerationMode(options.generationMode);
   const continuityReferenceMode = normalizeShotVideoContinuityReferenceMode(options.continuityReferenceMode);
-  const aspectRatio = videoProvider === "LibTV" && isMediaOutputAspectRatio(options.aspectRatio)
+  const directDreamina = videoProvider === "Dreamina" && await usesDreaminaDirect(options.accountVersion);
+  if (directDreamina && options.referenceAssets?.some(asset => asset.mediaType === "audio")) {
+    throw new ShotVideoConfigError(unverifiedReference);
+  }
+  const directSpec = directDreamina ? directModelSpec(await dreaminaPublicCatalogSpecs({
+    signal:currentDurableTaskContext()?.signal
+  }),"video",videoModel) : undefined;
+  const aspectRatio = (directDreamina || videoProvider === "LibTV") && isMediaOutputAspectRatio(options.aspectRatio)
     ? options.aspectRatio : normalizeShotVideoAspectRatio(options.aspectRatio);
   const miniMaxH3Runtime = videoProvider === "MiniMax" && videoModel === "MiniMax-H3";
   // 本地 H3 与云端 H3 是同一个模型：混合参考素材总数同样最多 12 项（Context-IR 也按这个收）。
@@ -125,6 +135,7 @@ export async function generateShotVideo(options = {}) {
     }
   } else {
     assertShotVideoDurationSupported(videoProvider, videoModel, shot.durationSeconds, {
+      directSpec,
       path: "shot.durationSeconds",
       ErrorType: ShotVideoConfigError
     });
@@ -136,7 +147,7 @@ export async function generateShotVideo(options = {}) {
       `镜头视频只支持全能参考（all_reference）模式，本次请求的 generationMode 为“${String(options.generationMode ?? "")}”；首尾帧（first_last_frame）模式已删除，不会改用其他模式。`
     );
   }
-  if (!isShotVideoModelAllowed(videoProvider, videoModel)) {
+  if (!isShotVideoModelAllowed(videoProvider, videoModel, directSpec)) {
     throw new ShotVideoConfigError(`${videoProvider} 不支持视频模型“${videoModel}”。`);
   }
   if (
@@ -189,6 +200,7 @@ export async function generateShotVideo(options = {}) {
   // 按实际读到的供应商配置文件再核对一次（直接调用本函数的路径、只有配置文件知道默认值的情况）。
   // 只有用户这次明确选了才写进发给 worker 的请求；没选时请求逐字不变，由 worker 按配置决定。
   const resolution = resolveShotVideoRequestResolution({
+    directSpec,
     provider: videoProvider,
     model: videoModel,
     input: options,
@@ -250,7 +262,8 @@ export async function generateShotVideo(options = {}) {
       ...uploadedArtifacts,
       ...(continuityReference?.artifacts || [])
     ];
-    validateAllReferenceArtifacts(inputArtifacts, {
+    if (directDreamina && inputArtifacts.some(asset => !["image","video"].includes(asset.mediaType))) throw new ShotVideoConfigError(unverifiedReference);
+    if (!directDreamina || inputArtifacts.length) validateAllReferenceArtifacts(inputArtifacts, {
       maxTotal: miniMaxH3Runtime || localH3Runtime ? MINIMAX_H3_MAX_TOTAL_ASSETS : Number.POSITIVE_INFINITY
     });
     if (videoProvider === "GeminiOmni") {

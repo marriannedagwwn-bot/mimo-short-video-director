@@ -1,3 +1,5 @@
+import { canvasDreaminaVideoGroups } from "./shot-video-resolutions.js";
+
 // Both media editors use the same anchored menu. Rows keep provider and model identity separate.
 let openMenu;
 
@@ -81,6 +83,33 @@ function mountPopover(trigger, menu) {
   return { close, position, focusFirst, signal };
 }
 
+function groupDreaminaModels(options,label) {
+  const headings = new Map();
+  const models = options.filter(item=>item.provider === "Dreamina");
+  if (models.length < 4) return {items:options,headings};
+  const series = label === "视频模型" ? ["Seedance","HappyHorse","HappyWan","Wan","Vidu","Kling"] : ["Seedream"];
+  const groups = new Map(series.map(name=>[name,[]]));
+  const other = "其他即梦" + label;
+  groups.set(other,[]);
+  for (const item of models) {
+    const name = item.name.trim().replace(/^即梦\s*/u,"").toLowerCase();
+    const family = series.find(prefix=>name.startsWith(prefix.toLowerCase()));
+    groups.get(family ?? other).push(item);
+  }
+  const visible = [...groups].filter(([,rows])=>rows.length);
+  if (visible.length < 2) return {items:options,headings};
+  // Keep the selected family visible on open, and catalogue order within each family.
+  visible.sort(([,a],[,b])=>Number(b.some(row=>row.current))-Number(a.some(row=>row.current)));
+  const items = options.filter(item=>item.provider !== "Dreamina");
+  let index = options.indexOf(models[0]);
+  for (const [name,rows] of visible) {
+    headings.set(index,name === "Seedream" ? "Seedream / 图片系列" : name);
+    items.splice(index,0,...rows);
+    index += rows.length;
+  }
+  return {items,headings};
+}
+
 export function showCanvasModelMenu(trigger, { label, options, select, connect, escape }) {
   const menu = document.createElement("div");
   menu.className = "sc-model-menu";
@@ -89,8 +118,10 @@ export function showCanvasModelMenu(trigger, { label, options, select, connect, 
   menu.setAttribute("aria-label", label);
   let items;
   function render() {
-    items = options();
+    const grouped = groupDreaminaModels(options(),label);
+    items = grouped.items;
     menu.innerHTML = items.map((item, index) =>
+      (grouped.headings.has(index) ? '<div class="sc-model-group" role="presentation">' + escape(grouped.headings.get(index)) + '</div>' : '') +
       '<button type="button" role="menuitemradio" aria-checked="' + item.current + '" tabindex="-1" data-choice="' + index + '" title="' + escape(item.model) + '">' +
       '<span class="sc-model-icon">' + item.icon + '</span><span class="sc-model-name">' + escape(item.name) +
       (item.current ? '<small>当前模型</small>' : '') + '</span><span class="sc-model-source">' + escape(item.source) + '</span></button>'
@@ -146,7 +177,9 @@ export function showCanvasParameterMenu(trigger, { groups, select, escape }) {
   panel.setAttribute("aria-label", "生成参数");
   function render() {
     const active = panel.contains(document.activeElement) ? document.activeElement : null;
-    panel.innerHTML = groups().map(({ key, label, value, choices, note }) =>
+    const params = groups();
+    const displayed = trigger.id === "shotVideoCanvasParameters" ? canvasDreaminaVideoGroups(params) : params;
+    panel.innerHTML = displayed.map(({ key, label, value, choices, note }) =>
       '<fieldset><legend>' + escape(label) + '</legend><div class="sc-parameter-values">' +
       choices.map(choice => '<label><input type="radio" name="canvas-param-' + escape(key) +
         '" data-param="' + escape(key) + '" value="' + escape(choice.value) + '"' +

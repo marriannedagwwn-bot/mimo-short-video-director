@@ -1,3 +1,9 @@
+import {
+  dreaminaDirectIdentity, beginDreaminaDirect, pollDreaminaDirect, dreaminaDirectMember, clearDreaminaDirectFlows,
+  saveDreaminaDirectSession, readDreaminaDirectSession, clearDreaminaDirectSession
+} from "./dreamina-direct.js";
+import { dreaminaPublicCatalogSpecs } from "./dreamina-direct-models.js";
+import { DreaminaError, dreaminaPublicCatalog } from "./dreamina-http.js";
 import qrcode from "qrcode-generator";
 import { modelList, modelFormats } from "./libtv-payload.js";
 import { beginDirect, pollDirect, directPrice } from "./libtv-direct.js";
@@ -56,6 +62,7 @@ function writeAccount(version, change, newLogin = false) {
       accountLifetime = new AbortController();
       accountVersion = randomUUID();
       pending.clear();
+      clearDreaminaDirectFlows();
       if (!dreaminaFlow?.committing) clearDreaminaFlow();
       cachedCatalog = loadingCatalog = undefined;
     }
@@ -138,6 +145,7 @@ function savedSummary(store) {
     } : null,
     Dreamina: dreamina ? {
       connected: true,
+      ...(dreamina.mode === "direct" && {mode:"direct"}),
       user: dreamina.user,
       account: dreamina.account || "",
       ...(dreamina.vipLevel ? { vipLevel: dreamina.vipLevel } : {})
@@ -184,6 +192,21 @@ export async function canvasAccountStatus() {
   }
   if (store.activeProvider === "Dreamina") {
     const stored = store.accounts.Dreamina;
+    if (stored.mode === "direct") {
+      const status = {version,provider:"Dreamina",mode:"direct",user:stored.user,account:stored.account,saved};
+      const options = {signal:accountLifetime.signal};
+      try {
+        const auth = await activeDreaminaAuth(stored);
+        const member = await dreaminaDirectMember(auth, options);
+        const catalog = await dreaminaPublicCatalogSpecs(options);
+        checkVersion(version);
+        return {...status,...member,generationAuthorized:true,dreaminaCatalog:{connected:true,...catalog}};
+      } catch (error) {
+        checkVersion(version);
+        const reason = error instanceof DreaminaError ? error.message : "即梦直连凭据或目录读取失败。";
+        return {...status,generationAuthorized:false,dreaminaCatalog:{connected:false,images:[],videos:[],reason}};
+      }
+    }
     let credit = null;
     let reason = "";
     try {
@@ -456,6 +479,19 @@ export function cancelDreaminaLogin(request) {
   return {status:"cancelled"};
 }
 
+async function activeDreaminaAuth(stored) {
+  const auth = await readDreaminaDirectSession();
+  if (!auth || auth.user !== stored.user) throw new DreaminaError("即梦直连账号不匹配或已退出，请重新连接。");
+  return auth;
+}
+
+export async function usesDreaminaDirect(version) {
+  checkVersion(version);
+  const store = await readStore();
+  checkVersion(version);
+  return store.activeProvider === "Dreamina" && store.accounts.Dreamina?.mode === "direct";
+}
+
 export async function dreaminaConnection(version, signal) {
   checkVersion(version);
   const store = await readStore();
@@ -463,7 +499,14 @@ export async function dreaminaConnection(version, signal) {
   const current = store.activeProvider === "Dreamina" ? store.accounts.Dreamina : null;
   if (!current) throw new ProductionStateError("请先在画布右上角登录即梦账号。", { httpStatus: 401 });
   const lifetime = signal ? AbortSignal.any([accountLifetime.signal, signal]) : accountLifetime.signal;
+  if (current.mode === "direct") {
+    const auth = await activeDreaminaAuth(current);
+    const {user,uid} = await dreaminaDirectIdentity(auth,{signal:lifetime});
+    checkVersion(version);
+    return {mode:"direct",auth,uid,user,account:current.account,version,signal:lifetime,assertCurrent:()=>checkVersion(version)};
+  }
   return {
+    mode:"cli",
     version,
     user: current.user,
     account: current.account,
@@ -488,8 +531,12 @@ export async function disconnectCanvasAccount(version, provider) {
       await fs.rm(credentialPath(), { force: true });
       return;
     }
-    if (target === "Dreamina" && store.accounts.Dreamina) clearDreaminaCli = true;
-    store.accounts[target] = null;
+    const direct = target === "Dreamina" && store.accounts.Dreamina?.mode === "direct";
+    if (direct) {
+      await clearDreaminaDirectSession();
+      directRevision = randomUUID();
+    } else if (target === "Dreamina" && store.accounts.Dreamina) clearDreaminaCli = true;
+    store.accounts[target] = direct ? store.accounts.Dreamina.cli ?? null : null;
     if (target === "LibTV") lastLibTvAccount = "";
     if (store.activeProvider === target) {
       store.activeProvider = fallbackProvider(target, store.accounts);
@@ -779,4 +826,93 @@ export async function libTvDirectAction(action,{version,flowId,spec,mode}) {
     await saveStore(store);
   },true);
   return {status:"authorized",account:await canvasAccountStatus()};
+}
+
+// Scanning alone does not change the billing account. Explicit activation rotates
+// the canvas lifetime and stores only a fingerprint next to the previous CLI slot.
+let directRevision = randomUUID();
+
+export async function dreaminaDirectAction({ action, version, flowId, revision }, options = {}) {
+  checkVersion(version);
+  const expected = revision ?? directRevision;
+  const check = () => {
+    checkVersion(version);
+    if (expected !== directRevision) throw new ProductionStateError("即梦直连账号已变化，请刷新。", {
+      code: "DREAMINA_DIRECT_CHANGED", httpStatus: 409
+    });
+  };
+  const request = { ...options, signal: accountLifetime.signal };
+  try {
+    check();
+    if (action === "catalog") {
+      const catalog = await dreaminaPublicCatalog(request);
+      check();
+      return catalog;
+    }
+    if (action === "start") {
+      const result = await beginDreaminaDirect(version, request);
+      check();
+      return result;
+    }
+    if (action === "cancel") return await pollDreaminaDirect(version, flowId, true, request);
+    if (action === "status") {
+      const auth = await readDreaminaDirectSession(options);
+      const member = auth && await dreaminaDirectMember(auth, request);
+      check();
+      return { connected: !!member, revision: directRevision, ...member };
+    }
+    if (action === "activate") {
+      const auth = await readDreaminaDirectSession(options);
+      if (!auth) throw new DreaminaError("请先用抖音扫码登录即梦。");
+      const member = await dreaminaDirectMember(auth, request);
+      const catalog = await dreaminaPublicCatalogSpecs(request);
+      let saved;
+      await writeAccount(version, async () => {
+        check();
+        const store = await readStore();
+        const previous = store.accounts.Dreamina;
+        const cli = previous?.mode === "direct" ? previous.cli : previous;
+        store.accounts.Dreamina = {provider:"Dreamina",mode:"direct",user:member.user,account:member.account,...(cli && {cli})};
+        store.activeProvider = "Dreamina";
+        await saveStore(store);
+        saved = savedSummary(store);
+      },true);
+      return {status:"authorized", account:{version:accountVersion,provider:"Dreamina",mode:"direct",...member,
+        generationAuthorized:true,dreaminaCatalog:{connected:true,...catalog},saved}};
+    }
+    if (!["poll", "disconnect"].includes(action)) throw new DreaminaError("即梦直连操作无效。");
+    const result = action === "poll" ? await pollDreaminaDirect(version, flowId, false, request) : null;
+    check();
+    if (result && result.status !== "confirmed") return result;
+    const store = await readStore();
+    check();
+    const bound = store.accounts.Dreamina?.mode === "direct";
+    if (bound && !result) {
+      const canvas = await disconnectCanvasAccount(version,"Dreamina");
+      return {status:"disconnected",connected:false,revision:directRevision,canvas};
+    }
+    await writeAccount(version, async () => {
+      check();
+      if (result && bound) {
+        const latest = await readStore();
+        Object.assign(latest.accounts.Dreamina,{user:result.member.user,account:result.member.account});
+        await saveDreaminaDirectSession(result.auth,options);
+        await saveStore(latest);
+      } else if (result) await saveDreaminaDirectSession(result.auth, options);
+      else await clearDreaminaDirectSession(options);
+      clearDreaminaDirectFlows();
+      directRevision = randomUUID();
+    },bound);
+    const canvas = bound ? await canvasAccountStatus() : undefined;
+    return result
+      ? { status: "confirmed", connected: true, revision: directRevision, ...result.member, ...(canvas && {canvas}) }
+      : { status: "disconnected", connected: false, revision: directRevision };
+  } catch (error) {
+    if (error instanceof ProductionStateError) throw error;
+    // Filesystem and library errors may contain paths or raw upstream data.
+    const safe = error instanceof DreaminaError;
+    throw new ProductionStateError(safe ? error.message : "即梦直连失败，请检查本机凭据和网络。", {
+      code: "DREAMINA_DIRECT_ERROR", httpStatus: 400
+    });
+  }
 }

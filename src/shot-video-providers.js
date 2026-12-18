@@ -1,3 +1,4 @@
+import { directResolution } from "./dreamina-direct-models.js";
 import { existsSync } from "node:fs";
 import { META_VIDEO_ENDPOINT, META_VIDEO_KEY_FILE } from "./meta-video-client.js";
 import { META_VIDEO_MODEL } from "../public/meta-video.js";
@@ -377,6 +378,7 @@ export function shotVideoConfiguredResolution(provider, model, { env = process.e
 // 没带就用配置值，配置值对不上这个模型时同样报错，不悄悄换成别的值。错误由调用方给的 createError 构造
 // （服务端用 ProductionStateError），带上 code 与 httpStatus 400。
 export function resolveShotVideoRequestResolution({
+  directSpec,
   provider,
   model,
   input = {},
@@ -390,6 +392,12 @@ export function resolveShotVideoRequestResolution({
   const fail = (message, code) => {
     throw createError(message, { code, httpStatus: 400 });
   };
+  if (normalized === "Dreamina" && directSpec) {
+    try {
+      const value = directResolution(directSpec,input?.resolution);
+      return {value,explicit:true,source:input?.resolution === undefined ? "catalog" : "request"};
+    } catch (error) { fail(error.message,"SHOT_VIDEO_RESOLUTION_INVALID"); }
+  }
   if (input && Object.hasOwn(input, "resolution")) {
     const requested = input.resolution;
     if (normalized === "LibTV") {
@@ -458,9 +466,10 @@ const SHOT_VIDEO_DURATION_SUPPORT = Object.freeze({
 });
 
 /** 返回该供应商/模型的时长能力；返回 null 表示项目层面不施加约束。 */
-export function shotVideoDurationSupport(provider, model = "") {
+export function shotVideoDurationSupport(provider, model = "", directSpec) {
   const normalized = normalizeShotVideoProvider(provider);
   if (normalized === "Dreamina") {
+    if (directSpec) return {discrete:directSpec.allowedDurations};
     return clean(model) === "seedance2.5"
       ? Object.freeze({ min: 4, max: 30, integer: true })
       : Object.freeze({ min: 4, max: 15, integer: true });
@@ -473,10 +482,11 @@ export function shotVideoDurationSupport(provider, model = "") {
  * 唯一正确的处理是换一个支持该时长的供应商，或回到 Full Story 改场次时长。
  */
 export function assertShotVideoDurationSupported(provider, model, durationSeconds, {
+  directSpec,
   path = "shot.durationSeconds",
   ErrorType = Error
 } = {}) {
-  const support = shotVideoDurationSupport(provider, model);
+  const support = shotVideoDurationSupport(provider, model, directSpec);
   if (!support) return Number(durationSeconds);
   const duration = Number(durationSeconds);
   const label = `${normalizeShotVideoProvider(provider)}${clean(model) ? ` ${clean(model)}` : ""}`;
@@ -500,11 +510,13 @@ export function assertShotVideoDurationSupported(provider, model, durationSecond
   return duration;
 }
 
-export function isShotVideoModelAllowed(provider, model) {
+export function isShotVideoModelAllowed(provider, model, directSpec) {
   const normalized = normalizeShotVideoProvider(provider);
   const modelName = clean(model);
   // 实际模型、模式与参数在派发之前由 LibTV 的 get_model 校验。
-  if (normalized === "Dreamina") return DREAMINA_VIDEO_MODEL_IDS.includes(modelName);
+  if (normalized === "Dreamina") return directSpec
+    ? [directSpec.id,directSpec.key,...(directSpec.aliases ?? [])].includes(modelName)
+    : DREAMINA_VIDEO_MODEL_IDS.includes(modelName);
   if (normalized === "Lovart") return /^generate_video_[a-z0-9_]{1,120}$/.test(modelName);
   if (normalized === "LibTV") return Boolean(modelName) && modelName.length <= 150;
   if (normalized === "MetaAI") return modelName === META_VIDEO_MODEL;

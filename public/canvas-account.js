@@ -1,3 +1,5 @@
+import { setCanvasDreaminaImageMode } from "./gemini-image-models.js";
+import { setCanvasDreaminaVideoMode } from "./shot-video-resolutions.js";
 import {canvasExtensionRequest} from "./libtv-credits.js";
 
 async function accountRequest(path, body) {
@@ -19,7 +21,7 @@ const ACCOUNT_PROVIDERS = ["LibTV", "Lovart", "Dreamina"];
 const PROVIDER_META = {
   LibTV: { label: "LibTV", badge: "LT", badgeClass: "", desc: "微信扫码直连 · 支持图片、视频和参考素材" },
   Lovart: { label: "Lovart", badge: "LV", badgeClass: " is-lovart", desc: "连接官网账号与个人积分" },
-  Dreamina: { label: "即梦", badge: "JM", badgeClass: " is-dreamina", desc: "手机扫码授权 · 无需保持官网开启" }
+  Dreamina: { label: "即梦", badge: "JM", badgeClass: " is-dreamina", desc: "官方 CLI 扫码授权" }
 };
 const providerLabel = provider => PROVIDER_META[provider]?.label || provider;
 
@@ -165,8 +167,100 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
     }
   }
 
+  // A scan is separate from activating the billing account.
+  let direct = null, directCatalog = null;
+  const directRequest = (action, version, flowId, revision) =>
+    accountRequest("/api/canvas-account/dreamina/direct", { action, version, flowId, revision });
+
+  function renderDirect() {
+    if (!current?.version || pendingAuth) return "";
+    const disabled = busy ? " disabled" : "";
+    const button = (action, label) =>
+      `<button class="sc-acc-mini" type="button" data-jm-direct="${action}"${disabled}>${label}</button>`;
+    const enabled = current.provider === "Dreamina" && current.mode === "direct";
+    const summary = direct?.connected
+      ? `${escapeHtml(direct.account)} · ${escapeHtml(direct.balance)} 积分`
+      : escapeHtml(direct?.error || "免 CLI，可用于文生图和参考图视频");
+    return `<section class="sc-acc-keys">
+      <strong>即梦抖音扫码直连${enabled ? " · 当前使用" : ""}</strong>
+      <p role="status">${summary}</p>
+      <div class="sc-acc-actions" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(92px,1fr))">
+        ${direct?.connected && !enabled ? button("activate", "设为生成账号") : ""}
+        ${button("start", direct?.connected ? "扫码换号" : "抖音扫码")}
+        ${button("status", "刷新余额")}
+        ${button("catalog", directCatalog ? "收起目录" : "公开目录")}
+        ${direct?.connected || direct?.error ? button("disconnect", "退出直连") : ""}
+      </div>
+      ${directCatalog ? ["images","videos"].map(key =>
+        `<p>${key === "images" ? "图片" : "视频"} · ${directCatalog[key].map(row => escapeHtml(row.name)).join("、")}</p>`
+      ).join("") : ""}
+    </section>`;
+  }
+
+  async function directAction(action, active) {
+    const { version } = current;
+    if ((action === "activate" || (["start","disconnect"].includes(action) && current.saved?.Dreamina?.mode === "direct")) &&
+        runningCountFor(current.provider)) throw Error("请等当前生成完成后再切换账号。");
+    if (action === "activate") {
+      const result = await directRequest(action, version, undefined, direct.revision);
+      if (!active()) return;
+      adopt(result.account);
+      notice = "已启用即梦 HTTP 直连生成。";
+      void refreshQuote();
+      return;
+    }
+    if (action === "catalog") {
+      const result = directCatalog ? null : await directRequest(action, version);
+      if (active()) directCatalog = result;
+      return;
+    }
+    if (action !== "start") {
+      const result = await directRequest(action, version, undefined, action === "disconnect" ? direct?.revision : undefined);
+      if (active()) {
+        direct = result;
+        if (result.canvas) { adopt(result.canvas); void refreshQuote(); }
+        if (action === "status" && current.mode === "direct" && current.provider === "Dreamina" && result.user === current.user) {
+          credits = {balance:result.balance};
+        }
+      }
+      return;
+    }
+    const { flowId, qr, until } = await directRequest("start", version);
+    if (!active()) {
+      await directRequest("cancel", version, flowId);
+      return;
+    }
+    pendingAuth = { provider: "DreaminaDirect", version, flowId, qr };
+    paint();
+    popover.querySelector(".sc-acc-auth-progress")?.scrollIntoView?.({block:"nearest"});
+    while (active() && Date.now() < until) {
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      if (!active()) return;
+      const result = await directRequest("poll", version, flowId);
+      if (!active()) return;
+      if (result.status === "confirmed") {
+        pendingAuth = null;
+        direct = result;
+        if (result.canvas) adopt(result.canvas);
+        notice = current.provider === "Dreamina" && current.mode === "direct" ? "已更新直连账号。" : "扫码成功，点「设为生成账号」启用直连。";
+        return;
+      }
+      if (!["new", "scanned"].includes(result.status)) throw Error("即梦扫码状态无效。");
+      pendingAuth.scanned = result.status === "scanned";
+      paint();
+    }
+    throw Error("即梦二维码已过期，请重新扫码。");
+  }
+
   function renderPendingAuth() {
     if (!pendingAuth) return "";
+    if (pendingAuth.provider === "DreaminaDirect") {
+      return `<div class="sc-acc-auth-progress" role="status">
+        <p>${pendingAuth.scanned ? "已扫码，请在抖音确认登录。" : "请用抖音扫码连接即梦。"}</p>
+        <img src="${escapeHtml(pendingAuth.qr)}" alt="即梦抖音登录二维码" width="212" height="212" style="display:block;margin:8px auto">
+        <div class="sc-acc-inline-row"><button type="button" data-auth-cancel>取消扫码</button></div>
+      </div>`;
+    }
     if (pendingAuth.provider === "LibTVDirect") {
       return `<div class="sc-acc-auth-progress" role="status">
         <p>请用会员微信扫码，确认登录 LibTV。二维码约两分钟有效。</p>
@@ -273,6 +367,7 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
         <div class="sc-acc-choices">
           ${ACCOUNT_PROVIDERS.map(renderEmptyChoice).join("")}
         </div>
+        ${renderDirect()}
         ${renderPendingAuth()}
         <p class="sc-acc-status" role="status">${escapeHtml(statusText)}</p>
       `;
@@ -332,7 +427,7 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
         </div>
 
         <div class="sc-acc-actions">
-          <button class="sc-acc-mini" type="button" data-relogin="${provider}"${busy ? " disabled" : ""}>${needsReconnect ? "重新连接" : "换号"}</button>
+          <button class="sc-acc-mini" type="button" data-relogin="${provider}"${busy ? " disabled" : ""}>${isDreamina && current.mode === "direct" ? "切到 CLI" : needsReconnect ? "重新连接" : "换号"}</button>
           ${isLovart && current.generationAuthorized ? `<button class="sc-acc-mini" type="button" data-toggle-keys${busy ? " disabled" : ""}>更新密钥</button>` : ""}
           ${isDreamina && !needsReconnect ? `<button class="sc-acc-mini" type="button" data-jm-history${historyBusy || busy ? " disabled" : ""}>${recentTasks ? "收起" : "任务"}</button>` : ""}
           ${isDreamina ? `<a class="sc-acc-mini sc-acc-link-btn" href="https://jimeng.jianying.com/ai-tool/home/" target="_blank" rel="noopener noreferrer">官网 ↗</a>` : ""}
@@ -357,6 +452,7 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
         ${renderPendingAuth()}
       </div>
 
+      ${renderDirect()}
       <div class="sc-acc-section-label">
         <span>切换平台</span>
         <span>${hasAnySavedOther ? "已保留登录态，可秒切" : "保留当前登录态"}</span>
@@ -383,6 +479,8 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
   }
 
   function adopt(data) {
+    setCanvasDreaminaImageMode(data.dreaminaCatalog?.mode,data.dreaminaCatalog?.images);
+    setCanvasDreaminaVideoMode(data.dreaminaCatalog?.mode,data.dreaminaCatalog?.videos);
     if (data.version !== current?.version || data.user !== current?.user) {
       recentTasks = null;
       historyBusy = false;
@@ -428,6 +526,12 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
       notice = "";
       adopt(data);
       void refreshQuote();
+      if (data.supportsDreaminaDirect && open) {
+        void directRequest("status", data.version).then(
+          status => { if (active()) { direct = status; paintPopover(); } },
+          error => { if (active()) { direct = { error: error.message }; paintPopover(); } }
+        );
+      }
       if (data.provider === "Lovart") {
         const result = await canvasExtensionRequest({action:"lovart-account", user:data.user});
         if (!active()) return;
@@ -447,6 +551,12 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
   }
 
   function cancelPendingAuth(message = "") {
+    if (pendingAuth?.provider === "DreaminaDirect") {
+      if (!open) popover.innerHTML = "";
+      void directRequest("cancel", pendingAuth.version, pendingAuth.flowId).catch(error => {
+        if (!disposed && !pendingAuth) { notice = error.message; paint(); }
+      });
+    }
     if (pendingAuth?.provider === "LibTVDirect") {
       void accountRequest("/api/libtv/direct/cancel",{version:current.version,flowId:pendingAuth.flowId}).catch(()=>{});
     }
@@ -534,6 +644,7 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
     const owner = ++attempt;
     const active = () => !disposed && owner === attempt;
     const oldProvider = current?.provider;
+    const leavingDirect = oldProvider === "Dreamina" && current.mode === "direct";
     busy = true;
     revision++;
     confirmAction = null;
@@ -542,6 +653,7 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
     try {
       const data = await accountRequest("/api/canvas-account/logout", {version:current.version, provider:oldProvider});
       if (!active()) return;
+      if (leavingDirect) direct = null;
       adopt(data);
       notice = data.provider
         ? `已退出 ${providerLabel(oldProvider)}，自动切回已保存的 ${providerLabel(data.provider)}。`
@@ -652,9 +764,11 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
 
     try {
       const loginProvider = control.dataset.login || control.dataset.relogin;
-      const isRelogin = Boolean(control.dataset.relogin);
+      const isRelogin = Boolean(control.dataset.relogin) && !(loginProvider === "Dreamina" && current.mode === "direct");
 
-      if (loginProvider === "LibTV") {
+      if (control.dataset.jmDirect) {
+        await directAction(control.dataset.jmDirect, active);
+      } else if (loginProvider === "LibTV") {
         if (runningCountFor(current?.provider)) throw Error("请等当前平台生成结束后再切换连接。");
         const version = current?.version;
         let result;
@@ -764,7 +878,8 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
       }
     } catch (error) {
       if (active()) {
-        if (["LibTVDirect","Dreamina"].includes(pendingAuth?.provider)) pendingAuth = null;
+        if (["LibTVDirect","Dreamina","DreaminaDirect"].includes(pendingAuth?.provider)) pendingAuth = null;
+        if (control.dataset.jmDirect === "status") direct = { error: error.message };
         notice = error.message;
       }
     } finally {
@@ -778,7 +893,7 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
   }
 
   popover.addEventListener("click", event => {
-    const control = event.target.closest("[data-close],[data-refresh],[data-login],[data-relogin],[data-switch],[data-finish],[data-dreamina-verify],[data-jm-history],[data-jm-result],[data-auth-cancel],[data-toggle-keys],[data-authorize],[data-logout],[data-confirm-cancel],[data-confirm-ok]");
+    const control = event.target.closest("[data-close],[data-refresh],[data-login],[data-relogin],[data-switch],[data-finish],[data-dreamina-verify],[data-jm-direct],[data-jm-history],[data-jm-result],[data-auth-cancel],[data-toggle-keys],[data-authorize],[data-logout],[data-confirm-cancel],[data-confirm-ok]");
     if (control) void act(control);
   });
 
@@ -805,6 +920,7 @@ export function mountCanvasAccount(button, {onCatalog, refreshQuote, runId, acti
     libCredits,
     dispose() {
       disposed = true;
+      if (pendingAuth?.provider === "DreaminaDirect") cancelPendingAuth();
       listeners.abort();
       window.clearInterval(quoteInterval);
       revision++;

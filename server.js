@@ -35,8 +35,10 @@ import { isMediaOutputAspectRatio } from "./public/animation-plan-settings.js";
 import { LOCAL_FLUX_MODEL, IMAGE_GENERATION_PROVIDERS, GEMINI_IMAGE_SUPPORTED_ASPECT_RATIOS, DREAMINA_SUPPORTED_ASPECT_RATIOS, CANVAS_IMAGE_RATIOS, canvasGeminiImageSizes, canvasDreaminaImageSizes, geminiImageAspectRatioFromSize, jimengCanvasDimensions, normalizeImageGenerationProvider } from "./public/gemini-image-models.js";
 import { lovartImageClient, lovartQuotes, decideLovartQuote, recoverLovartShotVideo } from "./src/lovart-media.js";
 import { dreaminaImageClient, extractDreaminaVideoReceipts, recoverDreaminaShotVideo, resumeDreaminaShotVideo, dreaminaTaskHistory, dreaminaTaskStatus, withDreaminaDownload } from "./src/dreamina-media.js";
+import { directModelSpec, directResolution, dreaminaPublicCatalogSpecs } from "./src/dreamina-direct-models.js";
+import { DreaminaError } from "./src/dreamina-http.js";
 import { dreaminaImageModelSpec } from "./src/dreamina-cli.js";
-import { authorizeLovartGeneration, lovartConnection, dreaminaConnection, canvasAccountStatus, connectLovartAccount, disconnectCanvasAccount, useLibTvDirectOnly, libTvDirectAction, libTvCatalog, libTvImageFormats, libTvVideoResolutions, localLibTvRequest, cancelDreaminaLogin, pollDreaminaLogin, startDreaminaLogin, switchCanvasAccount } from "./src/libtv-connection.js";
+import { authorizeLovartGeneration, lovartConnection, dreaminaConnection, dreaminaDirectAction, canvasAccountStatus, connectLovartAccount, disconnectCanvasAccount, useLibTvDirectOnly, libTvDirectAction, libTvCatalog, libTvImageFormats, libTvVideoResolutions, localLibTvRequest, cancelDreaminaLogin, pollDreaminaLogin, startDreaminaLogin, switchCanvasAccount } from "./src/libtv-connection.js";
 import { cancelLibTvTask, libTvImageClient, recoverLibTvShotVideo } from "./src/libtv-media.js";
 import { WorkflowService } from "./src/workflow.js";
 import { DirectorPlanGeminiSessions } from "./src/director-plan-gemini-session.js";
@@ -1784,6 +1786,8 @@ function resolveImageGenerationSetting(body = {}) {
   }
   if (provider === "Dreamina") {
     const model = overrideModel || "5.0";
+    const directSpec = directRequestSpecs.get(body);
+    if (directSpec) return {provider,model,maxImages:4,directSpec};
     if (!dreaminaImageModelSpec(model)) throw new InputError("请选择即梦官网支持的图片模型。");
     return { provider, model, maxImages: 4 };
   }
@@ -1804,6 +1808,13 @@ function resolveImageGenerationSetting(body = {}) {
 
 function canvasImageOutput(input, setting, defaultPixels) {
   const { outputAspectRatio:ratio, imageSize:tier } = input;
+  if (setting.directSpec) {
+    const resolution = directResolution(setting.directSpec,tier);
+    if (ratio !== undefined && !Object.hasOwn(setting.directSpec.ratioSizes[resolution],ratio)) {
+      throw new InputError("所选即梦图片分辨率不支持这个画幅。");
+    }
+    return {imageSize:resolution,...(ratio && {size:ratio})};
+  }
   if (ratio === undefined && tier === undefined) return {};
   const ratios = setting.provider === "GeminiImage"
     ? GEMINI_IMAGE_SUPPORTED_ASPECT_RATIOS
@@ -2075,6 +2086,10 @@ function shotVideoPromptTaskDefinition({ projectId, runId, input }) {
 
 function requiredVideoOutputRatio(ratio, setting) {
   // LibTV checks the exact enum in get_model for the requested generation mode.
+  if (setting.directSpec) {
+    if (!setting.directSpec.ratios.includes(ratio)) throw new InputError("所选即梦视频模型不支持这个画幅。");
+    return ratio;
+  }
   if (setting.provider === "LibTV" && isMediaOutputAspectRatio(ratio)) return ratio;
   return requireAnimationPlanAspectRatio(ratio, "outputAspectRatio");
 }
@@ -2250,7 +2265,7 @@ function shotVideoTaskDefinition({ projectId, runId, input }) {
     artifactType: "shotVideo",
     dependencyIds: [],
     modelStages: [],
-    modelSnapshot: shotVideoModelSnapshot(setting, resolution),
+    modelSnapshot: shotVideoModelSnapshot(setting, resolution, input.outputAspectRatio),
     rawInput: input,
     prepareInput: (run) => {
       const planEntry = requireCurrentArtifact(run, planArtifactId);
@@ -2332,6 +2347,7 @@ function shotVideoTaskDefinition({ projectId, runId, input }) {
     },
     invoke: (trustedInput) => {
       const { __dependencies, ...routeInput } = trustedInput;
+      if (setting.directSpec) directRequestSpecs.set(routeInput,setting.directSpec);
       return routes["/api/generate-shot-video"](routeInput);
     }
   });
@@ -2740,13 +2756,22 @@ async function runWithRequestAbort(request, response, operation) {
   }
 }
 
+// Bind the verified spec to the parsed request only. Never trust or persist a client-supplied catalogue.
+const directRequestSpecs = new WeakMap();
 const server = http.createServer(async (request, response) => {
   try {
     const url = new URL(request.url, `http://${request.headers.host || "localhost"}`);
     if (url.pathname === "/api/canvas-account" || url.pathname.startsWith("/api/canvas-account/")) {
       if (!localLibTvRequest(request)) return json(response, 403, {error:"请在本机分镜画布管理账号。"});
       response.setHeader("Cache-Control", "no-store");
-      if (request.method === "GET" && url.pathname === "/api/canvas-account") return json(response, 200, await canvasAccountStatus());
+      if (request.method === "GET" && url.pathname === "/api/canvas-account") return json(response, 200, {
+        ...await canvasAccountStatus(), supportsDreaminaDirect: true
+      });
+      if (request.method === "POST" && url.pathname === "/api/canvas-account/dreamina/direct") {
+        const body = await readJson(request, { limit: 1024 });
+        if (!body || typeof body !== "object" || Array.isArray(body)) throw new InputError("即梦直连请求格式无效。");
+        return json(response, 200, await dreaminaDirectAction(body));
+      }
       if (request.method === "POST" && url.pathname === "/api/canvas-account/lovart") {
         return json(response, 200, await connectLovartAccount(await readJson(request, {limit:2048})));
       }
@@ -3584,6 +3609,7 @@ function shotVideoRequestResolution(input = {}, setting = {}) {
   const configPath = String(input.configPath || "").trim()
     || (setting.provider ? shotVideoRuntimeConfig(setting.provider, process.env, setting.model).configPath : "");
   return resolveShotVideoRequestResolution({
+    directSpec: setting.directSpec,
     provider: setting.provider,
     model: setting.model,
     input,
@@ -3593,11 +3619,12 @@ function shotVideoRequestResolution(input = {}, setting = {}) {
 }
 
 // 任务的模型快照：创建时的供应商、模型，以及这次会用的分辨率（选了的，或已知的默认值）。
-function shotVideoModelSnapshot(setting, resolution) {
+function shotVideoModelSnapshot(setting, resolution, aspectRatio) {
   return {
     shotVideo: {
       provider: setting.provider,
       model: setting.model,
+      ...(setting.directSpec && aspectRatio ? {aspectRatio} : {}),
       ...(resolution?.value ? { resolution: resolution.value } : {})
     }
   };
@@ -3633,7 +3660,9 @@ function shotVideoRequestSetting(body = {}) {
   if (!SHOT_VIDEO_PROVIDERS.includes(setting.provider)) {
     throw new ShotVideoConfigError(`不支持镜头视频供应商“${setting.provider || requestedProvider}”：只支持 ${SHOT_VIDEO_PROVIDER_NAMES_TEXT}。`);
   }
-  if (!isShotVideoModelAllowed(setting.provider, setting.model)) {
+  const directSpec = directRequestSpecs.get(body);
+  if (directSpec) setting.directSpec = directSpec;
+  if (!isShotVideoModelAllowed(setting.provider, setting.model, directSpec)) {
     throw new ShotVideoConfigError(`${setting.provider} 不支持镜头视频模型“${setting.model}”。`);
   }
   return setting;
@@ -3833,11 +3862,27 @@ async function readJson(request, options = {}) {
   const task = route === "/api/tasks/create";
   const input = (task ? body?.input : body) || {};
   const kind = task ? String(body?.kind || "").trim() : "";
+  const video = route === "/api/generate-shot-video" || kind === "shotVideo";
+  const image = route === "/api/generate-character-reference-images" || (task && ["characterReferenceImages","locationReferenceImages","tailDenoise","canvasPanorama","canvasCameraImage"].includes(kind));
+  const stage = video ? "shotVideo" : "imageGeneration";
+  const selected = request.headers[video ? "x-mimo-dreamina-video-model" : "x-mimo-dreamina-image-model"];
+  if ((video || image) && input.accountVersion && selected) {
+    if (!localLibTvRequest(request)) throw new ProductionStateError("请在本机使用即梦直连。",{httpStatus:403});
+    const explicit = input.modelOverrides?.[stage];
+    if (!/^[\w.:-]{1,160}$/.test(selected) || (explicit !== undefined && (explicit?.model !== selected || explicit.provider !== "Dreamina")) ||
+        (video && ((input.videoProvider && input.videoProvider !== "Dreamina") || (input.videoModel && input.videoModel !== selected)))) {
+      throw new InputError("即梦直连型号冲突，请重新选择模型。");
+    }
+    input.modelOverrides = {...input.modelOverrides,[stage]:{provider:"Dreamina",model:selected}};
+  }
   let mediaProvider;
-  if (route === "/api/generate-shot-video" || kind === "shotVideo") {
+  if (video) {
     mediaProvider = input.modelOverrides?.shotVideo?.provider || input.videoProvider || shotVideoDefaultSetting().provider;
-  } else if (route === "/api/generate-character-reference-images" || (task && ["characterReferenceImages", "locationReferenceImages", "tailDenoise", "canvasPanorama", "canvasCameraImage"].includes(kind))) {
+  } else if (image) {
     mediaProvider = input.modelOverrides?.imageGeneration?.provider || defaultImageProvider;
+    if (input.accountVersion && !input.modelOverrides?.imageGeneration && !["Lovart","Dreamina"].includes(mediaProvider)) {
+      throw new InputError("缺少画布账号对应的图片型号，请重新选择模型。");
+    }
   }
   if (String(mediaProvider || "").trim().toLowerCase() === "lovart") {
     if (!localLibTvRequest(request)) throw new ProductionStateError("请在本机使用已授权的 Lovart 账号。", {httpStatus:403});
@@ -3845,7 +3890,31 @@ async function readJson(request, options = {}) {
   }
   if (["dreamina", "jimengweb", "jimeng-web", "jimeng_web", "即梦官网"].includes(String(mediaProvider || "").trim().toLowerCase())) {
     if (!localLibTvRequest(request)) throw new ProductionStateError("请在本机使用已授权的即梦官网账号。", {httpStatus:403});
-    await dreaminaConnection(input.accountVersion);
+    const connection = await dreaminaConnection(input.accountVersion);
+    if (connection.mode === "direct") {
+      const model = input.modelOverrides?.[stage]?.model ?? (video ? input.videoModel : undefined);
+      if (!model) throw new InputError("请明确选择即梦直连型号。");
+      try {
+        const catalog = await dreaminaPublicCatalogSpecs(connection);
+        connection.assertCurrent();
+        const spec = directModelSpec(catalog,video ? "video" : "image",model);
+        directRequestSpecs.set(input,spec);
+        if (video) input.resolution = directResolution(spec,input.resolution);
+        else input.imageSize = directResolution(spec,input.imageSize);
+      } catch (error) {
+        if (error instanceof DreaminaError) throw new InputError(error.message);
+        throw error;
+      }
+    } else if (selected) throw new InputError("请先激活即梦抖音扫码直连。");
+  }
+  if (kind === "shotVideoPrompt" || route === "/api/shot-video-prompt/review") {
+    const target = input.modelOverrides?.shotVideo;
+    const model = target?.model ?? input.videoModel;
+    if ((target?.provider ?? input.videoProvider) === "Dreamina" && model && !isShotVideoModelAllowed("Dreamina",model)) {
+      if (!localLibTvRequest(request)) throw new InputError("请在本机使用即梦直连。");
+      try { directRequestSpecs.set(input,directModelSpec(await dreaminaPublicCatalogSpecs(),"video",model)); }
+      catch (error) { if (error instanceof DreaminaError) throw new InputError(error.message); throw error; }
+    }
   }
   if (String(mediaProvider || "").trim().toLowerCase() === "libtv" && !localLibTvRequest(request)) {
     throw new ProductionStateError("请在本机使用已授权的 LibTV 账户。", { code: "LIBTV_LOCAL_ONLY", httpStatus: 403 });
@@ -4477,13 +4546,14 @@ async function resumeSubmittedDreaminaShotVideoTasks(reconciled = []) {
               return path.join(productionMedia.videoOutputRoot, filename);
             };
             try {
+              const aspectRatio = task.modelSnapshot.shotVideo.aspectRatio ?? productionMedia.planAspectRatio;
               const recovered = await resumeDreaminaShotVideo({
                 accountVersion: trusted.accountVersion,
                 progress: trusted.progress,
                 model: trusted.modelName,
+                parameters:{aspectRatio,durationSeconds:shot?.durationSeconds,resolution:task.modelSnapshot.shotVideo.resolution},
                 outputPathForCandidate
               });
-              const aspectRatio = productionMedia.planAspectRatio || "16:9";
               const generatedAt = new Date().toISOString();
               const videos = [];
               for (const item of recovered.videos) {
@@ -4498,7 +4568,7 @@ async function resumeSubmittedDreaminaShotVideoTasks(reconciled = []) {
                   plannedDurationSeconds: shot?.durationSeconds || 0,
                   measuredDurationSeconds: info.duration,
                   resolution: item.receipt.resolution || "",
-                  aspectRatio,
+                  aspectRatio:aspectRatio || "16:9",
                   measuredWidth: info.width,
                   measuredHeight: info.height,
                   sizeBytes: Number(stat.size) || 0,
@@ -4594,14 +4664,17 @@ async function recoverProviderShotVideoRoute(body, provider) {
     return path.join(productionMedia.videoOutputRoot, filename);
   };
   const modelName = targetTask.modelSnapshot.shotVideo.model;
+  const originalRatio = provider === "Dreamina" ? targetTask.modelSnapshot.shotVideo.aspectRatio ?? productionMedia.planAspectRatio : productionMedia.planAspectRatio;
   try {
     const recovered = provider === "Lovart"
       ? await recoverLovartShotVideo({accountVersion:body.accountVersion, progress:targetTask.progress, model:modelName, outputPathForCandidate})
       : provider === "Dreamina"
-        ? await recoverDreaminaShotVideo({accountVersion:body.accountVersion, progress:targetTask.progress, model:modelName, outputPathForCandidate})
+        ? await recoverDreaminaShotVideo({accountVersion:body.accountVersion, progress:targetTask.progress, model:modelName,
+          parameters:{aspectRatio:originalRatio,durationSeconds:shot?.durationSeconds,resolution:targetTask.modelSnapshot.shotVideo.resolution},
+          outputPathForCandidate})
         : await recoverLibTvShotVideo({runId, projectId:targetTask.progress?.libTvProjectId, taskId:targetTask.taskId,
           shotId, candidateCount:targetTask.progress?.libTvProjectId?.startsWith("direct-") ? targetTask.progress?.candidateCount : 1, outputPathForCandidate});
-    const aspectRatio = productionMedia.planAspectRatio || "16:9";
+    const aspectRatio = originalRatio || "16:9";
     const generatedAt = new Date().toISOString();
     const videos = [];
 
@@ -5397,6 +5470,7 @@ async function streamCharacterReferenceImages(request, response) {
     const body = await readJson(request);
     if (body.productionContext?.projectId && body.productionContext?.runId) {
       const durableInput = await legacyCharacterImageTaskInput(body);
+      if (directRequestSpecs.has(body)) directRequestSpecs.set(durableInput,directRequestSpecs.get(body));
       const created = await durableTaskManager.createTask({
         ...taskDefinitionForRequest({
           projectId: body.productionContext.projectId,

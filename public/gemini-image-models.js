@@ -44,7 +44,7 @@ export const IMAGE_GENERATION_PROVIDER_SHORT_LABELS = Object.freeze({
   [GEMINI_IMAGE_PROVIDER]: "Google Nano Banana"
 });
 
-export const DREAMINA_SUPPORTED_ASPECT_RATIOS = Object.freeze([
+const cliRatios = Object.freeze([
   "21:9",
   "16:9",
   "3:2",
@@ -55,13 +55,62 @@ export const DREAMINA_SUPPORTED_ASPECT_RATIOS = Object.freeze([
   "9:16"
 ]);
 
+export let DREAMINA_SUPPORTED_ASPECT_RATIOS = cliRatios;
 export const DREAMINA_IMAGE_SIZE_TIERS = Object.freeze(["1K", "1.5K", "2K", "4K"]);
 
-export function canvasDreaminaImageSizes(model = "") {
+let canvasDirect = false;
+let imageModels, displayedModel;
+export function setCanvasDreaminaImageMode(mode, rows) {
+  canvasDirect = mode === "direct";
+  imageModels = canvasDirect && rows ? new Map(rows.map(row=>[row.id,row])) : null;
+  if (!canvasDirect) displayedModel = undefined;
+  DREAMINA_SUPPORTED_ASPECT_RATIOS = !imageModels ? cliRatios : Object.freeze([...new Set(
+    rows.flatMap(row=>Object.values(row.ratioSizes).flatMap(table=>Object.keys(table)))
+  )]);
+}
+
+// The older canvas serializer drops models it doesn't know. Send only the
+// explicit tab selection. The server independently verifies it and the account.
+export function dreaminaImageRequestHeaders() {
+  if (!canvasDirect || !displayedModel) return {};
+  const selection = JSON.parse(sessionStorage.getItem("directorModelOverrides") || "{}").imageGeneration;
+  if (selection?.provider !== "Dreamina" || selection.model !== displayedModel) return {};
+  return {"x-mimo-dreamina-image-model": displayedModel};
+}
+
+export function canvasDreaminaImageSizes(model = "", direct = canvasDirect) {
   const id = String(model || "").trim();
+  if (canvasDirect) displayedModel = id;
+  // The original editor reserves uppercase "2K" for an omitted size.
+  // Use lower-case values here so an explicit 2k survives serialization.
+  if (direct && imageModels) return imageModels.get(id)?.resolutions.map(v=>v.toLowerCase()) ?? [];
+  if (id === "5.5") return ["1.5K", "2K", "3K"];
+  if (direct && id === "5.0Pro") return ["1.5K", "2K"];
+  if (direct && ["5.0","4.7","4.5"].includes(id)) return ["2K"];
   if (id === "3.0" || id === "3.1") return ["1K", "2K"];
   if (id === "5.0Pro") return ["1.5K", "2K", "4K"];
   return ["2K", "4K"];
+}
+
+export function canvasDreaminaImageParameters(params, settings) {
+  if (!imageModels || !params.model?.startsWith("Dreamina/")) return params;
+  const row = imageModels.get(params.model.slice("Dreamina/".length));
+  if (!row) return params;
+  const saved = settings?.model === params.model && settings.size ? settings.size.toLowerCase() : params.size;
+  const tier = saved ? row.resolutions.find(v=>v.toLowerCase() === saved) : row.defaultResolution;
+  if (!tier) return {...params,direct:true,supported:false,summary:[params.summary[0],"请重选",params.summary[2]],
+    groups:params.groups.map(group=>group.key !== "resolution" ? group : {...group,value:null,
+      note:"原分辨率已不可用，请重新选择。",choices:row.resolutions.map(v=>({value:v.toLowerCase(),label:v.toUpperCase()}))})};
+  const ratios = Object.keys(row.ratioSizes[tier]);
+  const supported = ratios.includes(params.summary[0]);
+  const groups = params.groups.map(group=>{
+    if (group.key === "resolution") return {...group,value:tier.toLowerCase(),
+      choices:row.resolutions.map(v=>({value:v.toLowerCase(),label:v.toUpperCase()}))};
+    if (group.key === "ratio") return {...group,choices:ratios.map(value=>({value,label:value})),
+      note:supported ? "" : "当前分辨率不支持此画幅，请重新选择。"};
+    return group;
+  });
+  return {...params,direct:true,groups,supported,size:tier.toLowerCase(),summary:[params.summary[0],tier.toUpperCase(),params.summary[2]]};
 }
 
 export const GEMINI_IMAGE_SUPPORTED_ASPECT_RATIOS = Object.freeze([

@@ -1,4 +1,5 @@
 import { promptImageRole } from "./shot-prompt-images.js";
+import { canvasDreaminaImageParameters } from "./gemini-image-models.js";
 import { canvasParameterSummary, refreshCanvasParameterMenu, showCanvasParameterMenu } from "./canvas-model-menu.js";
 import { mediaNodeSize, packInputs, packPanoramaShelf } from "./storyboard-canvas-geometry.js";
 import { canvasBackground } from "./storyboard-canvas-navigation.js";
@@ -378,6 +379,9 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
     const target = focus && panel.querySelector("textarea");
     (target || viewport).focus({preventScroll:true});
   }
+  function imageParameters(node,load) {
+    return canvasDreaminaImageParameters(imageTools.parameters(node,load),node.imageParameters);
+  }
   function imageEditor(n, disabled) {
     const choices = imageTools.choices;
     const choice = n.choice || 0;
@@ -389,7 +393,7 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
     const library = imageTools.pickFromLibrary ? `<button type="button" data-material-library${disabled}>从资料库选图</button>` : "";
     const source = upload || library || pickImage ? `<div class="sc-node-actions">${upload}${library}${pickImage}</div>` : "";
     if (!subject) return source;
-    const params = imageTools.parameters(n);
+    const params = imageParameters(n);
     const candidates = n.imageCandidates || [];
     const subjects = choices.map((ref,i) =>
       `<option value="${i}"${i === choice ? " selected" : ""}>${e(ref.type)} · ${e(ref.name)}</option>`).join("");
@@ -409,16 +413,16 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
   function refreshParameters() {
     const node = active(), trigger = panel.querySelector("[data-material-parameters]");
     if (!node || !trigger) return;
-    trigger.innerHTML = canvasParameterSummary(imageTools.parameters(node).summary,e);
+    trigger.innerHTML = canvasParameterSummary(imageParameters(node).summary,e);
     refreshCanvasParameterMenu(trigger);
     imageTools.refreshCredits?.();
   }
   function openParameters(node, trigger) {
     showCanvasParameterMenu(trigger, {
-      escape:e, groups:() => imageTools.parameters(node,true).groups,
+      escape:e, groups:() => imageParameters(node,true).groups,
       select(key,value) {
         if (active() !== node || nodeLocked(node) || activity(node)) return;
-        const params = imageTools.parameters(node);
+        const params = imageParameters(node);
         node.imageParameters = { count:params.count, size:params.size, ratio:params.outputAspectRatio, model:params.model };
         if (key === "count") node.imageParameters.count = Number(value);
         if (key === "ratio") node.imageParameters.ratio = value;
@@ -792,7 +796,15 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
         const p = panel.querySelector("[data-material-image-prompt]").value.trim();
         if (!p) {panel.querySelector("[data-material-status]").textContent="请先填写图片提示词。";return;}
         const ref = n.slot || imageTools.choices[n.choice || 0];
-        void replaceImage(n, () => imageTools.generate(ref, p, imageOf(n), n.asset?.name || n.label, n, taskId => {
+        const options = imageParameters(n);
+        if (options.direct && !options.supported) {
+          panel.querySelector("[data-material-status]").textContent="请重新选择当前模型支持的画幅和分辨率。";
+          return;
+        }
+        // Pass the displayed tier explicitly, including the catalogue default.
+        const source = options.direct && options.size
+          ? {...n,imageParameters:{...n.imageParameters,model:options.model,size:options.size}} : n;
+        void replaceImage(n, () => imageTools.generate(ref, p, imageOf(n), n.asset?.name || n.label, source, taskId => {
           n.imageTaskId = taskId;
           inputsChanged("task");
         }));

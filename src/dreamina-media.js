@@ -7,6 +7,10 @@ import {
   currentDurableTaskContext,
   durableTaskHeartbeat
 } from "./durable-task-context.js";
+import {
+  generateDreaminaDirectImages, generateDreaminaDirectVideo, resumeDreaminaDirectShotVideo,
+  recoverDreaminaDirectShotVideo, directTaskHistory, directTaskStatus
+} from "./dreamina-direct-media.js";
 import { dreaminaConnection } from "./libtv-connection.js";
 import {
   DREAMINA_SUPPORTED_IMAGE_RATIOS,
@@ -171,6 +175,17 @@ async function pollAndDownloadDreaminaTask({ connection, check, submitId, initia
 
 export const dreaminaImageClient = {
   async generateImagesStream(request, onEvent) {
+    const context = currentDurableTaskContext();
+    const deadline = AbortSignal.timeout(timeout);
+    const connection = await dreaminaConnection(
+      request.accountVersion,
+      context?.signal ? AbortSignal.any([deadline, context.signal]) : deadline
+    );
+    if (connection.mode === "direct") {
+      // The character canvas omits its standard 3:4 size.
+      const input = request.characterReference && request.size === undefined ? {...request,size:"3:4"} : request;
+      return generateDreaminaDirectImages(input,onEvent,connection);
+    }
     const spec = dreaminaImageModelSpec(request.model);
     if (!spec) {
       throw new Error(`即梦官网不支持图片模型「${request.model || ""}」。`);
@@ -196,12 +211,6 @@ export const dreaminaImageClient = {
       throw new Error(`即梦 ${spec.name} 只支持 ${spec.resolutions.join(" / ")} 分辨率。`);
     }
 
-    const context = currentDurableTaskContext();
-    const deadline = AbortSignal.timeout(timeout);
-    const connection = await dreaminaConnection(
-      request.accountVersion,
-      context?.signal ? AbortSignal.any([deadline, context.signal]) : deadline
-    );
     const check = async () => {
       connection.signal.throwIfAborted();
       connection.assertCurrent();
@@ -292,6 +301,19 @@ export const dreaminaImageClient = {
 };
 
 export async function generateDreaminaVideo(request, options, batch, assertCurrent) {
+  const context = currentDurableTaskContext();
+  const deadline = AbortSignal.timeout(timeout);
+  const connection = await dreaminaConnection(
+    options.accountVersion,
+    context?.signal ? AbortSignal.any([deadline, context.signal]) : deadline
+  );
+  if (connection.mode === "direct") {
+    const guarded = {...connection, assertCurrent:async () => {
+      connection.assertCurrent();
+      await assertCurrent?.();
+    }};
+    return generateDreaminaDirectVideo(request,guarded,batch);
+  }
   const spec = dreaminaVideoModelSpec(request.model);
   if (!spec) {
     throw new Error(`即梦官网不支持视频模型「${request.model || ""}」。`);
@@ -322,12 +344,6 @@ export async function generateDreaminaVideo(request, options, batch, assertCurre
     throw new Error("即梦全能参考模式至少需要一张参考图或一段参考视频。");
   }
 
-  const context = currentDurableTaskContext();
-  const deadline = AbortSignal.timeout(timeout);
-  const connection = await dreaminaConnection(
-    options.accountVersion,
-    context?.signal ? AbortSignal.any([deadline, context.signal]) : deadline
-  );
   const check = async () => {
     connection.signal.throwIfAborted();
     connection.assertCurrent();
@@ -413,7 +429,13 @@ export function extractDreaminaVideoReceipts(progress, model = "") {
   return rawReceipts;
 }
 
-export async function resumeDreaminaShotVideo({ accountVersion, progress, model, outputPathForCandidate }) {
+function rejectDirectReceipts(receipts) {
+  if (receipts.some(row => row.historyId || (!row.taskId && row.resolution))) {
+    throw new ProductionStateError("请切回即梦直连账号找回原任务。",{httpStatus:409});
+  }
+}
+
+export async function resumeDreaminaShotVideo({ accountVersion, progress, model, parameters, outputPathForCandidate }) {
   const rawReceipts = extractDreaminaVideoReceipts(progress, model);
   if (!rawReceipts.length) {
     throw new ProductionStateError("没有找到这次提交的即梦任务回执。", { httpStatus: 404 });
@@ -429,6 +451,10 @@ export async function resumeDreaminaShotVideo({ accountVersion, progress, model,
     connection.assertCurrent();
     await context?.assertFrozenContextCurrent?.();
   };
+  if (connection.mode === "direct") {
+    return resumeDreaminaDirectShotVideo({connection,receipts:rawReceipts,model,parameters,outputPathForCandidate});
+  }
+  rejectDirectReceipts(rawReceipts);
   const firstId = validSubmitId(rawReceipts[0].submitId || rawReceipts[0].taskId);
   const normalizedReceipts = rawReceipts.map(raw => {
     const sid = validSubmitId(raw.submitId || raw.taskId);
@@ -490,12 +516,16 @@ export async function resumeDreaminaShotVideo({ accountVersion, progress, model,
   return { videos };
 }
 
-export async function recoverDreaminaShotVideo({ accountVersion, progress, model, outputPathForCandidate }) {
+export async function recoverDreaminaShotVideo({ accountVersion, progress, model, parameters, outputPathForCandidate }) {
   const rawReceipts = extractDreaminaVideoReceipts(progress, model);
   if (!rawReceipts.length) {
     throw new ProductionStateError("没有找到这次提交的即梦任务回执。", { httpStatus: 404 });
   }
   const connection = await dreaminaConnection(accountVersion, AbortSignal.timeout(180_000));
+  if (connection.mode === "direct") {
+    return recoverDreaminaDirectShotVideo({connection,receipts:rawReceipts,model,parameters,outputPathForCandidate});
+  }
+  rejectDirectReceipts(rawReceipts);
   const videos = [];
   for (const [index, raw] of rawReceipts.entries()) {
     const submitId = validSubmitId(raw.submitId || raw.taskId);
@@ -569,6 +599,7 @@ export async function dreaminaTaskHistory({version, limit = 20, offset = 0}) {
     throw new ProductionStateError("请核对历史任务的查询范围。");
   }
   const connection = await dreaminaConnection(version, AbortSignal.timeout(30_000));
+  if (connection.mode === "direct") return directTaskHistory(connection,limit,offset);
   const {stdout} = await connection.exec(["list_task", "--limit="+limit, "--offset="+offset]);
   connection.assertCurrent();
   const raw = stdout.trim();
@@ -581,6 +612,7 @@ export async function dreaminaTaskHistory({version, limit = 20, offset = 0}) {
 export async function dreaminaTaskStatus({version,submitId}) {
   const id = validSubmitId(submitId);
   const connection = await dreaminaConnection(version, AbortSignal.timeout(60_000));
+  if (connection.mode === "direct") return directTaskStatus(connection,id);
   const {stdout} = await connection.exec(["query_result","--submit_id="+id]);
   connection.assertCurrent();
   const result = parseDreaminaJsonOutput(stdout, "即梦任务查询");
@@ -596,6 +628,16 @@ export async function withDreaminaDownload({version,submitId,kind,index=0}, cons
   const connection = await dreaminaConnection(version, AbortSignal.timeout(180_000));
   const downloadDir = await fs.mkdtemp(path.join(os.tmpdir(), "mimo-jm-result-"));
   try {
+    if (connection.mode === "direct") {
+      const {bytes,type} = await directTaskStatus(connection,id,{kind,index});
+      const file = path.join(downloadDir,"result");
+      await fs.writeFile(file,bytes,{flag:"wx",mode:0o600,signal:connection.signal});
+      const handle = await fs.open(file,"r");
+      try {
+        connection.assertCurrent();
+        return await consume({handle,type,size:bytes.length,signal:connection.signal});
+      } finally { await handle.close(); }
+    }
     const {files,payload} = await downloadCompletedDreaminaTask({
       connection, submitId:id, expectedKind:kind, downloadDir
     });

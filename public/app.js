@@ -8771,6 +8771,7 @@ async function recoverShotVideoForCanvas(variantId, shotId, taskId, provider) {
       ...(["Lovart", "Dreamina"].includes(provider) && {accountVersion:state.providers[provider]?.version}) });
     assertCurrentProductionRequest(token);
     acceptProductionCommit(result);
+    if (provider === "Dreamina") void canvasAccount?.refresh();
     setShotVideoStateItem(shotId, result.content, variantId);
     updateShotVideoResult(shotId);
     renderShotVideoModalResults();

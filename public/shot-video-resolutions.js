@@ -36,7 +36,37 @@ const LOCAL_H3_FRAME_SIZES = Object.freeze({
 });
 
 // provider 传规整后的供应商名（Seedance / MiniMax / LocalH3 / GeminiOmni / Veo）。
-export function shotVideoResolutionOptions(provider, model) {
+let canvasDirect = false;
+let videoModels = new Map();
+export function setCanvasDreaminaVideoMode(mode, rows = []) {
+  canvasDirect = mode === "direct";
+  videoModels = new Map();
+  if (canvasDirect) for (const row of rows) {
+    for (const id of [row.id,row.key,...(row.aliases ?? [])]) videoModels.set(id,row);
+  }
+}
+
+export function selectedDreaminaVideo() {
+  if (!canvasDirect || typeof sessionStorage === "undefined") return;
+  const selection = JSON.parse(sessionStorage.getItem("directorModelOverrides") || "{}").shotVideo;
+  if (selection?.provider === "Dreamina") return selection.model;
+}
+
+export function canvasDreaminaVideoGroups(groups) {
+  const row = videoModels.get(selectedDreaminaVideo());
+  if (!row) return groups;
+  const continuous = row.allowedDurations.length === row.maxDuration-row.minDuration+1;
+  const duration = continuous ? row.minDuration+"–"+row.maxDuration : row.allowedDurations.join(" / ");
+  return groups.map(group=>{
+    if (group.key === "resolution") return {...group,choices:row.resolutions.map(value=>({value,label:value})),
+      note:"全能参考 · "+duration+" 秒 · 直连支持图片和视频参考，暂不支持音频"};
+    if (group.key === "ratio") return {...group,choices:group.choices.filter(choice=>row.ratios.includes(choice.value)),
+      note:row.ratios.includes(group.value) ? group.note : "所选模型不支持此画幅。"};
+    return group;
+  });
+}
+
+export function shotVideoResolutionOptions(provider, model, direct = canvasDirect) {
   const name = String(model || "").trim();
   if (provider === "Seedance") return /-(?:fast|mini)-/iu.test(name) ? SEEDANCE_LIGHT : SEEDANCE_STANDARD;
   if (provider === "MiniMax") return MINIMAX_H3;
@@ -44,6 +74,7 @@ export function shotVideoResolutionOptions(provider, model) {
   if (provider === "GeminiOmni") return GEMINI_OMNI;
   if (provider === "Veo") return VEO;
   if (provider === "Dreamina") {
+    if (direct) return videoModels.get(name)?.resolutions ?? NO_RESOLUTION;
     if (name === "seedance2.5") return DREAMINA_SEEDANCE_25;
     if (name === "seedance2.0_vip") return DREAMINA_SEEDANCE_20_VIP;
     return DREAMINA_SEEDANCE_20;
@@ -58,6 +89,7 @@ export function localH3FrameSize(resolution, aspectRatio) {
 }
 
 export function shotVideoCodeDefaultResolution(provider, model) {
+  if (provider === "Dreamina" && canvasDirect) return videoModels.get(model)?.defaultResolution ?? "";
   return shotVideoResolutionOptions(provider, model).length ? CODE_DEFAULTS[provider] : "";
 }
 

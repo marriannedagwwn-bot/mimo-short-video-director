@@ -1,3 +1,5 @@
+import { selectedDreaminaVideo } from "./shot-video-resolutions.js";
+import { dreaminaImageRequestHeaders } from "./gemini-image-models.js";
 import { canonicalize, sha256Hex } from "./frame-dependency.js";
 
 export const ACTIVE_PRODUCTION_RUN_STORAGE_KEY = "mimoActiveProductionRunV1";
@@ -55,7 +57,10 @@ export function productionRequestHeaders(token = {}) {
   const runId = String(token.runId || "").trim();
   const artifactId = String(token.artifactId || "").trim();
   const requestId = String(token.requestId || "").trim();
-  if (!projectId || !runId || !artifactId || !requestId) return {};
+  if (!projectId || !runId || !artifactId || !requestId) {
+    const video = selectedDreaminaVideo();
+    return {...dreaminaImageRequestHeaders(),...(video && {"x-mimo-dreamina-video-model":video})};
+  }
   return {
     [PRODUCTION_REQUEST_HEADER_NAMES.projectId]: projectId,
     [PRODUCTION_REQUEST_HEADER_NAMES.runId]: runId,
