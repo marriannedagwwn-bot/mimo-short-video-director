@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { agentConfig } from "./fixtures/dreamina-catalog.js";
+import { dreaminaPublicCatalogSpecs, directModelSpec } from "../src/dreamina-direct-models.js";
 import {
-  dreaminaCredits, dreaminaHistory, dreaminaPublicCatalog, dreaminaReceipt,
+  dreaminaSignedHeaders, readDreaminaAccountInfo, dreaminaCredits, dreaminaHistory, dreaminaPublicCatalog, dreaminaReceipt,
   readDreaminaCredits, readDreaminaLedger, readDreaminaQueue, readDreaminaHistory
 } from "../src/dreamina-http.js";
 
@@ -113,4 +115,102 @@ test("即梦 HTTP 业务错误不回退、不重试，空流水不推断为免�
   await assert.rejects(readDreaminaHistory({uid:"u",receipt:{submitId:"s",taskId:"t",historyId:"h"},kind:"video",
     fetchImpl, signal:AbortSignal.abort()}), {name:"AbortError"});
   assert.equal(calls,2);
+});
+
+test("即梦 sign-ver=1 五组官网签名", () => {
+  const credit = "/commerce/v1/benefits/user_credit";
+  for (const [pathname, deviceTime, sign] of [
+    [credit, "1797561629", "9e73bd4dd2c51c759d3c19985c6de762"],
+    [credit, "1797588735", "f066087aaa001d938d4fb29aa85bd393"],
+    [credit, "1797588737", "26b6dd12ae42344452e72d492ddcccc6"],
+    ["/commerce/v1/common/start_up", "1797588734", "dd9cc49f71780e31c74e38ff38aac93c"],
+    ["/mweb/v1/feature_permission", "1797588734", "5617a0049e663672e3df7f6c003325eb"]
+  ]) {
+    assert.deepEqual(dreaminaSignedHeaders(pathname, {deviceTime}), {
+      appid:"513695", pf:"7", appvr:"8.4.0", lan:"ZH", "device-time":deviceTime,
+      sign, "sign-ver":"1", "Content-Type":"application/json"
+    });
+  }
+});
+
+test("即梦四种只读查询带凭据自动签名，公开目录仍匿名", async () => {
+  const {reply, record} = order();
+  const receipt = dreaminaReceipt(reply, { uid:"u", submitId:"s" });
+  const auth = "test=synthetic";
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    const path = new URL(url).pathname;
+    const headers = init.headers;
+    if (path.endsWith("get_agent_config")) {
+      const section = {model_list:[{model_name:"test",model_req_key:"test"}]};
+      calls.push(!headers.Cookie && !headers.sign);
+      return Response.json({ret:"0",data:{image_data:section,video_data:section}});
+    }
+    calls.push(headers.Cookie === auth && headers.sign === dreaminaSignedHeaders(path, {deviceTime:headers["device-time"]}).sign);
+    return Response.json({ret:"0",data:{
+      total_credit:0, records:[], has_more:false, credit:{vip_credit:0,gift_credit:0,purchase_credit:0},
+      h:{status:0,queue_info:{queue_status:1,queue_idx:0,queue_length:1}}, s:record
+    }});
+  };
+  await readDreaminaCredits({auth,fetchImpl});
+  await readDreaminaLedger({auth:{cookie:auth},fetchImpl});
+  await readDreaminaQueue(receipt,{auth,fetchImpl});
+  await readDreaminaHistory({receipt,uid:"u",kind:"image",auth,fetchImpl});
+  await dreaminaPublicCatalog({auth,fetchImpl});
+  await assert.rejects(readDreaminaCredits({auth:"",fetchImpl}),/Cookie/);
+  assert.deepEqual(calls,[true,true,true,true,true]);
+});
+
+test("即梦账号只读身份，保留长整数精度并明确报告 13 与冲突", async () => {
+  const auth = {cookie:"passport_csrf_token=synthetic"};
+  let valid;
+  const read = reply => readDreaminaAccountInfo({auth, fetchImpl:async (url, init) => {
+    valid = url === "https://jimeng.jianying.com/passport/account/info/v2/?aid=513695&account_sdk_source=web&sdk_version=2.2.6"
+      && init.method === "GET" && init.headers.Cookie === auth.cookie && init.headers["x-tt-passport-csrf-token"] === "synthetic";
+    return Response.json(reply);
+  }});
+  const uid = "9007199254740993";
+  assert.deepEqual(await read({message:"success",data:{user_id_str:uid,user_id:Number(uid)}}), {uid});
+  assert.ok(valid);
+  assert.deepEqual(await read({message:"success",data:{user_id:1}}), {uid:"1"});
+  await assert.rejects(read({message:"error",data:{error_code:13}}), /失效.*13/);
+  await assert.rejects(read({message:"success",data:{user_id:Number(uid)}}), /身份/);
+  await assert.rejects(read({message:"success",data:{user_id:1,user_id_str:"2"}}), /冲突/);
+});
+
+test("官网动态目录保留 18 图及 17 个全能参考视频，别名共用同一官网条目",async()=>{
+  const options = {fetchImpl:async()=>Response.json(agentConfig())};
+  const simple = await dreaminaPublicCatalog(options);
+  assert.equal(simple.videos.length,20);
+  const catalog = await dreaminaPublicCatalogSpecs(options);
+  assert.equal(catalog.images.length,18);
+  assert.equal(catalog.videos.length,17);
+  assert.ok(!catalog.videos.some(row=>["first_frame_only","prompt_only","preview"].includes(row.key)));
+  assert.deepEqual(directModelSpec(catalog,"image","jm_image_model_gg_bp_3").ratioSizes["8k"]["16:9"],[7680,4320]);
+  assert.equal(directModelSpec(catalog,"image","5.5").defaultResolution,"1.5k");
+  assert.equal(directModelSpec(catalog,"video","seedance2.5").maxDuration,30);
+  assert.equal(directModelSpec(catalog,"video","seedance2.0mini").maxDuration,15);
+  assert.equal(directModelSpec(catalog,"video","dreamina_happywan").maxDuration,45);
+  assert.equal(directModelSpec(catalog,"video","dreamina_pixverse_7").maxDuration,60);
+  assert.deepEqual(directModelSpec(catalog,"video","dreamina_vidu_q4").allowedDurations,[4,8,12]);
+  assert.equal(directModelSpec(catalog,"video","seedance2.0"),directModelSpec(catalog,"video","seedance2.0_vip"));
+  assert.equal(directModelSpec(catalog,"video","seedance2.0fast"),directModelSpec(catalog,"video","seedance2.0fast_vip"));
+});
+
+test("官网样本中的 9:21、帧数步长和非 24 fps 按各型号独立读取，缺项不可用",async()=>{
+  const reply = agentConfig();
+  const row = reply.data.image_data.model_list[1];
+  row.resolution_map["2k"].image_ratio_sizes.push({ratio_type:13,width:1296,height:3024});
+  const [first,second,third,fourth] = reply.data.video_data.model_list;
+  first.options.find(o=>o.key==="fps").enum_val.int_value = [30];
+  first.options.find(o=>o.key==="frames_slide_bar").slide_bar_val = {min:120,max:300,step:60};
+  second.options = second.options.filter(o=>o.key!=="fps");
+  third.options = {unified_edit:false,input_media_type:["prompt"]};
+  fourth.options = undefined;
+  const catalog = await dreaminaPublicCatalogSpecs({fetchImpl:async()=>Response.json(reply)});
+  assert.deepEqual(directModelSpec(catalog,"image","5.0Pro").ratioSizes["2k"]["9:21"],[1296,3024]);
+  assert.deepEqual(directModelSpec(catalog,"video",first.model_req_key).allowedDurations,[4,6,8,10]);
+  assert.throws(()=>directModelSpec(catalog,"video",second.model_req_key),/fps/);
+  assert.throws(()=>directModelSpec(catalog,"video",third.model_req_key),/未返回/);
+  assert.equal(directModelSpec(catalog,"video","seedance2.0mini").source,"snapshot");
 });

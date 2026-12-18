@@ -1,46 +1,153 @@
-// No client login state, subprocesses or fallback. The public catalogue is
-// independent of account eligibility. Member decoders consume business replies.
+import { createHash } from "node:crypto";
+
+export class DreaminaError extends Error {}
+
+// The public catalogue is independent of account eligibility.
 const origin = "https://jimeng.jianying.com";
+
+function businessCode(value) {
+  return (typeof value === "string" || typeof value === "number") && /^-?\d{1,12}$/.test(value) ? value : "缺失";
+}
 
 function dataOf(reply) {
   if (!["0", 0].includes(reply?.ret) || !reply.data || typeof reply.data !== "object") {
-    throw new Error("即梦业务请求失败，业务码 " + (reply?.ret ?? "缺失"));
+    throw new DreaminaError("即梦业务请求失败，业务码 " + businessCode(reply?.ret));
   }
   return reply.data;
 }
 
 function required(value, label) {
-  if (typeof value !== "string" || !value.trim()) throw new Error("即梦缺少 " + label);
+  if (typeof value !== "string" || !value.trim()) throw new DreaminaError("即梦缺少 " + label);
   return value;
 }
 
-async function post(path, body, { signal, fetchImpl = fetch } = {}) {
+export function dreaminaSignedHeaders(pathname, { deviceTime = Math.floor(Date.now() / 1000) } = {}) {
+  const pf = "7", appvr = "8.4.0";
+  const sign = createHash("md5").update(
+    ["9e2c", pathname.slice(-7), pf, appvr, String(deviceTime), "", "11ac"].join("|")
+  ).digest("hex");
+  return {
+    appid: "513695", pf, appvr, lan: "ZH", "device-time": String(deviceTime),
+    sign, "sign-ver": "1", "Content-Type": "application/json"
+  };
+}
+
+// Each jar belongs to one fixed HTTPS host. Never send cookies outside its path.
+export function dreaminaDirectCookieHeader(auth, pathname) {
+  let value = typeof auth === "string" ? auth : auth?.cookie;
+  if (Array.isArray(auth?.cookies)) {
+    value = auth.cookies.filter(row =>
+      (row.expires === null || row.expires > Date.now()) &&
+      (!pathname || pathname === row.path || pathname.startsWith(row.path.endsWith("/") ? row.path : row.path + "/"))
+    ).sort((a,b) => b.path.length - a.path.length).map(row => row.name + "=" + row.value).join("; ");
+  }
+  if (typeof value !== "string" || !value.trim() || /[^\x20-\x7e]/.test(value) ||
+      value.split(";").some(pair => !/^[^\s=;]+=/.test(pair.trim()))) {
+    throw new DreaminaError("即梦 Cookie 无效或已失效，请重新扫码。");
+  }
+  return value;
+}
+
+export function passportCsrf(cookie) {
+  return required(/(?:^|;\s*)passport_csrf_token=([^;]+)/.exec(cookie)?.[1], "passport_csrf_token");
+}
+
+// Do not propagate URLs, response bodies or header values in transport errors.
+export async function dreaminaFetch(url, init, { signal, fetchImpl = fetch } = {}) {
   signal?.throwIfAborted();
   const timeout = AbortSignal.timeout(20000);
-  const response = await fetchImpl(origin + path, {
-    method: "POST", redirect: "error", credentials: "omit",
-    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
-  });
-  if (!response.ok) throw new Error("即梦 " + path + " HTTP " + response.status);
-  return response.json();
+  try {
+    return await fetchImpl(url, {
+      redirect: "error", credentials: "omit", ...init,
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout
+    });
+  } catch (error) {
+    if (init.method === "POST" && !init.headers?.Cookie && !init.headers?.Authorization) throw error;
+    signal?.throwIfAborted();
+    throw new DreaminaError(timeout.aborted ? "即梦请求超时。" : "即梦网络请求失败。");
+  }
+}
+
+export async function dreaminaJson(response, label) {
+  if ([401, 403].includes(response.status)) throw new DreaminaError("即梦授权失效或被拒绝，HTTP " + response.status);
+  if (!response.ok) throw new DreaminaError("即梦 " + label + " HTTP " + response.status);
+  try { return await response.json(); }
+  catch { throw new DreaminaError("即梦 " + label + " 响应格式无效。"); }
+}
+
+export async function readDreaminaAccountInfo(options = {}) {
+  const path = "/passport/account/info/v2/";
+  const Cookie = dreaminaDirectCookieHeader(options.auth, path);
+  const response = await dreaminaFetch(origin + path + "?aid=513695&account_sdk_source=web&sdk_version=2.2.6", {
+    method: "GET", headers: { Cookie, "x-tt-passport-csrf-token": passportCsrf(Cookie) }
+  }, options);
+  const reply = await dreaminaJson(response, path);
+  const code = reply?.data?.error_code ?? reply?.error_code;
+  if (reply?.message !== "success" || (code != null && ![0, "0"].includes(code))) {
+    if (String(code) === "13") throw new DreaminaError("即梦会话已失效（13），请重新扫码。");
+    throw new DreaminaError("即梦账号查询失败，错误码 " + businessCode(code));
+  }
+  const { user_id_str: text, user_id: id } = reply.data ?? {};
+  const uid = text ?? (Number.isSafeInteger(id) ? String(id) : id);
+  if (typeof uid !== "string" || !/^[1-9]\d*$/.test(uid) ||
+      ((Number.isSafeInteger(id) || typeof id === "string") && String(id) !== uid)) {
+    throw new DreaminaError("即梦账号身份无效或冲突。");
+  }
+  return { uid };
+}
+
+async function post(path, body, options = {}, query = "") {
+  const headers = options.auth === undefined ? { "Content-Type": "application/json" } : {
+    ...dreaminaSignedHeaders(path), Cookie: dreaminaDirectCookieHeader(options.auth, path)
+  };
+  const response = await dreaminaFetch(origin + path + (query ? "?" + query : ""), {
+    method: "POST", headers, body: JSON.stringify(body)
+  }, options);
+  if (options.auth === undefined) {
+    if (!response.ok) throw new Error("即梦 " + path + " HTTP " + response.status);
+    return response.json();
+  }
+  const reply = await dreaminaJson(response, path);
+  if (reply?.ret !== "0") {
+    const code = reply?.ret;
+    if (String(code) === "13") throw new DreaminaError("即梦会话已失效（13），请重新扫码。");
+    if (path === "/commerce/v1/benefits/user_credit") {
+      throw new DreaminaError("即梦积分校验失败，业务码 " + businessCode(code) + "（应为字符串 0）");
+    }
+  }
+  return reply;
+}
+
+export async function dreaminaPost(path, body, options, query) {
+  if (!options?.auth) throw new DreaminaError("缺少即梦直连凭据。");
+  const reply = await post(path, body, options, query);
+  if (reply?.ret !== "0") throw new DreaminaError("即梦业务请求失败，业务码 " + businessCode(reply?.ret));
+  return reply;
 }
 
 export async function dreaminaPublicCatalog(options) {
-  const data = dataOf(await post("/mweb/v1/creation_agent/v2/get_agent_config", {}, options));
-  function models(section) {
-    const rows = data[section]?.model_list;
-    if (!Array.isArray(rows) || !rows.length) throw new Error("即梦模型目录缺少 " + section);
-    return rows.map(row => ({
-      key: required(row?.model_req_key, "model_req_key"),
-      name: required(row?.model_name, "model_name").trim()
-    }));
-  }
-  return { images: models("image_data"), videos: models("video_data") };
+  const {images,videos} = await readDreaminaCatalogRows(options);
+  const summary = ({key,name}) => ({key,name});
+  return {images:images.map(summary),videos:videos.map(summary)};
 }
 
-// Caller supplies an independently authorized HTTP transport once available.
-// An anonymous response must pass exactly the same validation. No cached balance.
+export async function readDreaminaCatalogRows({ signal, fetchImpl } = {}) {
+  const data = dataOf(await post("/mweb/v1/creation_agent/v2/get_agent_config", {}, { signal, fetchImpl }));
+  function models(section) {
+    const rows = data[section]?.model_list;
+    if (!Array.isArray(rows) || !rows.length) throw new DreaminaError("即梦模型目录缺少 " + section);
+    return rows.map(row => ({
+      key: required(row?.model_req_key, "model_req_key"),
+      name: required(row?.model_name, "model_name").trim(),
+      resolution_map:row.resolution_map, default_resolution_type:row.default_resolution_type,
+      input_image_limit:row.input_image_limit, options:row.options, fps:row.fps
+    }));
+  }
+  return { images: models("image_data"), videos: models("video_data"),
+    reference_resource_config:data.reference_resource_config };
+}
+
+// No cached balance. The signed credit endpoint requires the exact string ret="0".
 export async function readDreaminaCredits(options) {
   return dreaminaCredits(await post("/commerce/v1/benefits/user_credit", {}, options));
 }
@@ -81,10 +188,10 @@ export async function readDreaminaHistory({ receipt, uid, kind, ...options }) {
 export function dreaminaCredits(reply) {
   const credit = dataOf(reply).credit;
   const parts = [credit?.vip_credit, credit?.gift_credit, credit?.purchase_credit];
-  if (!parts.every(x => Number.isSafeInteger(x) && x >= 0)) throw new Error("即梦积分分项无效");
+  if (!parts.every(x => Number.isSafeInteger(x) && x >= 0)) throw new DreaminaError("即梦积分分项无效");
   const [membership, gift, purchased] = parts;
   const total = membership + gift + purchased;
-  if (!Number.isSafeInteger(total)) throw new Error("即梦积分合计无效");
+  if (!Number.isSafeInteger(total)) throw new DreaminaError("即梦积分合计无效");
   return { membership, gift, purchased, total };
 }
 
