@@ -235,47 +235,63 @@ function referenceTiles(plan, shot, e, overrides, { continuityNodes = [], warnCo
 
 const videoStatusLabels = { running: "生成中", capacity: "排队受限", error: "生成失败" };
 
-export function runningBadgeText(item) {
-  const stage = String(item?.progressStage || "generating");
-  if (stage === "queued") return "排队中...";
-  if (stage === "preparing") return "准备素材...";
-  if (stage === "uploading") return "上传参考图中...";
-  if (stage === "submitting") return "提交任务中...";
-  if (stage === "downloading") {
-    const rawDl = item?.downloadPercent;
-    if (rawDl !== null && rawDl !== undefined && rawDl !== "" && Number.isFinite(Number(rawDl))) {
-      const dlPct = Math.max(0, Math.min(99, Math.round(Number(rawDl))));
-      return `下载成片中 ${dlPct}%...`;
-    }
-    return "下载成片中...";
-  }
-  const hasProviderPercent = item?.progressSource === "provider"
-    && item?.progressPercent !== null
-    && item?.progressPercent !== undefined
-    && Number.isFinite(Number(item.progressPercent));
-  if (hasProviderPercent) {
-    const pct = Math.max(0, Math.min(99, Math.round(Number(item.progressPercent))));
-    return `生成中 ${pct}%...`;
-  }
-  const completed = Number(item?.completedCandidates) || 0;
-  const expected = Number(item?.expectedCount) || 1;
-  if (expected > 1 && completed > 0) return `生成中 ${completed}/${expected}...`;
-  return "生成中...";
+function formatDurationShort(seconds) {
+  if (seconds < 60) return seconds + "秒";
+  const rest = seconds % 60;
+  return Math.floor(seconds / 60) + "分" + (rest ? String(rest).padStart(2,"0") + "秒" : "");
+}
+
+function forecastGeneratingPercent(item) {
+  const elapsed = item?.elapsedSeconds;
+  const forecast = item?.forecastGenerateSeconds;
+  if (!Number.isSafeInteger(elapsed) || elapsed < 0 || !Number.isSafeInteger(forecast) || forecast <= 0) return "";
+  return String(Math.max(0, Math.min(99, Math.round((elapsed / forecast) * 100))));
 }
 
 function runningWavePercent(item) {
-  if (String(item?.progressStage || "") === "downloading") {
-    const rawDl = item?.downloadPercent;
-    if (rawDl !== null && rawDl !== undefined && rawDl !== "" && Number.isFinite(Number(rawDl))) {
-      return String(Math.max(0, Math.min(99, Math.round(Number(rawDl)))));
-    }
-    return "99";
+  const stage = String(item?.progressStage || "generating");
+  const raw = stage === "downloading" ? item?.downloadPercent
+    : item?.progressSource === "provider" ? item?.progressPercent : null;
+  if (typeof raw === "number" || (typeof raw === "string" && raw.trim())) {
+    const value = Number(raw);
+    if (Number.isFinite(value)) return String(Math.max(0, Math.min(99, Math.round(value))));
   }
-  const hasProviderPercent = item?.progressSource === "provider"
-    && item?.progressPercent !== null
-    && item?.progressPercent !== undefined
-    && Number.isFinite(Number(item.progressPercent));
-  return hasProviderPercent ? String(Math.max(0, Math.min(99, Math.round(Number(item.progressPercent))))) : "";
+  return stage === "generating" ? forecastGeneratingPercent(item) : "";
+}
+
+export function runningBadgeText(item) {
+  const stage = String(item?.progressStage || "generating");
+  if (stage === "queued") {
+    const {queueIndex,queueLength,estimatedRemainingSeconds,forecastQueueSeconds} = item;
+    const details = [];
+    if (queueLength > 0 && queueIndex > 0) details.push("队列 " + queueIndex + "/" + queueLength);
+    else if (queueLength > 0 && queueIndex === 0) details.push("共 " + queueLength + " 个");
+    const wait = estimatedRemainingSeconds ?? forecastQueueSeconds;
+    if (Number.isSafeInteger(wait) && wait >= 0) details.push("预计 " + formatDurationShort(wait));
+    return details.length ? "排队中 · " + details.join(" · ") : "排队中...";
+  }
+  if (stage === "preparing") return "准备素材...";
+  if (stage === "uploading") {
+    const {uploadedReferences,totalReferences} = item;
+    return totalReferences > 0
+      ? "上传参考图 " + Math.min(uploadedReferences ?? 0,totalReferences) + "/" + totalReferences + "..."
+      : "上传参考图中...";
+  }
+  if (stage === "submitting") return "提交任务中...";
+  const pct = runningWavePercent(item);
+  if (stage === "downloading") return pct ? "下载成片中 " + pct + "%..." : "下载成片中...";
+  const completed = Number(item?.completedCandidates) || 0;
+  const expected = Number(item?.expectedCount) || 1;
+  const prefix = expected > 1 && completed > 0 ? "生成中 " + completed + "/" + expected : "生成中";
+  if (pct) return expected > 1 && completed > 0 ? prefix + " · " + pct + "%..." : "生成中 " + pct + "%...";
+  const {estimatedRemainingSeconds:remaining,elapsedSeconds:elapsed,forecastGenerateSeconds:forecast} = item ?? {};
+  if (remaining > 0) {
+    const spent = elapsed > 0 ? " · 已 " + formatDurationShort(elapsed) : "";
+    return prefix + spent + " · 预计剩 " + formatDurationShort(remaining);
+  }
+  if (elapsed > 0) return prefix + " · 已耗时 " + formatDurationShort(elapsed);
+  if (forecast > 0) return prefix + " · 预计约 " + formatDurationShort(forecast);
+  return prefix + "...";
 }
 
 function shotEmptyExcerpt(shot) {

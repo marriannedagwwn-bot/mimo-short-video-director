@@ -2884,9 +2884,11 @@ body:not(.storyboard-canvas-mode) .sc-prompt-meta { display: none; }
 .sc-loading-pill {
   position: relative;
   z-index: 2;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: inline-block;
+  box-sizing: border-box;
+  max-width: calc(100% - 24px);
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding: 9px 18px;
   border-radius: 12px;
   background: rgba(16, 16, 15, .74);

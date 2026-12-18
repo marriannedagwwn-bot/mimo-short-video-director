@@ -1367,3 +1367,54 @@ test("重启恢复即梦视频回执提取严格校验，前端接管保留进�
   const attachBlock = appSrc.split("async function attachRestoredStandaloneTask(")[1].split("function restoreRunMetadata(")[0];
   assert.match(attachBlock, /scheduleShotVideoHistoryRefresh\(\)/, "刷新接管的视频任务完成后应刷新历史版本列表");
 });
+
+test("画布显示真实阶段、即梦预估百分比与下载进度，不伪造无长度下载百分比",()=>{
+  assert.equal(runningBadgeText({progressStage:"uploading",uploadedReferences:2,totalReferences:5}),"上传参考图 2/5...");
+  assert.equal(runningBadgeText({progressStage:"submitting"}),"提交任务中...");
+  assert.equal(runningBadgeText({progressStage:"queued",queueIndex:2,queueLength:5,estimatedRemainingSeconds:30}),"排队中 · 队列 2/5 · 预计 30秒");
+  assert.equal(runningBadgeText({progressStage:"queued",queueIndex:0,queueLength:5}),"排队中 · 共 5 个");
+  assert.equal(runningBadgeText({progressStage:"queued",forecastQueueSeconds:15}),"排队中 · 预计 15秒");
+  const running = {status:"running",progressSource:"stage",progressStage:"generating",elapsedSeconds:45,estimatedRemainingSeconds:179};
+  assert.equal(runningBadgeText(running),"生成中 · 已 45秒 · 预计剩 2分59秒");
+  assert.equal(runningBadgeText({...running,expectedCount:3,completedCandidates:1,estimatedRemainingSeconds:125}),"生成中 1/3 · 已 45秒 · 预计剩 2分05秒");
+  assert.equal(runningBadgeText({estimatedRemainingSeconds:130}),"生成中 · 预计剩 2分10秒");
+  assert.equal(runningBadgeText({status:"running",progressSource:"stage",progressStage:"generating",elapsedSeconds:149,forecastGenerateSeconds:180,estimatedRemainingSeconds:31}),"生成中 83%...");
+  assert.equal(runningBadgeText({status:"running",progressSource:"stage",progressStage:"generating",elapsedSeconds:45,forecastGenerateSeconds:224,expectedCount:3,completedCandidates:1}),"生成中 1/3 · 20%...");
+  assert.equal(runningBadgeText({elapsedSeconds:230,forecastGenerateSeconds:224}),"生成中 99%...");
+  assert.equal(runningBadgeText({forecastGenerateSeconds:224}),"生成中 · 预计约 3分44秒");
+  assert.equal(runningBadgeText({elapsedSeconds:120}),"生成中 · 已耗时 2分");
+  assert.equal(runningBadgeText({progressStage:"downloading",downloadPercent:64}),"下载成片中 64%...");
+  const {animationPlan:plan} = uiFixture();
+  const card = item=>storyboardCanvasHtml(plan,null,()=>({...running,...item}),escape);
+  assert.match(card({progressPercent:68}),/data-wave-progress=""/);
+  assert.match(card({elapsedSeconds:149,forecastGenerateSeconds:180}),/data-wave-progress="83"/);
+  assert.match(card({elapsedSeconds:230,forecastGenerateSeconds:224}),/data-wave-progress="99"/);
+  assert.match(card({progressStage:"downloading",progressSource:"provider",progressPercent:99}),/data-wave-progress=""/);
+  assert.match(card({progressStage:"downloading",downloadPercent:64}),/data-wave-progress="64"/);
+});
+
+test("画布接管视频任务时透传有效阶段值并清除无效可选字段，兼容 CLI 预估",async()=>{
+  const app = await loadAppUi({story:true,plan:true});
+  const restore = progress=>{
+    app.markRestoredTaskRunning(uiTask("shotVideo","running",{progress}));
+    return app.shotVideoStateItem("A01","V2");
+  };
+  const upload = restore({progressStage:"uploading",uploadedReferences:2,totalReferences:5});
+  assert.equal(runningBadgeText(upload),"上传参考图 2/5...");
+  assert.match(upload.message,/2\/5/);
+  const queue = restore({progressStage:"queued",queueIndex:0,queueLength:5,forecastQueueSeconds:15});
+  assert.equal(runningBadgeText(queue),"排队中 · 共 5 个 · 预计 15秒");
+  assert.match(queue.message,/共 5 个.*15 秒/);
+  const active = restore({progressStage:"generating",elapsedSeconds:45,estimatedRemainingSeconds:179,
+    forecastGenerateSeconds:224,progressSource:"stage",progressPercent:99,candidateCount:3,candidateIndex:0});
+  assert.equal(active.progressPercent,null);
+  assert.equal(active.forecastGenerateSeconds,224);
+  assert.equal(runningBadgeText(active),"生成中 1/3 · 20%...");
+  assert.match(active.message,/20%.*45 秒.*179 秒/);
+  const cli = restore({progressStage:"generating",estimatedRemainingSeconds:130,elapsedSeconds:-1,
+    queueIndex:0.5,queueLength:Infinity,totalReferences:"2",uploadedReferences:true,forecastGenerateSeconds:NaN});
+  assert.equal(runningBadgeText(cli),"生成中 · 预计剩 2分10秒");
+  for (const key of ["elapsedSeconds","queueIndex","queueLength","totalReferences","uploadedReferences","forecastGenerateSeconds"]) {
+    assert.equal(cli[key],null);
+  }
+});

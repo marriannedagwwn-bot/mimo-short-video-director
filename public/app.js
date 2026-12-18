@@ -7854,9 +7854,12 @@ function controlDurableTask(taskId, action) {
 
 function shotVideoRunningStateFromTask(task, expectedCount = 1, fallbackProvider = "") {
   const progress = task?.progress || {};
-  const completed = Number.isInteger(Number(progress.candidateIndex))
-    ? Number(progress.candidateIndex) + 1
-    : Number(progress.completedCandidates) || 0;
+  const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+  const telemetry = Object.fromEntries([
+    "uploadedReferences", "totalReferences", "queueIndex", "queueLength",
+    "forecastQueueSeconds", "forecastGenerateSeconds", "estimatedRemainingSeconds", "elapsedSeconds"
+  ].map(key => [key, count(progress[key])]));
+  const completed = count(progress.completedCandidates) ?? (count(progress.candidateIndex) ?? -1) + 1;
   const rawPercent = progress.progressPercent;
   const hasProviderPercent = progress.progressSource === "provider"
     && rawPercent !== null
@@ -7876,17 +7879,33 @@ function shotVideoRunningStateFromTask(task, expectedCount = 1, fallbackProvider
   const progressStage = task?.status === "queued"
     ? "queued"
     : String(progress.progressStage || "generating");
+  const { uploadedReferences, totalReferences, queueIndex, queueLength, forecastQueueSeconds,
+    forecastGenerateSeconds, estimatedRemainingSeconds: remaining, elapsedSeconds } = telemetry;
+  const queue = queueLength > 0 && queueIndex !== null
+    ? queueIndex > 0 ? ` · 队列 ${queueIndex}/${queueLength}` : ` · 共 ${queueLength} 个`
+    : "";
+  const wait = remaining ?? forecastQueueSeconds;
+  const elapsed = elapsedSeconds > 0 ? ` · 已耗时 ${elapsedSeconds} 秒` : "";
+  const estimate = remaining > 0 ? ` · 预计剩余 ${remaining} 秒`
+    : !elapsed && forecastGenerateSeconds > 0 ? ` · 预计约 ${forecastGenerateSeconds} 秒` : "";
+  const forecastPercent = progressPercent === null && elapsedSeconds !== null && forecastGenerateSeconds > 0
+    ? Math.max(0, Math.min(99, Math.round((elapsedSeconds / forecastGenerateSeconds) * 100)))
+    : null;
   const stageText = {
-    queued: "镜头视频任务正在排队…",
+    queued: `镜头视频任务正在排队${queue}${wait !== null ? ` · 预计 ${wait} 秒` : ""}…`,
     preparing: "正在准备参考素材…",
-    uploading: "正在上传参考素材…",
+    uploading: totalReferences > 0
+      ? `正在上传参考图 ${Math.min(uploadedReferences ?? 0, totalReferences)}/${totalReferences}…`
+      : "正在上传参考素材…",
     submitting: "正在提交视频生成…",
     downloading: downloadPercent !== null
       ? `视频已生成，正在下载成片 ${downloadPercent}%…`
       : "视频已生成，正在下载成片…",
     generating: progressPercent !== null
       ? `视频生成中 ${progressPercent}%…`
-      : `镜头视频生成中${completed ? ` · 已完成 ${completed}` : ""}`
+      : forecastPercent !== null
+        ? `视频生成中 ${forecastPercent}%${completed ? ` · 已完成 ${completed}` : ""}${elapsed}${estimate}…`
+        : `镜头视频生成中${completed ? ` · 已完成 ${completed}` : ""}${elapsed}${estimate}`
   }[progressStage] || (progressPercent !== null ? `视频生成中 ${progressPercent}%…` : "镜头视频生成中…");
   return {
     status: "running",
@@ -7898,8 +7917,9 @@ function shotVideoRunningStateFromTask(task, expectedCount = 1, fallbackProvider
     downloadPercent,
     progressSource: hasProviderPercent ? "provider" : (progress.progressSource || "stage"),
     progressStage,
+    ...telemetry,
     startedAt: task?.startedAt || task?.createdAt || new Date().toISOString(),
-    expectedCount: Math.max(1, Number(expectedCount) || 1),
+    expectedCount: Math.max(1, count(progress.candidateCount) || Number(expectedCount) || 1),
     completedCandidates: completed,
     message: stageText
   };
