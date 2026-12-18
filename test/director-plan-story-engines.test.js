@@ -424,4 +424,11 @@ test("按原文拆场贴合节奏、分镜审阅/修订与单镜瞬发喜剧反�
   assert.match(guide.shotPromptGuide, /严禁写入任何非物理的虚拟卡通\/喜剧\/综艺贴片音效/u);
   assert.doesNotMatch(guide.storyboardGuide, /允许使用[^，。；\n]*惊呆喜剧重音/u);
   assert.doesNotMatch(guide.shotPromptGuide, /保留[^，。；\n]*惊呆喜剧重音/u);
+
+  // 按需触发头顶云朵/虚线联想气泡，并与独立全屏闪回区分开
+  assert.match(styledDesign, /头顶留白充足处弹出白色云朵\/虚线联想气泡.*不强行切成全屏闪回/u);
+  assert.match(sp, /头顶弹出云朵\/虚线联想气泡.*只让气泡内部带柔和暖白柔焦/u);
+  assert.match(spH3, /头顶云朵\/虚线联想气泡.*仅气泡内部呈柔和暖白柔焦/u);
+  assert.match(spGoogle, /头顶弹出云朵\/虚线联想气泡.*只让气泡内部带柔和暖白柔焦/u);
+  assert.match(doctor, /绝不误把头顶联想气泡强改成全屏薄雾闪回/u);
 });

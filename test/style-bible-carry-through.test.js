@@ -21,15 +21,17 @@ const base = { durationWindow: { min: 30, max: 45 }, targetDurationSeconds: 36, 
 const editorial = input => ({ input, plan: {}, items: [{ ref: "I1" }], keptContent: [] });
 
 test("disabled and absent attachments preserve the pre-change storySource digest and prompt bytes", () => {
-  // Baseline without a style bible after removing non-physical comedy sound effects.
+  // Baseline without a style bible. Updated 2026-12-19 (round 3):
+  // ban non-physical virtual cartoon/comedy SFX, and separate on-demand in-scene overhead thought/association bubbles
+  // (clear real-world foreground/room + soft-dreamy bubble interior) from full-screen white-fade flashbacks.
   const golden = {
-    design: "84e80d03232a03f8fb27eb686c55c139b43e8b74ff640b09ed36c7918c4de62c",
-    locked: "cfb346e0d0f154ad7b2c7d65c1097701058589d633d9faf1ed5d5e4214cfe65f",
+    design: "9b3312c1c779a504b0a2e5c7194b9e9395fa43e14ca24caec0be196c498eeabe",
+    locked: "d2479e0d69ef1492063c5d5acf09463d6e8764291944b3315e051325e4bac838",
     review: "e181baabfa7ae1cff0c4f5fae635c770bb781f9b1596f38fce49b89cfefa2968",
     revision: "3fa85ab8e4ce335f87c450ae8ba37f2b65840a2d6c883a30735bc5258590fde1",
-    Seedance: "6b4066e66f251ca668e47d748a5712fc97de8e31530b5782bf35a53ed4d8d342",
-    MiniMax: "cc824948dfc9ac5c64ac015dc98c25f1425d41aeda3bc7dab3de642a550c3f08",
-    Veo: "04fcf401592aa23ace71edbb9ef5db6fa0568117dbe35c811633951d571d997d"
+    Seedance: "20c9fb99808e14271ceebd598bb0414f6928389d0f42a1b173a95338f23a8f2b",
+    MiniMax: "707673fb3da614a34acd7500e1ed3d9134159f3aa757857f4d15a8fced35203a",
+    Veo: "654defb096b035714018869d704ecb507e2a2d749feec7ce5c5086c43e940ed1"
   };
   for (const optional of [{}, { styleBible: null }, { styleBible: { ...bible, enabled: false } }]) {
     const source = normalizeStorySource({ storyMode: "fullStoryText", storyText: "灯灭了。", ...optional });

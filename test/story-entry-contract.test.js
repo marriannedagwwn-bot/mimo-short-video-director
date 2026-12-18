@@ -211,7 +211,8 @@ test("视频入口的完整剧情、角色边界与 4.0 分镜提示词与改动
   // 2026-12-16（run-ea11266e A01-A03 实片核验）：spatialAnchorGuide 补充多角色与地面宠物三维站位讲碎到具体家具参照物与同景深平面、防桌沿胸上近景悬浮猫头及贴地特写带桌腿防全屋居中瞬移，按同一份输入重算。
   // 2026-12-19（run-9e779154 & run-7b48f0c2 场景对标实片优化）：directorGuidance 与 locations 输出协议补充纯正向室内精装材质/深浅木色软装、舞台构图防前景台面遮挡、开场摆放在场内的剧情道具写明初态、方向阳光光斑与日景暖黄氛围灯及近景浅景深虚化引导，按同一份输入重算。
   // 2026-12-19 第二轮（run-7b48f0c2 A04 低质惊呆重音实测）：禁掉惊呆喜剧重音噔、气泡轻响啵、石化咔嚓、低沉咯噔骤停等非物理虚拟卡通/喜剧贴片音效，生成期只留真实物理声、角色人声与干净寂静留白，按同一份输入重算。
-  assert.equal(sha(storyboardPrompt({ durationWindow: { min: 51, max: 69 }, targetDurationSeconds: 60, targetAspectRatio: "16:9", fullStory: {} })), "31833fdfc00bc90a70b043635567e1143198f0d54d54921057af0917c197d707");
+  // 2026-12-19 第三轮（按需恢复头顶云朵联想气泡）：区分人物当场联想/脑补（保留当前清晰实景 + 头顶留白处云朵/虚线气泡）与独立全屏回忆闪回（纯白淡入 + 全屏薄雾滤镜），按同一份输入重算。
+  assert.equal(sha(storyboardPrompt({ durationWindow: { min: 51, max: 69 }, targetDurationSeconds: 60, targetAspectRatio: "16:9", fullStory: {} })), "92a3e90a1619a297cedef3a71ff5e9e713341bde4976966f0418a982c146600b");
 });
 
 test("角色边界的共用判断规则仍逐字出现在视频版提示词里（防漂移）", () => {
