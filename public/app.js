@@ -1,3 +1,4 @@
+import { setNodeImage } from "./material-history.js";
 import { cameraSource, panoramaAsset, loadCanvasImage } from "./canvas-panorama.js";
 import { lastVideoFrameAsset } from "./storyboard-media-toolbar.js";
 import { canvasCreditCheck, creditDecision, queryLibTvCredits } from "./libtv-credits.js";
@@ -5023,7 +5024,7 @@ function renderStoryboardCanvasPage(data, variantId) {
       if (action === "library-audio") return void pickShotVideoAudioFromLibrary({ preferredCharacter: ref.name });
       if (action === "reset") {
         const node = materialView.nodes.get(ref.override.id);
-        if (node) {node.asset=null; markCanvasChanged(); return updateShotVideoGeneratorPreview({ preservePrompt:true });}
+        if (node) {setNodeImage(node,null); markCanvasChanged(); return updateShotVideoGeneratorPreview({ preservePrompt:true });}
         return removeShotVideoReferenceAsset(ref.override.id);
       }
       if (ref.type === "场景") return action === "upload" ? uploadLocationReferenceImage(ref.name, file) : openLocationImageGenerator(ref.name);
@@ -7529,7 +7530,7 @@ async function addShotVideoReferenceFiles(files, slot = null) {
     state.shotVideoGeneration.referenceAssets = candidateAssets;
     if (slot && storyboardCanvas) {
       const node = [...canvasView.nodes.values()].find(n=>n.home===state.shotVideoGeneration.shotId && n.slot?.type===slot.type && n.slot.name===slot.name);
-      if (node) { delete node.removed; node.asset=null; node.targets.add(node.home); }
+      if (node) { delete node.removed; setNodeImage(node,null); node.targets.add(node.home); }
     }
     await updateShotVideoGeneratorPreview({ preservePrompt: true });
     if (slot && storyboardCanvas && added[0]?.mediaType === "image") {

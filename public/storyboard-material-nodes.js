@@ -1,3 +1,4 @@
+import { openImageHistory, setNodeImage } from "./material-history.js";
 import { promptImageRole } from "./shot-prompt-images.js";
 import { canvasDreaminaImageParameters } from "./gemini-image-models.js";
 import { canvasParameterSummary, refreshCanvasParameterMenu, showCanvasParameterMenu } from "./canvas-model-menu.js";
@@ -136,7 +137,7 @@ export function fillEmptySlotNodes(nodes, { sourceNode = null, seedSlots = [] } 
     const entry = key ? available.get(key) : null;
     if (!entry || (entry.excludeShotId && node.home === entry.excludeShotId)) continue;
     if (node.asset?.dataUrl || node.slotImage) continue;
-    node.asset = cloneSlotAsset(entry.asset, node.label);
+    setNodeImage(node, cloneSlotAsset(entry.asset, node.label));
     filled.push({ nodeId: node.id, shotId: node.home, slotType: node.slot.type, slotName: node.slot.name });
   }
   return filled;
@@ -166,7 +167,7 @@ export function syncMatchingSlotNodes(nodes, sourceNode, { canUpdate = () => tru
       skipped.push(entry);
       continue;
     }
-    node.asset = cloneSlotAsset(asset, node.label);
+    setNodeImage(node, cloneSlotAsset(asset, node.label));
     delete node.imageCandidates;
     updated.push({ ...entry, replaced: Boolean(currentUrl) });
   }
@@ -192,6 +193,7 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
   const shotLocked = id => Boolean(id && (typeof isShotLocked === "function" ? isShotLocked(id) : locked(id)));
   const nodeLocked = n => Boolean(n && (typeof isNodeLocked === "function" ? isNodeLocked(n) : locked(n)));
   let visible = [], connecting, newPosition, menuShot, linkNew, pickingFor, ignorePortClick, disposed = false;
+  let closeHistory;
   let copied = null, editingImageLinks = false;
   const placed = new Map(), groups = new Map(), slotCounts = new Map();
   const nodeName = n => n.type === "text" ? "文字节点" : ({panorama:"720° 全景图",view:"全景视角",continuity:"上一镜尾帧"})[promptImageRole(n)] || "图片节点";
@@ -313,8 +315,10 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
     const slotKey = n.type === "image" ? slotBindingKey(n.slot?.type, n.slot?.name) : "";
     const replaceLabel = slotKey && (slotCounts.get(slotKey) || 0) > 1 ? "替换素材（同步同名节点）" : "替换素材";
     const replaceButton = n.type === "image" && url
-      ? `<button type="button" class="sc-replace-image" data-material-replace="${e(n.id)}" aria-label="${replaceLabel}"${nodeLocked(n) || loading ? " disabled" : ""}>
+      ? `<button type="button" class="sc-replace-image sc-image-swap" data-material-replace="${e(n.id)}" aria-label="${replaceLabel}"${nodeLocked(n) || loading ? " disabled" : ""}>
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m7 4-4 4h18M17 20l4-4H3"/></svg>
+        </button><button type="button" class="sc-replace-image sc-image-clock" data-material-history="${e(n.id)}" aria-label="节点历史" aria-haspopup="dialog" aria-expanded="false">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4v5h5M3.5 9a9 9 0 1 1 .2 7M12 7v5l3.5 2.5"/></svg>
         </button>` : "";
     const viewButton = url && promptImageRole(n) === "panorama" && !loading
       ? `<button type="button" class="sc-panorama-pick" data-pick-panorama="${e(n.id)}">选取视角</button>` : "";
@@ -532,7 +536,7 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
       (!n.asset?.cameraBeat || n.asset.cameraBeat.shotId !== home || assets.some(a=>a.cameraBeat.startSeconds===n.asset.cameraBeat.startSeconds))) : [];
     if (oldViews.some(n=>!canChangeLink(n,home))) throw Error("旧取景图正在处理，请稍后再采用。");
     const added = assets.map(asset => ({id:crypto.randomUUID(),type:"image",home,custom:true,text:"",
-      label:asset?.name || "720° 全景图",asset,targets:new Set(connectToShot ? [home] : [])}));
+      label:asset?.name || "720° 全景图",asset,imageAt:Date.now(),targets:new Set(connectToShot ? [home] : [])}));
     const homeBoxes = visible.filter(n => n.home === home).map(box);
     const occupied = [...visible.map(box), ...plan.shotPlan.map(s=>shotBounds(s.shotId))];
     editNodeSet(()=>{
@@ -690,7 +694,7 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
       const asset = await makeAsset();
       if (nodes.has(n.id)) {
         n.imageCandidates = Array.isArray(asset) && asset.length > 1 ? asset : undefined;
-        n.asset = Array.isArray(asset) ? asset[0] : asset;
+        setNodeImage(n, Array.isArray(asset) ? asset[0] : asset);
         syncReplacedSlot(n);
       }
     } catch(err) { n.error = err.message || "图片读取失败"; }
@@ -753,6 +757,20 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
       } else selectNode(target,false,d.output !== undefined);
     }
     else if (d.materialClose !== undefined) close();
+    else if (d.materialHistory !== undefined) {
+      const target = nodes.get(d.materialHistory);
+      const expanded = b.getAttribute("aria-expanded") === "true";
+      closeHistory?.();
+      if (!target || expanded) return;
+      const locked = () => disposed || target.removed || nodes.get(target.id) !== target || nodeLocked(target) || !!activity(target);
+      closeHistory = openImageHistory(b, target, locked, entry => {
+        setNodeImage(target, entry.asset, entry.at ?? null);
+        syncReplacedSlot(target);
+        render();
+        if (active() === target) editor();
+        inputsChanged("image");
+      });
+    }
     else if (d.materialReplace !== undefined) {
       const target = nodes.get(d.materialReplace);
       selectNode(target);
@@ -768,7 +786,7 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
     }
     else if (n && d.materialParameters !== undefined) openParameters(n,b);
     else if (n && d.materialCandidate !== undefined && !nodeLocked(n) && !activity(n)) {
-      n.asset = n.imageCandidates[Number(d.materialCandidate)];
+      setNodeImage(n, n.imageCandidates[Number(d.materialCandidate)]);
       syncReplacedSlot(n);
       render(); editor(); inputsChanged("image");
     }
@@ -840,7 +858,8 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
       n.choice = nextChoice;
       const ref = imageTools.choices[nextChoice];
       n.imageCandidates=undefined;
-      n.asset={mediaType:"image",name:ref.name,dataUrl:ref.image,source:"upload"};
+      setNodeImage(n,{mediaType:"image",name:ref.name,dataUrl:ref.image,source:"upload"});
+      syncReplacedSlot(n);
       render();editor();inputsChanged("image");
     }
   });
@@ -949,7 +968,7 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
       if (removed) refreshLinks();
       return removed;
     },
-    restore(){ if(active()) selectNode(active()); }, dispose(){disposed=true;disposeCut();cancelAnimationFrame(mediaFrame);},
+    restore(){ if(active()) selectNode(active()); }, dispose(){disposed=true;closeHistory?.();disposeCut();cancelAnimationFrame(mediaFrame);},
     selectedTarget() {
       const n = !view.deselected && active();
       if (!n) return null;

@@ -58,7 +58,7 @@ export function captureCanvas(view, prompts) {
     nodes:[...(view.nodes?.values() || [])].map(n => ({
       id:n.id, home:n.home, type:n.type, label:n.label, text:n.text, custom:n.custom,
       ...(n.removed ? {removed:true} : {}),
-      choice:n.choice, asset:n.asset, imageTaskId:n.imageTaskId, imagePrompt:n.imagePrompt, imageParameters:n.imageParameters, imageCandidates:n.imageCandidates,
+      choice:n.choice, asset:n.asset, imageTaskId:n.imageTaskId, imagePrompt:n.imagePrompt, imageParameters:n.imageParameters, imageCandidates:n.imageCandidates, imageHistory:n.imageHistory, imageAt:n.imageAt,
       dx:n.dx, dy:n.dy, targets:[...n.targets]
     }))};
 }
@@ -84,7 +84,7 @@ export function restoreCanvas(view, draft, plan, prompts, seed, legacyTailUrl = 
       if (!dataUrl) continue;
       asset = {mediaType:"image", source:"upload", name:n.label || "尾帧.png", dataUrl};
     }
-    nodes.set(n.id,{...node,text:n.text,choice:n.choice,asset,imageTaskId:n.imageTaskId,imagePrompt:n.imagePrompt, imageParameters:n.imageParameters, imageCandidates:n.imageCandidates,
+    nodes.set(n.id,{...node,text:n.text,choice:n.choice,asset,imageTaskId:n.imageTaskId,imagePrompt:n.imagePrompt, imageParameters:n.imageParameters, imageCandidates:n.imageCandidates, imageHistory:n.imageHistory, imageAt:n.imageAt,
       dx:n.dx,dy:n.dy,targets:new Set(n.targets.filter(id => shots.has(id)))});
 
   }

@@ -2972,3 +2972,34 @@ body:not(.storyboard-canvas-mode) .sc-prompt-meta { display: none; }
   }
   .sc-board .sc-inspector.sc-expanded { width: auto; max-height: 78dvh; }
 }
+
+/* Image history stays at screen scale beside the zoomable node. */
+.sc-image-swap { right:calc(8px + 40px * var(--sc-label-scale,1)); }
+.sc-material:has(.sc-image-clock[aria-expanded="true"]) .sc-replace-image { opacity:1; pointer-events:auto; background:#242424; }
+.sc-image-history, .sc-history-preview {
+  color:#efefef; background:#1c1c1c; border:1px solid #363636; border-radius:16px;
+  font:14px/1.4 var(--font-sans,system-ui); box-shadow:0 12px 40px #0005;
+}
+.sc-image-history {
+  position:fixed; z-index:10000; width:min(284px,calc(100vw - 16px)); max-height:min(428px,calc(100dvh - 16px));
+  box-sizing:border-box; padding:9px; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin;
+}
+.sc-image-history header { display:flex; justify-content:space-between; align-items:center; padding:10px 10px 12px; font-weight:600; background:#1c1c1c; position:sticky; top:-9px; }
+.sc-image-history small { font-size:13px; color:#999; font-weight:400; }
+.sc-image-history > div { display:flex; align-items:center; border-radius:11px; }
+.sc-image-history > div:is(:hover,:focus-within) { background:#2c2c2c; }
+.sc-image-history button, .sc-history-preview button { display:flex; gap:10px; align-items:center; border:0; border-radius:8px; background:none; color:inherit; padding:9px; font:inherit; cursor:pointer; }
+.sc-image-history button:first-child { flex:1; padding-right:0; white-space:nowrap; }
+.sc-image-history button:disabled { opacity:.55; cursor:default; }
+.sc-image-history button:last-child { font-size:18px; color:#aaa; padding:7px; }
+.sc-image-history button:last-child:hover { color:white; background:#414141; }
+.sc-image-history img { width:44px; height:44px; border-radius:6px; object-fit:cover; }
+.sc-image-history em { margin-left:auto; font:12px/1.6 system-ui; color:#19d9e7; padding:0 5px; background:#153137; border-radius:5px; }
+.sc-history-preview { padding:12px; margin:auto; }
+.sc-history-preview::backdrop { background:#000b; }
+.sc-history-preview img { display:block; width:min(86vw,1200px); height:74dvh; object-fit:contain; }
+.sc-history-preview footer { display:flex; gap:12px; align-items:center; padding-top:12px; }
+.sc-history-preview footer span { margin-right:auto; }
+.sc-history-preview button { background:#383838; padding:7px 14px; }
+.sc-history-preview button:hover { background:#505050; }
+.sc-history-preview button:nth-of-type(2) { background:#23c7d1; color:#111; }
