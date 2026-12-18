@@ -525,6 +525,8 @@ test("分镜与三类单镜写稿：闪回强视觉区分、正向舒展表情�
 
     const withLocImg = shotPrompt(singleShotPromptInput(plan, plan.shotPlan[0].shotId, { provider }), { referenceRoles: ["location"] });
     assert.match(withLocImg, /「场景参考」.*严禁把后墙窗\/门改写成侧墙.*旋转 90°/u);
+    assert.match(withLocImg, /贴墙面\/窗墙摆放.*覆盖改写为角色站在图上真实存在的台前\/U型或L型内侧开阔地板上/u);
+    assert.match(withLocImg, /明确指代并复用图上原位已有的那一件.*稳落在实心台面轮廓以内/u);
     assert.match(withLocImg, /最后一拍.*画框内.*可见.*(严禁把 continuityOut 里此刻位于画外的其他角色|不把画外角色或全屋总览硬塞进特写\/近景收尾)/u);
     assert.match(prompt, /全三维运动轨迹（起点→3D路径→接触→终态）.*横向左↔右、纵深前↔后\/由远及近、垂直上↔下/u);
   }
@@ -714,4 +716,6 @@ test("人器贴身同移防前后颠倒、Q版贴椅半蹲防悬空反端、气�
   assert.match(doctorWithTail, /头顶气泡弹出方位是否落在画框留白充足一侧.*头身完整的极简Q版小人\+道具轮廓.*严禁保留孤立的「臀部简笔画」/u);
   assert.match(doctorWithTail, /拦截「人器前后语序颠倒与Q版贴椅悬空反端」矛盾.*角色保持屈膝半蹲臀部持续紧贴椅面不分开/u);
   assert.match(doctorWithTail, /同镜跨拍手部\/小道具握持状态闭环与承托物理一致性.*绝不同时写出悬空端的剧烈晃荡泼洒与贴桌的器皿碰碟声/u);
+  assert.match(doctorWithTail, /料理台、书桌或矮柜紧贴墙面\/窗墙摆放.*直接改写为角色站在图上真实可见的台前\/内侧开阔地板上/u);
+  assert.match(doctorWithTail, /明确复用图上原位已有的那一件.*不探出台面边缘浮空/u);
 });
