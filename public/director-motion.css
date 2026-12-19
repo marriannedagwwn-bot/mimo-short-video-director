@@ -1,0 +1,167 @@
+/* Shared by the light studio and dark canvas. Keep the scene, nodes, wires,
+   timeline clips and playhead under the sole control of their editors. */
+:root {
+  --motion-fast: 120ms;
+  --motion-base: 200ms;
+  --motion-slow: 260ms;
+  --ease-standard: cubic-bezier(.2, 0, 0, 1);
+  --ease-emphasized: cubic-bezier(.3, 0, 0, 1);
+  --ease-exit: cubic-bezier(.4, 0, 1, 1);
+  --motion-shift: 8px;
+  --motion-press: .98;
+  --motion-lift: 3px;
+  --motion-zoom: 1.08;
+  --motion-feedback: var(--motion-fast) var(--ease-standard);
+}
+
+/* The canvas measures these anchors synchronously when selection changes.
+   Never interpolate the width or offset it just measured. */
+.sc-filmstrip, .sc-board .sc-inspector, .sc-board .sc-inspector .sc-prompt-viewport {
+  transition: none;
+}
+
+:is(.entry-switch, .story-mode-switch) input:focus-visible + span,
+:is(.model-settings-button, .director-agent-fab, .dp-starter-card, .te-btn, .te-play-btn):focus-visible,
+:is(.sc-rail, .sc-view-tools, .sc-detail-tabs, .sc-filmstrip) button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+@keyframes studio-fade {
+  from { opacity: 0; }
+}
+
+@keyframes studio-rise {
+  from { opacity: 0; translate: 0 var(--motion-shift); }
+}
+
+@keyframes studio-open {
+  from { opacity: 0; translate: 0 var(--motion-shift); scale: .985; }
+}
+
+@keyframes studio-confirm {
+  from { scale: .85; opacity: .6; }
+  65% { scale: var(--motion-zoom); }
+}
+
+@keyframes studio-underline {
+  from { scale: 0 1; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Independent scale leaves existing hover transforms and centering intact. */
+  :is(.model-settings-button, .primary-button, .outline-button, .icon-button,
+      .director-agent-fab, .director-agent-send, .dp-slate-cta, .dp-history-toggle-btn,
+      .dp-starter-card, .te-btn, .te-play-btn, .sc-strip-chip, .sc-mode-btn, .sc-ref-thumb),
+  :is(.sc-rail, .sc-view-tools, .sc-detail-tabs, .sc-actions, .te-speed-pills) button,
+  :is(.entry-switch, .story-mode-switch) span {
+    transition: scale var(--motion-feedback), transform var(--motion-feedback),
+                opacity var(--motion-feedback);
+    &:active:not(:disabled):not([aria-disabled="true"]) {
+      scale: var(--motion-press);
+      /* A quick click may end before the first frame. Ease back on release. */
+      transition-property: transform, opacity;
+    }
+  }
+
+  .upload-icon svg, .sc-rail button svg, .sc-strip-thumb,
+  .te-media-thumb :is(img, video), #savedCanvases a {
+    transition: translate var(--motion-feedback), scale var(--motion-feedback);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .dropzone:hover .upload-icon svg { translate: 0 calc(-1 * var(--motion-lift)); }
+    #savedCanvases a:hover { translate: var(--motion-lift) 0; }
+    .sc-rail button:enabled:hover svg, .sc-strip-chip:hover .sc-strip-thumb { scale: var(--motion-zoom); }
+    .te-media-thumb:hover :is(img, video) { scale: 1.03; }
+  }
+
+  .pipeline li.done > span {
+    animation: studio-confirm var(--motion-slow) var(--ease-emphasized);
+  }
+  .sc-composer > :is([data-sc-read], [data-sc-editor]) {
+    animation: studio-fade var(--motion-fast) var(--ease-standard);
+  }
+
+  /* Enter only when a surface becomes visible, never per row or streamed message. */
+  .story-page, .te-workspace, .upload-card > :is(.source-media, .story-entry-panel),
+  #savedCanvases[open] > div, .bulk-model-panel, .dp-history-col {
+    animation: studio-fade var(--motion-base) var(--ease-standard);
+  }
+
+  /* The shot video form is also mounted inside the inspector. Only animate
+     standalone dialogs, not the embedded form as the selection changes. */
+  body > .modal-backdrop, .sc-dialog[open]::backdrop {
+    animation: studio-fade var(--motion-fast) var(--ease-standard);
+  }
+  body > .modal-backdrop > .modal-card, .sc-dialog[open] {
+    animation: studio-open var(--motion-slow) var(--ease-emphasized);
+  }
+  .ms-tab.is-active::after {
+    animation: studio-underline var(--motion-base) var(--ease-standard);
+  }
+  .model-picker-caret, .sc-model-choice .sc-model-caret {
+    transition: transform var(--motion-feedback);
+  }
+  .model-picker-trigger[aria-expanded="true"] .model-picker-caret {
+    transform: translateY(1px) rotate(225deg);
+  }
+
+  /* The app positions these menus from getBoundingClientRect(). A fade
+     preserves both the measured anchor and the pointer path to submenus. */
+  .model-picker-menu, .dp-more-menu, .sc-model-menu, .sc-parameter-menu,
+  .sc-add-menu, .sc-scale-menu, .sc-account-popover, .sc-upscale-popover {
+    animation: studio-fade var(--motion-fast) var(--ease-standard);
+  }
+  .sc-inspector > .sc-composer, .sc-material-editor, .sc-layout-preview {
+    animation: studio-rise var(--motion-base) var(--ease-standard);
+  }
+
+  /* Only floating drawers can stay painted on exit. Non-interactive from
+     the first closing frame; browsers without inert CSS hide immediately. */
+  .sc-library, .dp-library-drawer {
+    --drawer-start: calc(2 * var(--motion-shift));
+    transition: translate var(--motion-base) var(--ease-standard),
+                opacity var(--motion-base) var(--ease-standard);
+  }
+  .sc-library { --drawer-start: calc(-2 * var(--motion-shift)); }
+
+  @starting-style {
+    .sc-library, .dp-library-drawer {
+      opacity: 0;
+      translate: var(--drawer-start) 0;
+    }
+  }
+
+  @supports (interactivity: inert) and (transition-behavior: allow-discrete) {
+    .sc-library[hidden], .dp-library-drawer.hidden {
+      interactivity: inert;
+      pointer-events: none;
+      opacity: 0;
+      translate: var(--drawer-start) 0;
+      transition: translate var(--motion-fast) var(--ease-exit),
+                  opacity var(--motion-fast) var(--ease-exit),
+                  display var(--motion-fast) allow-discrete;
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* Includes legacy spinners, shimmer pseudo-elements and mobile sheets.
+     Keep static transforms used for positioning and selected states. */
+  html { scroll-behavior: auto; }
+  *, *::before, *::after, .sc-dialog::backdrop {
+    animation: none !important;
+    transition: none !important;
+  }
+  .dropzone:is(:hover, .dragging), .primary-button:enabled:hover,
+  .director-agent-fab:hover, .dp-starter-card:hover .dp-starter-arrow,
+  .shot-video-tile:hover, .shot-video-tile-open:is(:hover, :focus-visible) .shot-video-tile-play,
+  .generated-reference-preview-button:is(:hover, :focus-visible) img,
+  .dp-slate-cta:is(.is-dark, .is-payoff):enabled:hover,
+  .story-control-card #generateAnimationPlan.slate-cta:enabled:hover,
+  .lib-picker-card:enabled:hover, .lib-audio-play-btn:hover,
+  .lib-audio-confirm-btn:enabled:hover, .sc-ref-thumb:hover {
+    transform: none;
+  }
+}
