@@ -14,7 +14,7 @@ test("官网目录只保留有效的图片输入能力，数量限制取官网�
   assert.deepEqual(specs.images[0].input_image_limit,[{ability_name:"byte_edit",max_image_num:10}]);
   assert.deepEqual(specs.images[1].input_image_limit,[]);
   assert.deepEqual(specs.images[2].input_image_limit,[]);
-  assert.deepEqual(specs.reference_resource_config,{max_image_count:8,max_video_count:3,max_resource_count:12});
+  assert.deepEqual(specs.reference_resource_config,{max_image_count:8,max_video_count:3,max_audio_count:3,max_resource_count:12});
   catalog.data.reference_resource_config.max_video_count = -1;
   await assert.rejects(read(),/max_video_count/);
 });

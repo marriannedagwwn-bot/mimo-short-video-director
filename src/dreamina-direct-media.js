@@ -70,13 +70,14 @@ function blendDraft({model,width,height,resolution_type},prompt,count,uploaded) 
 
 function videoMetaList(prompt,materials) {
   // Markers number each kind separately. The wire format indexes the whole list.
-  const positions = {image:[],video:[]};
-  materials.forEach(({material_type},index)=>positions[material_type].push(index));
+  const positions = {image:[],video:[],audio:[]};
+  materials.forEach(({material_type},index)=>positions[material_type]?.push(index));
   const parts = [];
   let cursor = 0;
-  for (const match of prompt.matchAll(/@(图片|视频)([1-9]\d*)/gu)) {
-    const kind = match[1] === "图片" ? "image" : "video";
-    const index = positions[kind][Number(match[2])-1];
+  for (const match of prompt.matchAll(/(?:@(图片|视频|音频)|参考(图|视频|音频))([1-9]\d*)/gu)) {
+    const token = match[1] || match[2];
+    const kind = (token === "图片" || token === "图") ? "image" : token === "视频" ? "video" : "audio";
+    const index = positions[kind][Number(match[3])-1];
     if (index === undefined) continue;
     if (cursor < match.index) parts.push(part({meta_type:"text",text:prompt.slice(cursor,match.index)}));
     parts.push(materialRef(kind,index));
@@ -271,6 +272,13 @@ function downloadUrl(raw) {
 function mediaType(bytes,kind,source = "下载文件") {
   if (kind === "video") {
     if (bytes.length >= 12 && bytes.toString("latin1",4,8) === "ftyp") return "video/mp4";
+  } else if (kind === "audio") {
+    if (bytes.length >= 12 && bytes.toString("latin1",0,4) === "RIFF" && bytes.toString("latin1",8,12) === "WAVE") return "audio/wav";
+    if (bytes.length >= 3 && bytes.toString("latin1",0,3) === "ID3") return "audio/mpeg";
+    if (bytes.length >= 2 && bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0) return "audio/mpeg";
+    if (bytes.length >= 12 && bytes.toString("latin1",4,8) === "ftyp") return "audio/mp4";
+    if (bytes.length >= 4 && bytes.toString("latin1",0,4) === "OggS") return "audio/ogg";
+    if (bytes.length >= 4 && bytes.toString("latin1",0,4) === "fLaC") return "audio/flac";
   } else {
     if (bytes.subarray(0,8).equals(Buffer.from("89504e470d0a1a0a","hex"))) return "image/png";
     if (bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) return "image/jpeg";
@@ -338,7 +346,7 @@ async function download(connection, asset) {
 const referenceCache = new Map();
 const injectedCaches = new WeakMap();
 
-async function uploadReference(connection,kind,bytes) {
+async function uploadReference(connection,kind,bytes,artifact = null) {
   await check(connection);
   const {fetchImpl,user} = connection;
   if (fetchImpl && !injectedCaches.has(fetchImpl)) injectedCaches.set(fetchImpl,new Map());
@@ -355,6 +363,17 @@ async function uploadReference(connection,kind,bytes) {
   let material;
   if (kind === "image") {
     material = await uploadDreaminaImage(bytes,connection);
+  } else if (kind === "audio") {
+    const {vid,videoMeta} = await uploadDreaminaVod(bytes,{...connection,fileType:"video"});
+    const metaDuration = Number(videoMeta?.Duration);
+    const fallbackDuration = Number(artifact?.durationSeconds);
+    const duration = Number.isFinite(metaDuration) && metaDuration > 0
+      ? Math.round(metaDuration * 1000)
+      : (Number.isFinite(fallbackDuration) && fallbackDuration > 0 ? Math.round(fallbackDuration * 1000) : 0);
+    if (!vid || !Number.isSafeInteger(duration) || duration <= 0) {
+      throw new DreaminaError("即梦 VOD 参考音频缺少有效 Vid 或时长。");
+    }
+    material = {vid,duration};
   } else {
     const {vid,videoMeta} = await uploadDreaminaVod(bytes,{...connection,fileType:"video"});
     const {Width:width,Height:height,Duration} = videoMeta ?? {};
@@ -426,29 +445,38 @@ async function writeVideo(connection, {assets,receipt}, outputPath) {
 
 export async function generateDreaminaDirectVideo(request, connection, batch = {}) {
   const {model,prompt,inputArtifacts = [],parameters} = request;
-  if (inputArtifacts.some(a => !["image","video"].includes(a.mediaType))) throw new DreaminaError(unverifiedReference);
+  if (inputArtifacts.some(a => !["image","video","audio"].includes(a.mediaType))) throw new DreaminaError(unverifiedReference);
   const catalog = await generationCatalog(connection,prompt);
-  const {max_image_count,max_video_count,max_resource_count} = catalog.reference_resource_config;
+  const {max_image_count,max_video_count,max_audio_count = 3,max_resource_count} = catalog.reference_resource_config;
+  const images = inputArtifacts.filter(a=>a.mediaType === "image").length;
   const videos = inputArtifacts.filter(a=>a.mediaType === "video").length;
-  if (videos > max_video_count || inputArtifacts.length-videos > max_image_count || inputArtifacts.length > max_resource_count) {
-    throw new DreaminaError(`即梦全能参考最多 ${max_image_count} 张图片、${max_video_count} 段视频，共 ${max_resource_count} 项素材。`);
+  const audios = inputArtifacts.filter(a=>a.mediaType === "audio").length;
+  if (images > max_image_count || videos > max_video_count || audios > max_audio_count || inputArtifacts.length > max_resource_count) {
+    throw new DreaminaError(`即梦全能参考最多 ${max_image_count} 张图片、${max_video_count} 段视频、${max_audio_count} 段音频，共 ${max_resource_count} 项素材。`);
   }
   const spec = directModelSpec(catalog,"video",model);
   const resolution = validateDirectVideo(spec,parameters);
   const materials = [];
   const totalReferences = inputArtifacts.length;
   let videoMs = 0;
+  let audioMs = 0;
   for (const [i,artifact] of inputArtifacts.entries()) {
     await check(connection);
     await heartbeat("uploading",{uploadedReferences:i,totalReferences});
     const bytes = await fs.readFile(artifact.path,{signal:connection.signal});
     const kind = artifact.mediaType;
     mediaType(bytes,kind,"参考素材");
-    const uploaded = await uploadReference(connection,kind,bytes);
+    const uploaded = await uploadReference(connection,kind,bytes,artifact);
     if (kind === "video") {
       videoMs += uploaded.duration;
       if (videoMs > ALL_REFERENCE_MEDIA_TOTAL_SECONDS * 1000) throw new DreaminaError("即梦参考视频总时长超过 15 秒。");
       materials.push(part({material_type:kind,video_info:{type:"video",id:randomUUID(),source_from:"upload",name:"",...uploaded}}));
+    } else if (kind === "audio") {
+      audioMs += uploaded.duration;
+      if (audioMs > ALL_REFERENCE_MEDIA_TOTAL_SECONDS * 1000) throw new DreaminaError("即梦参考音频总时长超过 15 秒。");
+      const rawName = String(artifact.name || "").trim();
+      const name = rawName ? path.parse(rawName).name.slice(0,80) : "";
+      materials.push(part({material_type:kind,audio_info:{type:"audio",id:randomUUID(),source_from:"upload",vid:uploaded.vid,duration:uploaded.duration,name}}));
     } else {
       materials.push(part({material_type:kind,image_info:imageInfo(uploaded)}));
     }

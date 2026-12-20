@@ -197,14 +197,64 @@ test("手动找回遇到排队或生成中只查一次并返回 409，后台续�
   }
 });
 
-test("无效参考图与未核验的音频参考在任何上传和发单前拒绝",async t=>{
+test("无效参考图与未核验的未知素材类型在任何上传和发单前拒绝",async t=>{
   const f = await fixture(t);
   for (const referenceImageDataUrl of ["url","data:image/png;base64,AAAA","data:image/jpeg;base64,"+png.toString("base64")]) {
     await assert.rejects(generateDreaminaDirectImages({...image,referenceImageDataUrl},()=>{},f.connection),/参考图/);
   }
-  await assert.rejects(generateDreaminaDirectVideo({...video,inputArtifacts:[{mediaType:"image"},{mediaType:"audio"}]},f.connection),
+  await assert.rejects(generateDreaminaDirectVideo({...video,inputArtifacts:[{mediaType:"image"},{mediaType:"subtitle"}]},f.connection),
     /直连 HTTP 暂未核验该参考素材草稿结构/);
   assert.deepEqual(f.calls,[]);
+});
+
+test("参考音频经 VOD 上传并按已核验官网 audio_info 与 meta_list 绑定，支持 @音频N 与 参考音频N 并校检总时长",async t=>{
+  const f = await fixture(t, { videoMeta: { Duration: 4.74 } });
+  const wav = Buffer.concat([Buffer.from("RIFF\x24\x00\x00\x00WAVEfmt "), Buffer.alloc(32)]);
+  const imgPath = path.join(f.connection.dir,"sw.png");
+  const wav1Path = path.join(f.connection.dir,"audio-ref-1.wav");
+  const wav2Path = path.join(f.connection.dir,"audio-ref-2.wav");
+  await fs.writeFile(imgPath,png);
+  await fs.writeFile(wav1Path,wav);
+  await fs.writeFile(wav2Path,Buffer.concat([wav, Buffer.from([1,2,3,4])]));
+  const audioPrompt = "参考图1 是银狼，参考音频1 是银狼音色，@音频2 是星音色。";
+  await f.run(()=>generateDreaminaDirectVideo({
+    ...video,
+    prompt: audioPrompt,
+    outputPath: f.outputPath,
+    inputArtifacts: [
+      { mediaType: "image", name: "sw.png", path: imgPath },
+      { mediaType: "audio", name: "audio-ref-1.wav", path: wav1Path, durationSeconds: 4.74 },
+      { mediaType: "audio", name: "audio-ref-2.wav", path: wav2Path, durationSeconds: 5.9 }
+    ]
+  }, f.connection));
+  const draft = JSON.parse(f.submissions[0].body.draft_content);
+  const { material_list, meta_list } = draft.component_list[0].abilities.gen_video.text_to_video_params.video_gen_inputs[0].unified_edit_input;
+  assert.deepEqual(material_list.map(m => m.material_type), ["image", "audio", "audio"]);
+  assert.equal(material_list[1].audio_info.type, "audio");
+  assert.equal(material_list[1].audio_info.source_from, "upload");
+  assert.equal(material_list[1].audio_info.vid, "unit-vid");
+  assert.equal(material_list[1].audio_info.duration, 4740);
+  assert.equal(material_list[1].audio_info.name, "audio-ref-1");
+  assert.equal(material_list[2].audio_info.name, "audio-ref-2");
+  const refs = meta_list.filter(m => m.material_ref).map(m => [m.meta_type, m.material_ref.material_idx]);
+  assert.deepEqual(refs, [["image", 0], ["audio", 1], ["audio", 2]]);
+  // 超出 3 段音频上限在上传前拦截
+  await assert.rejects(generateDreaminaDirectVideo({
+    ...video,
+    outputPath: f.outputPath,
+    inputArtifacts: [1,2,3,4].map(n => ({ mediaType: "audio", name: `a${n}.wav`, path: wav1Path, durationSeconds: 3 }))
+  }, f.connection), /最多.*音频/);
+  // 总时长超 15 秒时拒绝发单
+  const fLong = await fixture(t, { videoMeta: { Duration: 8 } });
+  await assert.rejects(generateDreaminaDirectVideo({
+    ...video,
+    outputPath: fLong.outputPath,
+    inputArtifacts: [
+      { mediaType: "audio", name: "audio-ref-1.wav", path: wav1Path, durationSeconds: 8 },
+      { mediaType: "audio", name: "audio-ref-2.wav", path: wav2Path, durationSeconds: 8 }
+    ]
+  }, fLong.connection), /参考音频总时长超过 15 秒/);
+  assert.equal(fLong.submissions.length, 0);
 });
 
 test("提交拒绝、审核退回、未知状态、串号与伪媒体均停止，不重试不改用 CLI",async t=>{
@@ -249,7 +299,7 @@ test("无 CLI 画布激活、文生图、单镜生成、断点续接、找回及
   const opts = {videoProvider:"Dreamina",videoModel:video.model,accountVersion:version,
     generationMode:"all_reference",aspectRatio:"16:9",resolution:"480p",outputRoot:dir,
     runId:"direct",shot:{shotId:"A01",durationSeconds:4,videoPrompt:prompt}};
-  await assert.rejects(generateShotVideo({...opts,referenceAssets:[{mediaType:"audio"}]}),/暂未核验/);
+  await assert.rejects(generateShotVideo({...opts,referenceAssets:[{mediaType:"subtitle"}]}),/暂未核验/);
   config.download = execFileSync("ffmpeg",["-v","error","-f","lavfi","-i","color=size=160x90:duration=4:rate=2",
     "-c:v","mpeg4","-movflags","frag_keyframe+empty_moov","-f","mp4","pipe:1"]);
   const generated = await f.run(()=>generateShotVideo({...opts,referenceAssets:[{

@@ -17,8 +17,12 @@ export function videoCreditEstimate(config, metadata, {resolution, duration, cou
   if (prices.length !== 1 || !["second","count"].includes(prices[0].unit) || !Number.isFinite(price?.credit_unit_price) ||
       price.credit_unit_price <= 0 || !Number.isSafeInteger(price.min_charge_cnt) || price.min_charge_cnt < 0)
     throw new DreaminaError("即梦未返回有效的积分单价。");
-  // Estimate output only. Input video fees and account promotions can change settlement.
-  const units = prices[0].unit === "second" ? duration : 1;
+  const inputVideoSeconds = videoDurations.reduce((sum, sec) => {
+    if (!Number.isFinite(sec) || sec <= 0) throw new DreaminaError("即梦参考视频时长无效。");
+    return sum + Math.ceil(sec);
+  }, 0);
+  // Per-second models with input video references bill output duration + input video duration (chargeInputVideoDuration).
+  const units = prices[0].unit === "second" ? duration + inputVideoSeconds : 1;
   return Math.ceil(Math.max(units, price.min_charge_cnt) * price.credit_unit_price) * count;
 }
 

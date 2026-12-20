@@ -1,4 +1,4 @@
-import { ALL_REFERENCE_MAX_IMAGES, ALL_REFERENCE_MAX_VIDEOS } from "../public/all-reference-limits.js";
+import { ALL_REFERENCE_MAX_AUDIOS, ALL_REFERENCE_MAX_IMAGES, ALL_REFERENCE_MAX_VIDEOS } from "../public/all-reference-limits.js";
 import { DreaminaError, readDreaminaCatalogRows } from "./dreamina-http.js";
 
 // get_agent_config snapshot (2026-12-18, sample 07). Pixel pairs are the
@@ -137,8 +137,12 @@ function videoSpec(row) {
 }
 
 function referenceLimits(config) {
-  const limits = {max_image_count:ALL_REFERENCE_MAX_IMAGES,max_video_count:ALL_REFERENCE_MAX_VIDEOS,
-    max_resource_count:ALL_REFERENCE_MAX_IMAGES + ALL_REFERENCE_MAX_VIDEOS};
+  const limits = {
+    max_image_count: ALL_REFERENCE_MAX_IMAGES,
+    max_video_count: ALL_REFERENCE_MAX_VIDEOS,
+    max_audio_count: ALL_REFERENCE_MAX_AUDIOS,
+    max_resource_count: ALL_REFERENCE_MAX_IMAGES + ALL_REFERENCE_MAX_VIDEOS
+  };
   for (const field of Object.keys(limits)) {
     if (config?.[field] === undefined) continue;
     if (!Number.isSafeInteger(config[field]) || config[field] < 0) throw new DreaminaError("即梦参考素材上限无效：" + field);

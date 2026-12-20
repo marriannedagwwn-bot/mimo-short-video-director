@@ -106,7 +106,7 @@ export async function generateShotVideo(options = {}) {
   const generationMode = normalizeShotVideoGenerationMode(options.generationMode);
   const continuityReferenceMode = normalizeShotVideoContinuityReferenceMode(options.continuityReferenceMode);
   const directDreamina = videoProvider === "Dreamina" && await usesDreaminaDirect(options.accountVersion);
-  if (directDreamina && options.referenceAssets?.some(asset => asset.mediaType === "audio")) {
+  if (directDreamina && options.referenceAssets?.some(asset => !["image","video","audio"].includes(asset.mediaType))) {
     throw new ShotVideoConfigError(unverifiedReference);
   }
   const directSpec = directDreamina ? directModelSpec(await dreaminaPublicCatalogSpecs({
@@ -262,7 +262,7 @@ export async function generateShotVideo(options = {}) {
       ...uploadedArtifacts,
       ...(continuityReference?.artifacts || [])
     ];
-    if (directDreamina && inputArtifacts.some(asset => !["image","video"].includes(asset.mediaType))) throw new ShotVideoConfigError(unverifiedReference);
+    if (directDreamina && inputArtifacts.some(asset => !["image","video","audio"].includes(asset.mediaType))) throw new ShotVideoConfigError(unverifiedReference);
     if (!directDreamina || inputArtifacts.length) validateAllReferenceArtifacts(inputArtifacts, {
       maxTotal: miniMaxH3Runtime || localH3Runtime ? MINIMAX_H3_MAX_TOTAL_ASSETS : Number.POSITIVE_INFINITY
     });
