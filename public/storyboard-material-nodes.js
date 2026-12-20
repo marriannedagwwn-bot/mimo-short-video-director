@@ -1,3 +1,5 @@
+import { mountReferencePlayer } from "./canvas-reference-video.js";
+import { playShotPreview, shotPlayerControls } from "./storyboard-video-player.js";
 import { openImageHistory, setNodeImage } from "./material-history.js";
 import { promptImageRole } from "./shot-prompt-images.js";
 import { canvasDreaminaImageParameters } from "./gemini-image-models.js";
@@ -10,7 +12,7 @@ import { mountWireCut } from "./storyboard-wire-cut.js";
 
 // Project canvas inputs. The signed storyboard remains the source for reference slots.
 export function shotNodeInputs(nodes, shotId) {
-  const text = [], images = [], omitted = [];
+  const text = [], images = [], videos = [], omitted = [];
   for (const node of nodes?.values() || []) {
     const nativeSlot = node.home === shotId && node.slot;
     if (node.removed || !node.targets.has(shotId)) {
@@ -19,6 +21,10 @@ export function shotNodeInputs(nodes, shotId) {
     }
     if (node.type === "text") {
       if (!(node.primary && node.home === shotId) && node.text.trim()) text.push(node.text.trim());
+      continue;
+    }
+    if (node.type === "referenceVideo") {
+      videos.push({ ...node.asset, id: node.id });
       continue;
     }
     // A slot's original image already enters its own shot through the Plan.
@@ -32,7 +38,7 @@ export function shotNodeInputs(nodes, shotId) {
         ...(nativeSlot ? {slotType: node.slot.type, slotName: node.slot.name} : {}) });
     }
   }
-  return {text, images, omitted};
+  return {text, images, videos, omitted};
 }
 
 export function composedShotPrompt(base, nodes, shotId) {
@@ -182,7 +188,7 @@ function materialIcon(type) {
   return '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="'+path+'"/></svg>';
 }
 
-export function mountMaterialNodes({root, plan, view, position, columnBounds, sourceOrigin, references, settingsChanged, escape: e, selectShot, resizeLane, layoutChanged, redrawGraph, mediaResized, selectionChanged, inputsChanged, slotsAutoFilled, locked = () => false, shotLocked: isShotLocked, nodeLocked: isNodeLocked, readImage, readText, basePrompt, imageTools}) {
+export function mountMaterialNodes({root, plan, view, position, columnBounds, sourceOrigin, references, settingsChanged, escape: e, selectShot, resizeLane, layoutChanged, redrawGraph, mediaResized, selectionChanged, bindReferencePlayback, inputsChanged, slotsAutoFilled, locked = () => false, shotLocked: isShotLocked, nodeLocked: isNodeLocked, readImage, readText, basePrompt, imageTools}) {
   const shotBounds = id => (typeof columnBounds === "function" ? columnBounds(id) : position(id));
   const nodes = view.nodes ||= new Map();
   const viewport = root.querySelector(".sc-viewport"), layer = root.querySelector(".sc-materials");
@@ -193,11 +199,11 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
   const shotLocked = id => Boolean(id && (typeof isShotLocked === "function" ? isShotLocked(id) : locked(id)));
   const nodeLocked = n => Boolean(n && (typeof isNodeLocked === "function" ? isNodeLocked(n) : locked(n)));
   let visible = [], connecting, newPosition, menuShot, linkNew, pickingFor, ignorePortClick, disposed = false;
-  let closeHistory;
-  let copied = null, editingImageLinks = false;
+  let closeHistory, inlineVideo, releaseReferencePlayer;
+  let editingImageLinks = false;
   const placed = new Map(), groups = new Map(), slotCounts = new Map();
-  const nodeName = n => n.type === "text" ? "文字节点" : ({panorama:"720° 全景图",view:"全景视角",continuity:"上一镜尾帧"})[promptImageRole(n)] || "图片节点";
-  const imageOf = n => n.asset?.dataUrl || n.slotImage;
+  const nodeName = n => n.type === "referenceVideo" ? "参考视频" : n.type === "text" ? "文字节点" : ({panorama:"720° 全景图",view:"全景视角",continuity:"上一镜尾帧"})[promptImageRole(n)] || "图片节点";
+  const imageOf = n => n.type === "referenceVideo" ? n.asset.poster.dataUrl : n.asset?.dataUrl || n.slotImage;
   function syncReplacedSlot(n) {
     const { updated, skipped } = syncMatchingSlotNodes(nodes, n, {
       canUpdate: peer => !nodeLocked(peer) && !activity(peer)
@@ -213,6 +219,7 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
   for (const shot of plan.shotPlan) materialNodesForShot(nodes,shot,references(shot));
   const slots = new Map(), measuredImages = new WeakMap();
   function sizeOf(n) {
+    if (n.type === "referenceVideo") return mediaNodeSize(n.asset.width, n.asset.height);
     const img = placed.get(n.id)?.querySelector("img");
     const url = imageOf(n);
     if (img?.naturalWidth) {
@@ -302,7 +309,9 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
   function dock() {
     const n = active();
     if (!n || panel.hidden) return;
-    dockNodeEditor(panel,box(n),viewport,view);
+    const bounds = box(n);
+    if (n.type === "referenceVideo") bounds.height += 22 / view.scale;
+    dockNodeEditor(panel,bounds,viewport,view);
   }
   function activity(n) {
     if (n.busy) return n.type === "text" ? "正在起草" : n.busy;
@@ -322,12 +331,16 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
         </button>` : "";
     const viewButton = url && promptImageRole(n) === "panorama" && !loading
       ? `<button type="button" class="sc-panorama-pick" data-pick-panorama="${e(n.id)}">选取视角</button>` : "";
-    const roleBadge = n.slot?.type || (n.type === "text" ? "提示词" : ({ panorama: "全景", view: "视角", continuity: "衔接" })[promptImageRole(n)] || "图片");
-    const markup = '<button type="button" class="sc-material-card" data-material="'+e(n.id)+'" data-mat-type="'+e(n.type)+'" aria-busy="'+Boolean(loading)+'" aria-pressed="'+(view.materialId === n.id)+'"><span class="sc-material-label"><i aria-hidden="true">'+(n.type === 'text'?'≡':'▧')+'</i>'+nodeName(n)+'<small>'+e(n.slot?.type || n.home)+'</small></span>'+
-      (n.type === 'image' && url ? '<img draggable="false" alt="'+e(n.label)+'" src="'+e(url)+'">' :
+    const video = n.type === "referenceVideo";
+    const playingCard = video && !view.deselected && view.materialId === n.id;
+    const roleBadge = video ? n.asset.durationSeconds.toFixed(1) + "s" : n.slot?.type || (n.type === "text" ? "提示词" : ({ panorama: "全景", view: "视角", continuity: "衔接" })[promptImageRole(n)] || "图片");
+    const markup = '<button type="button" class="sc-material-card" data-material="'+e(n.id)+'" data-mat-type="'+e(n.type)+'" aria-busy="'+Boolean(loading)+'" aria-pressed="'+(view.materialId === n.id)+'"><span class="sc-material-label"><i aria-hidden="true">'+(video?'▶':n.type === 'text'?'≡':'▧')+'</i>'+nodeName(n)+'<small>'+e(n.slot?.type || n.home)+'</small></span>'+
+      (playingCard ? '<video playsinline preload="metadata" draggable="false"></video><span role="status" data-ref-playback-error></span>' :
+        video ? `<img draggable="false" alt="${e(n.label)}" src="${e(url)}"><span class="sc-ref-play" aria-hidden="true">▶</span>` :
+        n.type === 'image' && url ? '<img draggable="false" alt="'+e(n.label)+'" src="'+e(url)+'">' :
         n.type === 'text' && n.text ? '<span class="sc-text-excerpt">'+e(n.text)+'</span>' :
         '<span class="sc-material-placeholder" aria-hidden="true">'+materialIcon(n.type)+'</span>')+
-      '<strong><span class="sc-mat-name">'+e(materialTitle(n))+'</span><em class="sc-mat-kind">'+e(roleBadge)+'</em></strong>'+(loading ? nodeSkeleton(loading) : '')+'</button>'+replaceButton+viewButton+'<button type="button" class="sc-port sc-out" data-output="'+e(n.id)+'" aria-label="连接'+e(n.label)+'到镜头" title="拖到镜头，或点选连接"></button>';
+      '<strong><span class="sc-mat-name">'+e(materialTitle(n))+'</span><em class="sc-mat-kind">'+e(roleBadge)+'</em></strong>'+(loading ? nodeSkeleton(loading) : '')+'</button>'+(playingCard ? shotPlayerControls() : '')+replaceButton+viewButton+'<button type="button" class="sc-port sc-out" data-output="'+e(n.id)+'" aria-label="连接'+e(n.label)+'到镜头" title="拖到镜头，或点选连接"></button>';
     if (el._markup !== markup) { el.innerHTML = markup; el._markup = markup; }
     el.classList.toggle("sc-selected",view.materialId === n.id);
   }
@@ -357,6 +370,17 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
     }
     pack();
     redrawGraph();
+    // Only the selected clip owns a Blob URL. Keep it across editor and link updates.
+    const selected = active();
+    const frame = !view.deselected && selected?.type === "referenceVideo" && !selected.removed
+      ? placed.get(selected.id) : null;
+    const video = frame?.querySelector("video");
+    if (inlineVideo !== video) {
+      releaseReferencePlayer?.();
+      inlineVideo = video;
+      releaseReferencePlayer = video ? mountReferencePlayer(video, selected.asset) : null;
+      if (video) bindReferencePlayback(frame, video, box(selected));
+    }
     const n = active(), text = panel.querySelector("[data-material-text]");
     if (n && !panel.hidden && (panel.dataset.activity !== activity(n) || panel.dataset.locked !== String(nodeLocked(n)))) editor();
     else if(n && text && text.value !== n.text) text.value=n.text;
@@ -450,17 +474,19 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
     const closeButton = '<button type="button" data-material-close aria-label="取消选中节点">×</button>';
     const image = n.type === "image";
     panel.classList.toggle("sc-image-editor", image && !editingImageLinks);
+    panel.classList.toggle("sc-reference-links", n.type === "referenceVideo");
     if (image && !editingImageLinks) {
       panel.innerHTML = closeButton + imageEditor(n,disabled);
     } else {
-      panel.innerHTML = `<header><div><small>${nodeName(n)}</small><strong>${e(materialTitle(n))}</strong></div>${closeButton}</header>${image ? "" : textEditor(n,disabled)}${connectionControls(n)}`;
+      panel.innerHTML = n.type === "referenceVideo" ? connectionControls(n, closeButton)
+        : `<header><div><small>${nodeName(n)}</small><strong>${e(materialTitle(n))}</strong></div>${closeButton}</header>${image ? "" : textEditor(n,disabled)}${connectionControls(n)}`;
       panel.querySelector("[data-material-target]").value = n.linkChoice || view.shotId;
     }
     panel.insertAdjacentHTML("beforeend", `<p role="status" data-material-status>${e(n.error || "")}</p>`);
     imageTools.refreshCredits?.();
     dock();
   }
-  function connectionControls(n) {
+  function connectionControls(n, closeButton = "") {
     const busy = Boolean(activity(n));
     const busyAttr = busy ? " disabled" : "";
     const targetChoice = n.linkChoice || view.shotId;
@@ -471,7 +497,7 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
     return `<footer><span class="sc-linked" title="${e(targets)}">${targets ? "已连 "+e(targets) : "尚未连接"}</span>
       <select data-material-target aria-label="目标镜头"${busyAttr}>${flags}</select>
       <button type="button" data-material-link${linkDisabled}>${n.targets.has(targetChoice) ? "断开" : "连接"}</button>
-      <button type="button" data-material-delete aria-label="删除节点"${deleteDisabled}>删除</button>
+      <button type="button" data-material-delete aria-label="删除节点"${deleteDisabled}>删除</button>${closeButton}
     </footer>`;
   }
   function textEditor(n,disabled) {
@@ -529,14 +555,18 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
     selectNode(n); inputsChanged("image");
     return n;
   }
-  function addImages(home, assets, anchor, columns = 1, {panoramaSource = null, replaceViews = false, connectToShot = Boolean(panoramaSource), select = false, preferLeft = false} = {}) {
+  function addMedia(home, assets, anchor, columns = 1, {panoramaSource = null, replaceViews = false, connectToShot = Boolean(panoramaSource), select = false, preferLeft = false, pasted = false} = {}) {
     if (panoramaSource && !canChangeLink(panoramaSource,home)) throw Error("镜头或全景图正在处理，请稍后再使用此视角。");
-    if (disposed || !assets.length) return;
+    if (disposed || !assets.length) return [];
     const oldViews = replaceViews ? [...nodes.values()].filter(n => !n.removed && n.targets.has(home) && promptImageRole(n)==="view" &&
       (!n.asset?.cameraBeat || n.asset.cameraBeat.shotId !== home || assets.some(a=>a.cameraBeat.startSeconds===n.asset.cameraBeat.startSeconds))) : [];
     if (oldViews.some(n=>!canChangeLink(n,home))) throw Error("旧取景图正在处理，请稍后再采用。");
-    const added = assets.map(asset => ({id:crypto.randomUUID(),type:"image",home,custom:true,text:"",
-      label:asset?.name || "720° 全景图",asset,imageAt:Date.now(),targets:new Set(connectToShot ? [home] : [])}));
+    const added = assets.map(asset => {
+      const node = {id:crypto.randomUUID(), home, custom:true, targets:new Set(connectToShot ? [home] : [])};
+      if (asset?.mediaType === "text") return {...node, type:"text", text:asset.text, label:asset.name};
+      return {...node, type:asset?.mediaType === "video" ? "referenceVideo" : "image", text:"",
+        label:asset?.name || "720° 全景图", asset, imageAt:Date.now()};
+    });
     const homeBoxes = visible.filter(n => n.home === home).map(box);
     const occupied = [...visible.map(box), ...plan.shotPlan.map(s=>shotBounds(s.shotId))];
     editNodeSet(()=>{
@@ -544,12 +574,19 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
       if (panoramaSource) panoramaSource.targets.add(home);
       for (const node of added) nodes.set(node.id,node);
     });
-    const first = box(added[0]);
-    const totalW = Math.min(columns,added.length)*(first.width+32)-32;
-    const totalH = Math.ceil(added.length/columns)*(first.height+64)-64;
+    const sizes = added.map(box);
+    const cell = {width:Math.max(...sizes.map(b=>b.width)), height:Math.max(...sizes.map(b=>b.height))};
+    const totalW = Math.min(columns,added.length)*(cell.width+32)-32;
+    const totalH = Math.ceil(added.length/columns)*(cell.height+64)-64;
     const overlaps = (left,top,b) => left < b.x+b.width+24 && left+totalW > b.x-24 && top < b.y+b.height+48 && top+totalH > b.y-48;
     let x, y;
-    if (preferLeft) {
+    if (pasted && !connectToShot) {
+      x = (viewport.clientWidth / 2 - view.x) / view.scale - totalW / 2;
+      y = (viewport.clientHeight / 2 - view.y) / view.scale - totalH / 2;
+      for (const b of occupied.sort((a,b) => a.y-b.y)) {
+        if (overlaps(x,y,b)) y = b.y + b.height + 64;
+      }
+    } else if (preferLeft) {
       const leftPeers = homeBoxes.filter(b => b.x + b.width <= anchor.x - 40);
       if (leftPeers.length) {
         const rightEdge = Math.max(...leftPeers.map(b => b.x + b.width));
@@ -559,8 +596,19 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
         x = anchor.x - totalW - 120;
         y = anchor.y;
       }
-      for (const b of occupied.sort((a,b)=>a.y-b.y)) {
-        if (overlaps(x,y,b)) y = b.y + b.height + 48;
+      if (pasted || added[0].type === "referenceVideo") {
+        // The inspector docks below the shot. Keep even the last pasted row above it.
+        const spare = anchor.height - totalH;
+        y = anchor.y + (pasted && spare < 0 ? spare : spare / 2);
+        const left = Math.min(x, ...leftPeers.map(b => b.x - totalW - 100));
+        if (!occupied.some(b => overlaps(left,y,b))) x = left;
+        else for (const b of occupied.sort((a,b) => (b.y+b.height) - (a.y+a.height))) {
+          if (overlaps(x,y,b)) y = b.y - totalH - 64;
+        }
+      } else {
+        for (const b of occupied.sort((a,b)=>a.y-b.y)) {
+          if (overlaps(x,y,b)) y = b.y + b.height + 48;
+        }
       }
     } else {
       x = anchor.x + anchor.width + 48;
@@ -574,13 +622,13 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
     }
     added.forEach((n,i)=>{
       const b=box(n);
-      n.dx=x+(i%columns)*(first.width+32)-b.x;
-      n.dy=y+Math.floor(i/columns)*(first.height+64)-b.y;
+      n.dx=x+(i%columns)*(cell.width+32)-b.x;
+      n.dy=y+Math.floor(i/columns)*(cell.height+64)-b.y;
     });
     if (select) selectNode(added[0]);
     else render();
     inputsChanged("image");
-    return added[0];
+    return added;
   }
   function evadeRect(rect, { padding = 48 } = {}) {
     if (!rect || rect.width <= 0 || rect.height <= 0) return false;
@@ -746,7 +794,8 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
           newPosition={x:(viewport.clientWidth/2-view.x)/view.scale,y:(viewport.clientHeight/2-view.y)/view.scale};
         }
       }
-    } else if (d.newMaterial) add(d.newMaterial);
+    } else if (d.scUploadVideo !== undefined) hideMenu();
+    else if (d.newMaterial) add(d.newMaterial);
     else if (d.material !== undefined || d.output !== undefined) {
       const target=nodes.get(d.material || d.output);
       if (pickingFor && target) {
@@ -754,6 +803,9 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
         stopPicking();
         changeLink(target,id,true);
         selectShot(id,false);
+      } else if (d.material && inlineVideo && target === active()) {
+        if (inlineVideo.paused || inlineVideo.ended) playShotPreview(inlineVideo);
+        else inlineVideo.pause();
       } else selectNode(target,false,d.output !== undefined);
     }
     else if (d.materialClose !== undefined) close();
@@ -872,9 +924,7 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
       if (n && (key==="backspace" || key==="delete") && !ev.metaKey && !ev.ctrlKey && !ev.altKey &&
           !ev.target.closest(".te-workspace")) { ev.preventDefault(); remove(n); return; }
       if((ev.metaKey || ev.ctrlKey) && !ev.shiftKey && !ev.altKey){
-        if(key==="c" && n && !activity(n)){ev.preventDefault();copied=copyOf(n);return;}
         if(key==="d" && n && !activity(n)){ev.preventDefault();paste(copyOf(n));return;}
-        if(key==="v" && copied){ev.preventDefault();paste(copied);return;}
       }
     }
     if(ev.key !== "Escape") return;
@@ -931,7 +981,20 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
   viewport.addEventListener("contextmenu", ev => {
     if (ev.pointerType === "touch" || ev.button !== 2) menuAt(ev);
   });
-  return {render,layout,dock,close,editor,addImages,evadeRect,
+  return {render,layout,dock,close,editor,evadeRect,
+    copyNode() {
+      const n = active();
+      return n && !activity(n) ? copyOf(n) : null;
+    },
+    pasteNode:paste,
+    addImages(...args) { return addMedia(...args)[0]; },
+    addReferenceVideos(home, assets) {
+      return addMedia(home, assets, position(home), 1, {connectToShot:true, preferLeft:true}).map(box);
+    },
+    addPasted(home, assets, connectToShot) {
+      return addMedia(home, assets, position(home), Math.ceil(Math.sqrt(assets.length)),
+        {connectToShot, preferLeft:connectToShot, pasted:true}).map(box);
+    },
     markPanorama(n) {
       if (n.asset?.projection === "equirectangular") return;
       if (nodeLocked(n) || activity(n)) throw Error("该节点正在使用，请稍后设置全景图。");
@@ -945,7 +1008,7 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
     useAsset(id){
       const source=nodes.get(id);
       if(!source || shotLocked(view.shotId))return;
-      const sameSlot=visible.find(n=>n.home===view.shotId && n.type==="image" && imageOf(n)===imageOf(source));
+      const sameSlot=source.type === "image" && visible.find(n=>n.home===view.shotId && n.type==="image" && imageOf(n)===imageOf(source));
       const node=sameSlot || source;
       if(!node.targets.has(view.shotId))changeLink(node,view.shotId,true);
       selectShot(view.shotId,false);
@@ -968,7 +1031,8 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
       if (removed) refreshLinks();
       return removed;
     },
-    restore(){ if(active()) selectNode(active()); }, dispose(){disposed=true;closeHistory?.();disposeCut();cancelAnimationFrame(mediaFrame);},
+    restore(){ if(active()) selectNode(active()); }, dispose(){disposed=true;releaseReferencePlayer?.();closeHistory?.();disposeCut();cancelAnimationFrame(mediaFrame);},
+    referencePlayer: () => active()?.type === "referenceVideo" ? inlineVideo : null,
     selectedTarget() {
       const n = !view.deselected && active();
       if (!n) return null;

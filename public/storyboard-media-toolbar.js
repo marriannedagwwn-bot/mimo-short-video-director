@@ -793,7 +793,10 @@ export function mountMediaToolbar({
     if (!b) return;
     if (b.dataset.pickPanorama) material.selectNode(material.nodes.get(b.dataset.pickPanorama));
     const histNode = b.matches("[data-player-frame]") ? b.closest("[data-sc-history-node]") : null;
-    const item = histNode
+    const reference = b.matches("[data-player-frame]") && b.closest(".sc-material") ? material.selectedTarget() : null;
+    const item = reference?.kind === "referenceVideo"
+      ? {kind:"video", video:material.referencePlayer(), home:reference.node.home, box:material.box(reference.node)}
+      : histNode
       ? (() => {
           const histVideo = histNode.querySelector("video");
           const shotId = histNode.dataset.scHistoryShot;

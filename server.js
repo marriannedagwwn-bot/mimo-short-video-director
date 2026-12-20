@@ -1,7 +1,8 @@
 import {beatForCamera} from "./public/shot-camera.js";
 import {selectCanvasCameras} from "./src/canvas-camera-selection.js";
 import { normalizeUpscaleOptions, UPSCALE_RESOLUTIONS, UPSCALE_PRESETS, UPSCALE_ENGINE_LABELS, REAL_ESRGAN_PRESETS } from "./src/canvas-upscale.js";
-import { promptImageRoles, promptImagesDigest } from "./public/shot-prompt-images.js";
+import { promptImageRoles, promptReferencesDigest } from "./public/shot-prompt-images.js";
+import { ALL_REFERENCE_MAX_VIDEOS, ALL_REFERENCE_MEDIA_MAX_SECONDS } from "./public/all-reference-limits.js";
 import { DirectorPlanLibrary, planSeries } from "./src/director-plan-library.js";
 import { DirectorPlanSessionStore } from "./src/director-plan-sessions.js";
 import http from "node:http";
@@ -2052,6 +2053,35 @@ function shotPromptReferenceImages(value = []) {
   });
 }
 
+function shotPromptReferenceVideos(value = []) {
+  if (!Array.isArray(value)) throw new InputError("本镜参考视频列表格式无效。");
+  if (value.length > ALL_REFERENCE_MAX_VIDEOS) {
+    throw new InputError(`单镜参考视频最多 ${ALL_REFERENCE_MAX_VIDEOS} 段。`);
+  }
+  return value.map(video => {
+    if (!video || typeof video.name !== "string" || !video.name.trim() || video.name.length > 160) {
+      throw new InputError("写提示词的参考视频需要有效的视频名称。");
+    }
+    const durationSeconds = Number(video.durationSeconds);
+    if (!Number.isFinite(durationSeconds) || durationSeconds <= 0 || durationSeconds > ALL_REFERENCE_MEDIA_MAX_SECONDS + 0.5) {
+      throw new InputError(`参考视频「${video.name}」的时长无效。`);
+    }
+    if (!Array.isArray(video.frames) || !video.frames.length || video.frames.length > 6) {
+      throw new InputError(`参考视频「${video.name}」需要 1–6 张关键帧 JPEG 图像。`);
+    }
+    const frames = video.frames.map(frame => {
+      const timestampSeconds = Number(frame?.timestampSeconds);
+      if (!frame || !Number.isFinite(timestampSeconds) || timestampSeconds < 0
+        || typeof frame.dataUrl !== "string" || frame.dataUrl.length > 4 * 1024 * 1024
+        || !/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(frame.dataUrl)) {
+        throw new InputError(`参考视频「${video.name}」的关键帧格式无效。`);
+      }
+      return { timestampSeconds, dataUrl: frame.dataUrl };
+    });
+    return { name: video.name, durationSeconds, frames };
+  });
+}
+
 function shotVideoPromptTaskDefinition({ projectId, runId, input }) {
   const variantId = safeIdentifier(input.variantId, "variantId");
   const shotId = safeIdentifier(input.shotId, "shotId");
@@ -2059,6 +2089,7 @@ function shotVideoPromptTaskDefinition({ projectId, runId, input }) {
   const target = shotVideoRequestSetting(input);
   if (!isShotVideoGenerationModeSupported(target.provider, "all_reference")) throw new InputError("新版单镜提示词需要受支持的全能参考视频模型");
   const referenceImages = shotPromptReferenceImages(input.referenceImages);
+  const referenceVideos = shotPromptReferenceVideos(input.referenceVideos);
   return artifactRouteTaskDefinition({
     projectId, runId, kind: "shotVideoPrompt", pool: "workflow",
     artifactId: storyboardPromptArtifactId(variantId, shotId), artifactType: "shotVideoPrompt",
@@ -2074,10 +2105,13 @@ function shotVideoPromptTaskDefinition({ projectId, runId, input }) {
       if (referenceImages.some(i=>i.cameraBeat !== undefined && (i.role!=="view" || !beatForCamera(shot,i.cameraBeat)))) throw new InputError("机位图的时间段与当前分镜不符。");
       // The current Plan already depends on the immutable storySource. Never take its bible from the shot request.
       const styleBible = isStoryEntryRun(run) ? trustedStoryEntryContext(run).storySource.styleBible : undefined;
+      const hasReferences = referenceImages.length > 0 || referenceVideos.length > 0;
       // 本地 H3 与云端 H3 共用一份单镜提示词：目标统一记成云端 H3（shotPromptTarget，页面同一份判定）。
       return { plan: structuredClone(entry.content), shotId, planDigest: entry.lineage.contentDigest,
         ...(styleBible ? { styleBible } : {}),
-        ...(referenceImages.length ? { referenceImages, referenceImagesDigest: await promptImagesDigest(referenceImages) } : {}),
+        ...(referenceImages.length ? { referenceImages } : {}),
+        ...(referenceVideos.length ? { referenceVideos } : {}),
+        ...(hasReferences ? { referenceImagesDigest: await promptReferencesDigest(referenceImages, referenceVideos) } : {}),
         ...(input.enableFinalReview === true ? { enableFinalReview: true } : {}),
         target: shotPromptTarget(target), modelOverrides: input.modelOverrides };
     },
@@ -3134,6 +3168,7 @@ const server = http.createServer(async (request, response) => {
         throw new InputError("新版单镜提示词需要受支持的全能参考视频模型");
       }
       const referenceImages = shotPromptReferenceImages(body.referenceImages);
+      const referenceVideos = shotPromptReferenceVideos(body.referenceVideos);
       const context = body.productionContext || {};
       const projectId = safeIdentifier(context.projectId, "productionContext.projectId");
       const runId = safeIdentifier(context.runId, "productionContext.runId");
@@ -3149,13 +3184,16 @@ const server = http.createServer(async (request, response) => {
         throw new InputError("机位图的时间段与当前分镜不符。");
       }
       const styleBible = isStoryEntryRun(run) ? trustedStoryEntryContext(run).storySource.styleBible : undefined;
+      const hasReferences = referenceImages.length > 0 || referenceVideos.length > 0;
       const trustedInput = {
         plan: structuredClone(entry.content),
         shotId,
         planDigest: entry.lineage.contentDigest,
         draftPrompt: body.draftPrompt,
         ...(styleBible ? { styleBible } : {}),
-        ...(referenceImages.length ? { referenceImages, referenceImagesDigest: await promptImagesDigest(referenceImages) } : {}),
+        ...(referenceImages.length ? { referenceImages } : {}),
+        ...(referenceVideos.length ? { referenceVideos } : {}),
+        ...(hasReferences ? { referenceImagesDigest: await promptReferencesDigest(referenceImages, referenceVideos) } : {}),
         target: shotPromptTarget(target),
         modelOverrides: body.modelOverrides
       };

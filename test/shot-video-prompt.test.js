@@ -719,3 +719,147 @@ test("人器贴身同移防前后颠倒、Q版贴椅半蹲防悬空反端、气�
   assert.match(doctorWithTail, /料理台、书桌或矮柜紧贴墙面\/窗墙摆放.*直接改写为角色站在图上真实可见的台前\/内侧开阔地板上/u);
   assert.match(doctorWithTail, /明确复用图上原位已有的那一件.*不探出台面边缘浮空/u);
 });
+
+test("参考视频节点接入单镜起草与终审：抽帧送模、缓存摘要联动、按连线数量放行 @视频N 并拦截越界编号", async () => {
+  const {
+    connectedPromptVideos,
+    promptImagesDigest,
+    promptReferencesDigest,
+    samePromptVideos
+  } = await import("../public/shot-prompt-images.js");
+  const { workflow, plan } = await storyboardFixture();
+  const { shotId } = shotWithDialogueAndCharacters(plan);
+  const projected = singleShotPromptInput(plan, shotId, TARGET);
+  const { videoPrompt: basePrompt } = await workflow.createShotVideoPrompt({ plan, shotId, planDigest: "fixture", target: TARGET });
+  const uri = n => "data:image/jpeg;base64,/9j/" + n;
+
+  // 1) 画布参考视频节点提取与缓存摘要
+  const nodes = new Map([
+    ["vid-1", { id: "vid-1", type: "referenceVideo", targets: new Set([shotId]), asset: { name: "货币战争.mp4", durationSeconds: 8.5, dataUrl: "data:video/mp4;base64,AAAA" } }],
+    ["vid-dup", { id: "vid-dup", type: "referenceVideo", targets: new Set([shotId]), asset: { name: "货币战争.mp4", durationSeconds: 8.5, dataUrl: "data:video/mp4;base64,AAAA" } }],
+    ["vid-other", { id: "vid-other", type: "referenceVideo", targets: new Set(["A99"]), asset: { name: "别镜.mp4", durationSeconds: 5, dataUrl: "data:video/mp4;base64,BBBB" } }],
+    ["vid-removed", { id: "vid-removed", type: "referenceVideo", removed: true, targets: new Set([shotId]), asset: { name: "已删.mp4", durationSeconds: 5, dataUrl: "data:video/mp4;base64,CCCC" } }],
+    ["img-1", { id: "img-1", type: "image", targets: new Set([shotId]), asset: { name: "银狼.jpg", dataUrl: uri("AQ==") } }]
+  ]);
+  const connectedVideos = connectedPromptVideos(nodes, shotId);
+  assert.equal(connectedVideos.length, 1);
+  assert.equal(connectedVideos[0].name, "货币战争.mp4");
+  assert.equal(connectedVideos[0].durationSeconds, 8.5);
+  assert.ok(samePromptVideos(connectedVideos, [{ ...connectedVideos[0] }]));
+  assert.ok(!samePromptVideos(connectedVideos, []));
+
+  const referenceImages = [{ role: "character", name: "银狼", dataUrl: uri("AQ==") }];
+  const referenceVideos = [{
+    name: "货币战争.mp4",
+    durationSeconds: 8.5,
+    frames: [
+      { timestampSeconds: 0.5, dataUrl: uri("Ag==") },
+      { timestampSeconds: 5.6, dataUrl: uri("Aw==") }
+    ]
+  }];
+  assert.equal(await promptReferencesDigest(referenceImages, []), await promptImagesDigest(referenceImages));
+  const combinedDigest = await promptReferencesDigest(referenceImages, referenceVideos);
+  assert.notEqual(combinedDigest, await promptImagesDigest(referenceImages));
+  assert.notEqual(combinedDigest, await promptReferencesDigest(referenceImages, [{ ...referenceVideos[0], name: "另一段.mp4" }]));
+
+  // 2) 参考视频N / @视频N 校验：未连视频仍拦截；连了 1 段时既允许 参考视频1 也允许 @视频1，但完全漏写必须报 SHOT_PROMPT_REFERENCE_VIDEO_UNREFERENCED，越界 @视频2/参考视频2 和 @图片1 仍拦截
+  const promptWithRefVideo1 = basePrompt.replace(NO_BACKGROUND_MUSIC_SENTENCE, `电脑显示器内清晰播放参考视频1中的游戏界面。\n${NO_BACKGROUND_MUSIC_SENTENCE}`);
+  const promptWithVideo1 = basePrompt.replace(NO_BACKGROUND_MUSIC_SENTENCE, `电脑屏幕内清晰播放 @视频1 中的游戏界面。\n${NO_BACKGROUND_MUSIC_SENTENCE}`);
+  const promptWithVideo2 = basePrompt.replace(NO_BACKGROUND_MUSIC_SENTENCE, `电脑屏幕内清晰播放 @视频2 中的游戏界面。\n${NO_BACKGROUND_MUSIC_SENTENCE}`);
+  const promptWithImage1 = basePrompt.replace(NO_BACKGROUND_MUSIC_SENTENCE, `参考 @图片1 与 参考视频1。\n${NO_BACKGROUND_MUSIC_SENTENCE}`);
+  assert.deepEqual(
+    shotVideoPromptViolations({ videoPrompt: promptWithRefVideo1 }, projected, { referenceVideoCount: 0 }).map(i => i.code),
+    ["SHOT_PROMPT_UNBOUND_REFERENCE_TOKEN"]
+  );
+  assert.deepEqual(
+    shotVideoPromptViolations({ videoPrompt: promptWithVideo1 }, projected, { referenceVideoCount: 0 }).map(i => i.code),
+    ["SHOT_PROMPT_UNBOUND_REFERENCE_TOKEN"]
+  );
+  assert.deepEqual(
+    shotVideoPromptViolations({ videoPrompt: promptWithRefVideo1 }, projected, { referenceVideoCount: 1 }),
+    []
+  );
+  assert.deepEqual(
+    shotVideoPromptViolations({ videoPrompt: promptWithVideo1 }, projected, { referenceVideoCount: 1 }),
+    []
+  );
+  // 回放真实失败样本：连了参考视频1但正文只泛写屏幕蓝光、未引用参考视频1 -> 确定性校验必须拦下
+  assert.deepEqual(
+    shotVideoPromptViolations({ videoPrompt: basePrompt }, projected, { referenceVideoCount: 1 }).map(i => i.code),
+    ["SHOT_PROMPT_REFERENCE_VIDEO_UNREFERENCED"]
+  );
+  assert.deepEqual(
+    shotVideoPromptViolations({ videoPrompt: promptWithVideo2 }, projected, { referenceVideoCount: 1 }).map(i => i.code),
+    ["SHOT_PROMPT_UNBOUND_REFERENCE_TOKEN", "SHOT_PROMPT_REFERENCE_VIDEO_UNREFERENCED"]
+  );
+  assert.deepEqual(
+    shotVideoPromptViolations({ videoPrompt: promptWithImage1 }, projected, { referenceVideoCount: 1 }).map(i => i.code),
+    ["SHOT_PROMPT_UNBOUND_REFERENCE_TOKEN"]
+  );
+  // Google 视频模型禁止 @视频1，仍报未绑定编号
+  const googleProjected = singleShotPromptInput(plan, shotId, { provider: "Veo", model: "veo-3" });
+  assert.ok(
+    shotVideoPromptViolations({ videoPrompt: promptWithVideo1 }, googleProjected, { referenceVideoCount: 1 })
+      .some(i => i.code === "SHOT_PROMPT_UNBOUND_REFERENCE_TOKEN")
+  );
+
+  // 3) DeepSeek 纯文本模型连了参考视频（即便无参考图）也必须显式拒收
+  await assert.rejects(
+    workflow.createShotVideoPrompt({ plan, shotId, planDigest: "fixture", target: TARGET, referenceVideos, referenceImagesDigest: combinedDigest }),
+    /支持图片输入/
+  );
+
+  // 4) 起草 + 自动终审 + 手动终审都会收到参考视频关键帧，漏写参考视频1时触发确定性诊断重试并强制补齐
+  const requests = scriptedClient(workflow, [
+    { videoPrompt: promptWithRefVideo1 },
+    {
+      auditChecklist: [{ dimension: "参考图视觉对齐", status: "pass", detail: "忘记引用参考视频1" }],
+      connectionWarnings: [],
+      videoPrompt: basePrompt
+    },
+    {
+      auditChecklist: [{ dimension: "参考图视觉对齐", status: "fixed", detail: "已核对参考视频1关键帧并补写进显示器画面" }],
+      connectionWarnings: [],
+      videoPrompt: promptWithRefVideo1
+    },
+    {
+      auditChecklist: [{ dimension: "参考图视觉对齐", status: "pass", detail: "手动终审已核对参考视频1关键帧" }],
+      connectionWarnings: [],
+      videoPrompt: promptWithVideo1
+    }
+  ]);
+
+  const autoResult = await workflow.createShotVideoPrompt({
+    plan, shotId, planDigest: "fixture", target: TARGET,
+    referenceImages, referenceVideos, referenceImagesDigest: combinedDigest,
+    enableFinalReview: true
+  });
+  assert.equal(requests.length, 3);
+  // 起草模型（第 1 次调用）与终审模型（第 2、3 次调用）都拿到了图片 + 2 帧视频关键帧
+  for (const req of requests) {
+    assert.deepEqual(req.frames.map(f => f.dataUrl), [uri("AQ=="), uri("Ag=="), uri("Aw==")]);
+    assert.match(req.frames[1].label, /参考视频 · 视频1（货币战争\.mp4 · 时长 8\.5 秒 · 关键帧 1\/2 · 0\.5s）/u);
+    assert.match(req.frames[2].label, /参考视频 · 视频1（货币战争\.mp4 · 时长 8\.5 秒 · 关键帧 2\/2 · 5\.6s）/u);
+  }
+  assert.match(requests[0].prompt, /本镜已实际连接 1 段参考视频（参考视频1）/u);
+  assert.match(requests[0].prompt, /货币战争\.mp4.*附 2 帧关键画面/u);
+  assert.match(requests[1].prompt, /参考视频画面强制核对.*参考视频1「货币战争\.mp4」/u);
+  assert.match(requests[1].prompt, /强制落实.*补写进对应 beat/u);
+  assert.match(requests[2].prompt, /SHOT_PROMPT_REFERENCE_VIDEO_UNREFERENCED/u);
+  assert.equal(autoResult.videoPrompt, promptWithRefVideo1);
+  assert.equal(autoResult.referenceImagesDigest, combinedDigest);
+  assert.ok(!JSON.stringify(autoResult).includes("data:image"));
+
+  // 手动终审仅带参考视频（不带参考图）也正常把视频关键帧送审并保留 @视频1
+  const manualResult = await workflow.reviewShotVideoPrompt({
+    plan, shotId, planDigest: "fixture", target: TARGET,
+    draftPrompt: promptWithVideo1,
+    referenceVideos,
+    referenceImagesDigest: combinedDigest
+  });
+  assert.equal(requests.length, 4);
+  assert.deepEqual(requests[3].frames.map(f => f.dataUrl), [uri("Ag=="), uri("Aw==")]);
+  assert.match(requests[3].prompt, /参考视频1：货币战争\.mp4/u);
+  assert.equal(manualResult.videoPrompt, promptWithVideo1);
+  assert.equal(manualResult.referenceImagesDigest, combinedDigest);
+});

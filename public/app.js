@@ -11,7 +11,17 @@ import {
 } from "./storyboard-plan.js";
 import { canvasRequest, canvasWriter, captureCanvas, mergeCanvasVideoParameters, restoreCanvas } from "./storyboard-canvas-draft.js";
 import { canvasDefaultNodes } from "./storyboard-canvas.js";
-import { connectedPromptImages, preparePromptImages, promptImageRoles, promptImagesDigest, samePromptImages } from "./shot-prompt-images.js";
+import {
+  connectedPromptImages,
+  preparePromptImages,
+  preparePromptVideos,
+  promptImageRoles,
+  promptImagesDigest,
+  promptReferencesDigest,
+  samePromptImages,
+  samePromptVideos
+} from "./shot-prompt-images.js";
+import { inspectReferenceVideo } from "./canvas-reference-video.js";
 import { composedShotPrompt, shotNodeInputs } from "./storyboard-material-nodes.js";
 import { storyboardCanvasHtml, mountStoryboardCanvas } from "./storyboard-canvas.js";
 import { renderStoryboard } from "./storyboard-render.js";
@@ -89,6 +99,7 @@ import {
   ALL_REFERENCE_MAX_AUDIOS,
   ALL_REFERENCE_MAX_IMAGES,
   ALL_REFERENCE_MAX_VIDEO_BYTES,
+  ALL_REFERENCE_MAX_REQUEST_BYTES,
   ALL_REFERENCE_MAX_VIDEOS,
   ALL_REFERENCE_MEDIA_MAX_SECONDS,
   ALL_REFERENCE_MEDIA_MIN_SECONDS,
@@ -1689,6 +1700,7 @@ function applyEntryModeUi() {
   elements.storyModeFullText.checked = state.storyMode === STORY_MODE_FULL_TEXT;
   elements.storyModeCharacterOnly.checked = state.storyMode === STORY_MODE_CHARACTER_ONLY;
   elements.storySourceField.classList.toggle("hidden", state.storyMode !== STORY_MODE_FULL_TEXT);
+  syncStorySourceStyleBibleUi();
   updateStorySourceCounter();
   renderStoryDurationOptions();
   renderDirectorControls();
@@ -4883,6 +4895,7 @@ function renderStoryboardCanvasPage(data, variantId) {
         shotVideoResolutionState().selected, formatShotDurationSeconds(shotFrameContext(id)?.shot),
         elements.shotVideoCount.value + " 条"].filter(Boolean);
       const descriptors = allReferenceAssetDescriptors(id);
+      let videoNumber = 0;
       return {
         settings: settingTags.join(" · "),
         settingTags,
@@ -4890,7 +4903,7 @@ function renderStoryboardCanvasPage(data, variantId) {
           ? [promptImageRoles[asset.imageRole], asset.subjectName, asset.name].filter(Boolean).join(" · ") : asset.name),
         assetItems: descriptors.map(asset => {
           const isAudio = asset.mediaType === "audio";
-          const roleLabel = isAudio
+          const roleLabel = asset.mediaType === "video" ? `视频${++videoNumber}` : isAudio
             ? (asset.source === "dialogue_drive_audio" ? "对白驱动" : "音色")
             : (asset.imageRole ? (promptImageRoles[asset.imageRole] || "参考图").replace(/参考$/u, "") : "素材");
           const roleKind = isAudio ? "audio" : (asset.imageRole === "scene" || asset.imageRole === "location" ? "scene" : asset.imageRole === "tail_frame" ? "frame" : "character");
@@ -4902,7 +4915,7 @@ function renderStoryboardCanvasPage(data, variantId) {
             subjectName,
             fileName: fileName && fileName !== subjectName ? fileName : "",
             mediaType: asset.mediaType || "image",
-            previewUrl: !isAudio && asset.dataUrl ? asset.dataUrl : "",
+            previewUrl: asset.mediaType === "video" ? asset.poster?.dataUrl : !isAudio && asset.dataUrl ? asset.dataUrl : "",
             durationSeconds: Number(asset.durationSeconds) || 0
           };
         }),
@@ -4942,6 +4955,11 @@ function renderStoryboardCanvasPage(data, variantId) {
       shotLocked: id => isShotVideoRunning(id, variantId),
       nodeLocked: node => isMaterialNodeLocked(node, variantId),
       nodeInputs: id => shotNodeInputs(materialView.nodes,id),
+      referenceVideos: (uploads, connected) => uniqueReferenceAssets([...uploads.filter(a => a.mediaType === "video"), ...connected]),
+      removeVideo: removeShotVideoReferenceAsset,
+      videoOrderChanged: id => ensureCanvasToasts().show({
+        key:"video-order:" + id, tone:"warn", message:`${id} · 参考视频已变动，请核对提示词中的 @视频 编号。`
+      }),
       inputsChanged: kind => {
         if (canvasView !== materialView || !storyboardCanvas) return;
         if (kind === "text") return canvasPromptEdited();
@@ -4987,7 +5005,20 @@ function renderStoryboardCanvasPage(data, variantId) {
         const asset = {id:"canvas-image",name:file.name,mediaType:"image",sizeBytes:file.size,source:"upload",durationSeconds:0};
         const issue = validateAllReferenceAssetDescriptors([asset]);
         if (issue) throw new Error(issue);
-        return {...asset,dataUrl:await readFileAsDataUrl(file)};
+        const dataUrl = await readFileAsDataUrl(file);
+        const {width, height} = await loadCanvasImage(dataUrl).catch(() => {
+          throw Error(`无法读取 ${file.name}，请检查图片是否完整。`);
+        });
+        return {...asset, dataUrl, width, height};
+      },
+      readVideo: readCanvasReferenceVideo,
+      checkPastedReferences(shotId, assets) {
+        const media = assets.filter(a => a.mediaType !== "text");
+        if (!media.length) return;
+        const existing = allReferenceAssetDescriptors(shotId);
+        checkNewReferenceVideos(existing.filter(a => a.mediaType === "video"), media.filter(a => a.mediaType === "video"));
+        const issue = validateAllReferenceAssetDescriptors([...existing, ...media]);
+        if (issue) throw Error(issue);
       },
       imageTools
     },
@@ -5127,7 +5158,7 @@ function mountCanvasBilling(root, imageTools) {
     if (imageButton && input?.spec?.type === "image") imageButton.disabled = !result?.allowed || isMaterialNodeLocked(activeMatNode, canvasView?.variantId) || imageBusy;
     const videoQuote = input?.spec?.type === "video" && !activeShotBusy ? result : null;
     const note = videoQuote && input.account?.provider === "Dreamina"
-      ? (input.spec.videoDurations.length ? "仅估算输出积分，参考视频可能另计。" : "预计生成 " + input.spec.count + " 条的总积分，实际扣分以即梦为准。")
+      ? (input.spec.videoDurations.length ? "已计入输出与参考视频总时长，实际扣分以即梦为准。" : "预计生成 " + input.spec.count + " 条的总积分，实际扣分以即梦为准。")
       : "";
     paintCanvasCreditButton(elements.confirmGenerateShotVideo, note ? {...videoQuote,note} : videoQuote, canvasGenerateShotVideoLabel());
     paintCanvasCreditButton(imageButton, input?.spec?.type === "image" && !imageBusy ? result : null, "生成图片");
@@ -6619,11 +6650,31 @@ function currentPromptImages(context) {
   return connectedPromptImages(nodes, context.shot.shotId);
 }
 
+function currentPromptVideos(context) {
+  const shotId = context?.shot?.shotId;
+  if (!shotId) return [];
+  const formState = state.shotVideoGeneration.open && state.shotVideoGeneration.shotId === shotId
+    ? state.shotVideoGeneration
+    : { referenceAssets: [] };
+  return allReferenceAssetDescriptors(shotId, formState)
+    .filter(asset => asset.mediaType === "video" && asset.dataUrl)
+    .map(asset => ({
+      url: asset.dataUrl,
+      name: String(asset.name || "参考视频").slice(0, 160),
+      durationSeconds: Number(asset.durationSeconds) || 0
+    }));
+}
+
 function cachedStoryboardPrompt(context, digest) {
   if (storyboardCanvas && digest === undefined) {
     const images = currentPromptImages(context);
+    const videos = currentPromptVideos(context);
     const verified = canvasView?.promptImageSnapshots?.get(context.shot.shotId);
-    digest = !images.length ? "" : samePromptImages(verified?.images,images) ? verified.digest : null;
+    digest = (!images.length && !videos.length)
+      ? ""
+      : (samePromptImages(verified?.images, images) && samePromptVideos(verified?.videos, videos))
+        ? verified.digest
+        : null;
   }
   const productionContext = currentPlanProductionContext(context.variant.id);
   const cached = state.shotVideoPrompts?.[storyboardPromptArtifactId(context.variant.id, context.shot.shotId)];
@@ -6641,20 +6692,26 @@ async function requestStoryboardShotPrompt(context, regenerate = false) {
   const shotId = context.shot.shotId;
   if (storyboardCanvas?.imagePending(shotId)) throw Error("本镜连接的图片正在准备，请等图片就绪后再起草。");
   const images = currentPromptImages(context);
+  const videos = currentPromptVideos(context);
   const assertInputsCurrent = () => {
     assertPlanProductionContextCurrent(productionContext);
-    if (key !== currentStoryboardPromptKey(context) || !samePromptImages(images,currentPromptImages(context))) {
-      throw Error("本镜的参考图或模型设置已变化，请按当前连线重新起草。");
+    if (key !== currentStoryboardPromptKey(context)
+      || !samePromptImages(images, currentPromptImages(context))
+      || !samePromptVideos(videos, currentPromptVideos(context))) {
+      throw Error("本镜的参考素材或模型设置已变化，请按当前连线重新起草。");
     }
   };
   const target = shotPromptTarget(shotVideoSetting());
   const pending = (async () => {
-    const referenceImages = await preparePromptImages(images);
-    const digest = await promptImagesDigest(referenceImages);
+    const referenceImages = images.length ? await preparePromptImages(images) : [];
+    const referenceVideos = videos.length ? await preparePromptVideos(videos) : [];
+    const digest = referenceVideos.length
+      ? await promptReferencesDigest(referenceImages, referenceVideos)
+      : (referenceImages.length ? await promptImagesDigest(referenceImages) : "");
     assertInputsCurrent();
     if (canvasView && storyboardCanvas) {
       canvasView.promptImageSnapshots ||= new Map();
-      canvasView.promptImageSnapshots.set(shotId, {images,digest});
+      canvasView.promptImageSnapshots.set(shotId, { images, videos, digest });
     }
     const cached = !regenerate && cachedStoryboardPrompt(context,digest);
     if (cached) return cached;
@@ -6662,6 +6719,7 @@ async function requestStoryboardShotPrompt(context, regenerate = false) {
     const created = await createDurableTask("shotVideoPrompt", withModelOverrides({
       variantId: context.variant.id, shotId: context.shot.shotId, productionContext,
       ...(referenceImages.length ? {referenceImages} : {}),
+      ...(referenceVideos.length ? {referenceVideos} : {}),
       ...(enableFinalReview ? { enableFinalReview: true } : {}),
       videoProvider: target.provider, videoModel: target.model
     }));
@@ -6808,6 +6866,7 @@ async function runManualShotPromptReview() {
   const productionContext = currentPlanProductionContext(variantId);
   const target = shotPromptTarget(shotVideoSetting());
   const images = currentPromptImages(context);
+  const videos = currentPromptVideos(context);
   const controller = new AbortController();
   activeShotPromptReviewController = controller;
   activeShotPromptReviewShotId = shotId;
@@ -6815,9 +6874,10 @@ async function runManualShotPromptReview() {
   $("#regenerateShotVideoPrompt").disabled = true;
   renderShotPromptFinalReviewPanel();
   storyboardCanvas?.syncPromptReader?.();
-  setShotVideoStatus("AI 正在对照当前参考图终审本镜提示词…", "active", { shotId });
+  setShotVideoStatus(videos.length ? "AI 正在对照当前参考图与参考视频终审本镜提示词…" : "AI 正在对照当前参考图终审本镜提示词…", "active", { shotId });
   try {
-    const referenceImages = await preparePromptImages(images);
+    const referenceImages = images.length ? await preparePromptImages(images) : [];
+    const referenceVideos = videos.length ? await preparePromptVideos(videos) : [];
     if (controller.signal.aborted) throw Object.assign(new Error("已停止本镜提示词终审。"), { name: "AbortError" });
     const result = await api("/api/shot-video-prompt/review", {
       variantId,
@@ -6825,6 +6885,7 @@ async function runManualShotPromptReview() {
       productionContext,
       draftPrompt,
       ...(referenceImages.length ? { referenceImages } : {}),
+      ...(referenceVideos.length ? { referenceVideos } : {}),
       videoProvider: target.provider,
       videoModel: target.model
     }, { signal: controller.signal });
@@ -6889,7 +6950,8 @@ async function evaluateAllReferenceAssets(shotId, formState = state.shotVideoGen
   }
   const videoSetting = formState.videoSetting || shotVideoSetting();
   const videoProvider = videoSetting.provider;
-  const issue = (videoProvider === "MetaAI" && metaVideoReferenceIssue(assets))
+  const issue = (videoProvider === "LocalH3" && counts.video && "本地 H3 不支持参考视频，请断开视频参考或切换模型。")
+    || (videoProvider === "MetaAI" && metaVideoReferenceIssue(assets))
     || (videoProvider === "GeminiOmni" && geminiOmniReferenceIssue(assets))
     || (videoProvider === "Veo" && (
       veoReferenceIssue(assets, { model: videoSetting.model })
@@ -7370,11 +7432,11 @@ function allReferenceAssetDescriptors(shotId, formState = state.shotVideoGenerat
   const context = shotFrameContext(shotId);
   if (!context) return [];
   const referenceAssets = Array.isArray(formState?.referenceAssets) ? formState.referenceAssets : [];
-  const {images,omitted} = shotNodeInputs(storyboardCanvas && canvasView?.nodes, shotId);
+  const {images,videos,omitted} = shotNodeInputs(storyboardCanvas && canvasView?.nodes, shotId);
   const matches = (type,name,slot) => slot.type === type && slot.name === name;
   const excluded = (type,name) => omitted.some(slot=>matches(type,name,slot));
   const uploads = [...referenceAssets.filter(a=> !excluded(a.slotType,a.slotName)
-    && !images.some(i=>i.slotType && i.slotType === a.slotType && i.slotName === a.slotName)), ...images];
+    && !images.some(i=>i.slotType && i.slotType === a.slotType && i.slotName === a.slotName)), ...images, ...videos];
   const hasReplacement = (type, name) => excluded(type,name) || uploads.some(a => a.slotType === type && a.slotName === name);
   const assets = [];
   const h3Provider = supportsH3Dialogue(formState?.videoSetting || shotVideoSetting());
@@ -7494,6 +7556,10 @@ function validateAllReferenceAssetDescriptors(assets, counts = referenceAssetCou
   ));
   if (invalidDuration) return `${invalidDuration.name} 时长必须在 ${ALL_REFERENCE_MEDIA_MIN_SECONDS}–${ALL_REFERENCE_MEDIA_MAX_SECONDS} 秒之间。`;
   if (videos.some((asset) => asset.sizeBytes > ALL_REFERENCE_MAX_VIDEO_BYTES)) return "单段参考视频不得超过 50MB。";
+  // A lower bound only. The server measures the complete request after assembly.
+  if (videos.length && assets.reduce((n, a) => n + (a.dataUrl?.startsWith("data:") ? a.dataUrl.length : 0), 0) >= ALL_REFERENCE_MAX_REQUEST_BYTES) {
+    return "参考素材编码后已达 64MB 请求上限，请压缩视频或减少素材。";
+  }
   const videoDuration = videos.reduce((sum, asset) => sum + Number(asset.durationSeconds || 0), 0);
   const audioDuration = audios.reduce((sum, asset) => sum + Number(asset.durationSeconds || 0), 0);
   if (videoDuration > ALL_REFERENCE_MEDIA_TOTAL_SECONDS) return `参考视频总时长不得超过 ${ALL_REFERENCE_MEDIA_MAX_SECONDS} 秒，当前 ${videoDuration.toFixed(2)} 秒。`;
@@ -7501,14 +7567,41 @@ function validateAllReferenceAssetDescriptors(assets, counts = referenceAssetCou
   return "";
 }
 
+async function readCanvasReferenceVideo(file) {
+  const metadata = await inspectReferenceVideo(file);
+  return {...metadata, mediaType:"video", name:file.name, sizeBytes:file.size, source:"upload",
+    dataUrl:await readFileAsDataUrl(file)};
+}
+
+function checkNewReferenceVideos(previous, added) {
+  if (added.length && uniqueReferenceAssets([...previous, ...added]).length !== previous.length + added.length) {
+    throw new Error("本镜已引用同一段视频，请勿重复添加。");
+  }
+}
+
 async function addShotVideoReferenceFiles(files, slot = null) {
   const workspaceEpoch = browserWorkspace.epoch;
-  const promptKey = state.shotVideoGeneration.promptKey;
+  const {promptKey, shotId} = state.shotVideoGeneration;
+  const canvas = storyboardCanvas;
+  const current = () => browserWorkspace.isCurrent(workspaceEpoch) && canvas === storyboardCanvas
+    && state.shotVideoGeneration.open && shotId === state.shotVideoGeneration.shotId
+    && promptKey === state.shotVideoGeneration.promptKey;
   try {
     const added = [];
+    const nodeVideos = [];
+    if (canvas && files.filter(file => referenceFileMediaType(file) === "video").length > ALL_REFERENCE_MAX_VIDEOS) {
+      throw new Error(`全能参考视频最多 ${ALL_REFERENCE_MAX_VIDEOS} 段。`);
+    }
     for (const file of files) {
       const mediaType = referenceFileMediaType(file);
       if (!mediaType) throw new Error(`${file.name} 不是支持的图片、视频或音频文件。`);
+      if (canvas && mediaType === "video") {
+        if (slot) throw new Error("角色和场景图片槽不能使用视频，请点击「＋ 参考视频」。");
+        const video = await readCanvasReferenceVideo(file);
+        if (!current()) return;
+        nodeVideos.push(video);
+        continue;
+      }
       const durationSeconds = mediaType === "image" ? 0 : await browserMediaDuration(file, mediaType);
       added.push({
         id: `upload-${Date.now()}-${added.length}`,
@@ -7521,13 +7614,19 @@ async function addShotVideoReferenceFiles(files, slot = null) {
         ...(slot ? { slotName: slot.name, slotType: slot.type } : {})
       });
     }
-    assertWorkspaceCurrent(workspaceEpoch);
-    if (promptKey !== state.shotVideoGeneration.promptKey || !state.shotVideoGeneration.open) return;
+    if (!current() || state.shotVideoGeneration.running || isShotVideoRunning(shotId)) return;
     const existing = state.shotVideoGeneration.referenceAssets.filter(a => !slot || a.slotType !== slot.type || a.slotName !== slot.name);
     const candidateAssets = [...existing, ...added];
-    const issue = validateAllReferenceAssetDescriptors(candidateAssets);
+    const linkedVideos = canvas ? shotNodeInputs(canvasView.nodes, shotId).videos : [];
+    const prevVideos = uniqueReferenceAssets([...candidateAssets.filter(a => a.mediaType === "video"), ...linkedVideos]);
+    checkNewReferenceVideos(prevVideos, nodeVideos);
+    const issue = validateAllReferenceAssetDescriptors([...candidateAssets.filter(a => a.mediaType !== "video"), ...prevVideos, ...nodeVideos]);
     if (issue && !/至少需要一张图片或一段视频/u.test(issue)) throw new Error(issue);
     state.shotVideoGeneration.referenceAssets = candidateAssets;
+    if (nodeVideos.length) {
+      canvas.insertReferenceVideos(shotId, nodeVideos);
+      return; // The node mutation refreshes the preview and saves the draft.
+    }
     if (slot && storyboardCanvas) {
       const node = [...canvasView.nodes.values()].find(n=>n.home===state.shotVideoGeneration.shotId && n.slot?.type===slot.type && n.slot.name===slot.name);
       if (node) { delete node.removed; setNodeImage(node,null); node.targets.add(node.home); }
@@ -7537,8 +7636,8 @@ async function addShotVideoReferenceFiles(files, slot = null) {
       storyboardCanvas.syncEmptySlots([{ slotType: slot.type, slotName: slot.name, asset: added[0], excludeShotId: state.shotVideoGeneration.shotId }]);
     }
   } catch (error) {
-    if (!browserWorkspace.isCurrent(workspaceEpoch)) return;
-    setShotVideoStatus(error.message || "无法添加全能参考素材。", "error");
+    if (!current()) return;
+    setShotVideoStatus(error.message || "无法添加全能参考素材。", "error", {shotId});
   }
 }
 

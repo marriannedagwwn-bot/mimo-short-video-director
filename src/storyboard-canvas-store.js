@@ -42,9 +42,17 @@ function validateDraft(draft, shots) {
   const ids = new Set();
   for (const n of draft.nodes) {
     if (!n || typeof n.id !== "string" || !n.id || ids.has(n.id) || !shots.has(n.home)
-        || !["text","image"].includes(n.type) || typeof n.text !== "string" || typeof n.label !== "string"
+        || !["text","image","referenceVideo"].includes(n.type) || typeof n.text !== "string" || typeof n.label !== "string"
         || !Array.isArray(n.targets) || n.targets.some(id => !shots.has(id))
         || ![n.dx ?? 0,n.dy ?? 0].every(number)) fail("节点或连线无效。");
+    if (n.type === "referenceVideo") {
+      const a = n.asset;
+      if (n.custom !== true || a?.mediaType !== "video" || a.source !== "upload"
+          || !hashPattern.test(a.dataUrl?.canvasMedia) || !hashPattern.test(a.poster?.dataUrl?.canvasMedia)
+          || ![a.width, a.height, a.durationSeconds, a.sizeBytes].every(v => number(v) && v > 0)) {
+        fail("参考视频缺少原片、封面、尺寸或时长。");
+      }
+    }
     ids.add(n.id);
   }
   if (draft.groups !== undefined) {

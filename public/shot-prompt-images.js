@@ -1,4 +1,5 @@
 import { loadCanvasImage } from "./canvas-panorama.js";
+import { sampleReferenceVideoFrames } from "./canvas-reference-video.js";
 
 export const promptImageRoles = {
   panorama: "720° 场景全景展开图", view: "用户选定的全景取景画面",
@@ -27,9 +28,43 @@ export function connectedPromptImages(nodes, shotId) {
   return images;
 }
 
+export function connectedPromptVideos(nodes, shotId) {
+  const videos = [];
+  for (const node of nodes?.values() || []) {
+    if (node.removed || node.type !== "referenceVideo" || !node.targets.has(shotId)) continue;
+    const url = node.asset?.dataUrl;
+    if (!url) continue;
+    const name = String(node.asset?.name || node.label || "参考视频").slice(0, 160);
+    const durationSeconds = Number(node.asset?.durationSeconds) || 0;
+    if (!videos.some(video => video.url === url)) {
+      videos.push({ url, name, durationSeconds });
+    }
+  }
+  return videos;
+}
+
 export function samePromptImages(left, right) {
   return left?.length === right.length && right.every(({url, role, name, cameraBeat}, i) =>
     url === left[i].url && role === left[i].role && name === left[i].name && JSON.stringify(cameraBeat) === JSON.stringify(left[i].cameraBeat));
+}
+
+export function samePromptVideos(left, right) {
+  const a = Array.isArray(left) ? left : [];
+  const b = Array.isArray(right) ? right : [];
+  return a.length === b.length && b.every(({ url, name, durationSeconds }, i) =>
+    url === a[i].url && name === a[i].name && Number(durationSeconds || 0) === Number(a[i].durationSeconds || 0));
+}
+
+export async function preparePromptVideos(videos = []) {
+  const result = [];
+  if (!Array.isArray(videos) || !videos.length) return result;
+  for (const video of videos) {
+    const name = String(video?.name || "参考视频").slice(0, 160);
+    const durationSeconds = Number(video?.durationSeconds) || 0;
+    const frames = await sampleReferenceVideoFrames({ name, durationSeconds, dataUrl: video.url || video.dataUrl });
+    result.push({ name, durationSeconds, frames });
+  }
+  return result;
 }
 
 export async function preparePromptImages(images) {
@@ -59,4 +94,23 @@ export async function promptImagesDigest(images) {
   const bytes = new TextEncoder().encode(JSON.stringify(images.map(({role,name,dataUrl,cameraBeat}) => cameraBeat ? [role,name,dataUrl,cameraBeat.shotId,cameraBeat.startSeconds,cameraBeat.endSeconds] : [role,name,dataUrl])));
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256",bytes));
   return Array.from(hash, n => n.toString(16).padStart(2,"0")).join("");
+}
+
+export async function promptReferencesDigest(images = [], videos = []) {
+  const listImages = Array.isArray(images) ? images : [];
+  const listVideos = Array.isArray(videos) ? videos : [];
+  if (!listVideos.length) return promptImagesDigest(listImages);
+  const payload = {
+    images: listImages.map(({ role, name, dataUrl, cameraBeat }) => (
+      cameraBeat ? [role, name, dataUrl, cameraBeat.shotId, cameraBeat.startSeconds, cameraBeat.endSeconds] : [role, name, dataUrl]
+    )),
+    videos: listVideos.map(({ name, durationSeconds, frames }) => [
+      name,
+      Number(durationSeconds) || 0,
+      (Array.isArray(frames) ? frames : []).map(({ timestampSeconds, dataUrl }) => [Number(timestampSeconds) || 0, dataUrl])
+    ])
+  };
+  const bytes = new TextEncoder().encode(JSON.stringify(payload));
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return Array.from(hash, n => n.toString(16).padStart(2, "0")).join("");
 }

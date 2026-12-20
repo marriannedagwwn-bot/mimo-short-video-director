@@ -67,14 +67,19 @@ export function mountCanvasNavigation({root,view,viewport,entries,focusNode,useA
     if (list.hidden) return;
     const term = search.value.trim().toLocaleLowerCase();
     const assets=libraryMode==="assets", seen=new Set();
-    currentItems = entries().filter(n => (assets ? n.image : !filter.value || n.kind === filter.value) &&
+    currentItems = entries().filter(n => (assets ? n.image || n.videoUrl : !filter.value || n.kind === filter.value) &&
       (n.home+" "+n.kind+" "+n.name).toLocaleLowerCase().includes(term)).filter(n=>{
         if(!assets)return true;
-        if(seen.has(n.image))return false;
-        seen.add(n.image);return true;
+        const key = n.assetKey || n.videoUrl || n.image;
+        if(seen.has(key))return false;
+        seen.add(key);return true;
       });
     if(assets){
-      items.innerHTML=currentItems.map((n,i)=>`<div class="sc-library-asset"><button type="button" data-nav-index="${i}" title="${e(n.name)}"><img src="${e(n.image)}" alt=""><span>${e(n.name)}</span></button><button type="button" data-nav-use="${i}" aria-label="引用${e(n.name)}到${e(view.shotId)}">引用</button></div>`).join("") || "<p>没有匹配的图片</p>";
+      items.innerHTML=currentItems.map((n,i)=>{
+        const title = n.kind === "视频" ? `▶ ${n.home} · ${n.name}` : n.name;
+        const preview = n.image || n.videoPoster;
+        return `<div class="sc-library-asset"><button type="button" data-nav-index="${i}" title="${e(title)}">${preview ? `<img src="${e(preview)}" alt="">` : ""}<span>${e(title)}</span></button><button type="button" data-nav-use="${i}" aria-label="引用${e(title)}到${e(view.shotId)}">引用</button></div>`;
+      }).join("") || "<p>没有匹配的图片或视频</p>";
       return;
     }
     items.innerHTML = currentItems.map((n,i) => `<button type="button" data-nav-index="${i}" aria-current="${n.selected}"><small>${e(n.home)} · ${n.kind}</small><span>${e(n.name)}</span></button>`).join("") || "<p>没有匹配的节点</p>";
@@ -110,7 +115,7 @@ export function mountCanvasNavigation({root,view,viewport,entries,focusNode,useA
     search.placeholder=assets?"搜索资产":"搜索节点";search.setAttribute("aria-label",search.placeholder);
     if(switched)search.value="";
     find(".sc-rail [data-nav-list]").setAttribute("aria-expanded",String(open && !assets));
-    find("[data-nav-assets]").setAttribute("aria-expanded",String(open && assets));
+    root.querySelectorAll("[data-nav-assets]").forEach(b => b.setAttribute("aria-expanded",String(open && assets)));
     if(open){listItems();search.focus({preventScroll:true});}
   }
   root.addEventListener("click",ev=>{
@@ -120,7 +125,7 @@ export function mountCanvasNavigation({root,view,viewport,entries,focusNode,useA
     const d=b.dataset;
     if("navList" in d) setList(list.contains(b) ? false : list.hidden || libraryMode!=="nodes","nodes");
     if("navAssets" in d) setList(list.hidden || libraryMode!=="assets","assets");
-    if("navUse" in d){const entry=currentItems[Number(d.navUse)];if(entry){setList(false);useAsset(entry.id);}}
+    if("navUse" in d){const entry=currentItems[Number(d.navUse)];if(entry){setList(false);useAsset(entry);}}
     if("navIndex" in d) { const entry=currentItems[Number(d.navIndex)]; if(entry){setList(false);focusNode(entry);} }
     if("navZoom" in d) setMenu(scaleMenu.hidden);
     if("navScale" in d){setScale(Number(d.navScale)/100);setMenu(false);}

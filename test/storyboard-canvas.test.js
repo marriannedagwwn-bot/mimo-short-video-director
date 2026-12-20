@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import { videoHistoryEntries, canvasDefaultNodes, comparisonSamples, formatVideoBytes, parseShotPromptBlocks, previousShotVideos, runningBadgeText, storyboardCanvasHtml, videoAttributeItems } from "../public/storyboard-canvas.js";
-import { mountMaterialNodes } from "../public/storyboard-material-nodes.js";
+import { mountMaterialNodes, shotNodeInputs } from "../public/storyboard-material-nodes.js";
 import { loadAppUi, uiFixture, uiTask } from "./helpers/app-ui-harness.js";
 
 const escape = value => String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
@@ -365,7 +365,7 @@ test("删除默认素材后重开画布，原槽位和提示词继续从镜头�
   restoreCanvas(restored, captureCanvas({shotId:"A03", nodes}, new Map()), plan, new Map(), seed);
   const seeded = materialNodesForShot(restored.nodes, shot, [slot]);
   assert.ok(seeded.every(node => node.removed));
-  assert.deepEqual(shotNodeInputs(restored.nodes,"A03"), {images:[],text:[],omitted:[slot]});
+  assert.deepEqual(shotNodeInputs(restored.nodes,"A03"), {images:[],videos:[],text:[],omitted:[slot]});
   assert.equal(composedShotPrompt("分镜动作", restored.nodes, "A03"), "");
   assert.deepEqual(fillEmptySlotNodes(restored.nodes, {seedSlots:[
     {slotType:"场景",slotName:"客厅",asset:{dataUrl:"reference.jpg"}}
@@ -999,7 +999,7 @@ test("视频节点顶部展示模型、分辨率与文件大小，历史视频�
   assert.equal(videoHistoryEntries(states[second.shotId],histories[second.shotId])[0].current,true);
 });
 
-test("抽帧与插入尾帧默认不抢占焦点、不弹出图片编辑器，并仍正常放置与连线", async () => {
+test("抽帧与插入尾帧默认不抢占焦点、不弹出图片编辑器，并仍正常放置与连线", async t => {
   const prevDoc = globalThis.document;
   const prevRaf = globalThis.requestAnimationFrame;
   const prevCancelRaf = globalThis.cancelAnimationFrame;
@@ -1010,7 +1010,11 @@ test("抽帧与插入尾帧默认不抢占焦点、不弹出图片编辑器，�
       style: { setProperty(k, v) { this[k] = v; } },
       children: [],
       hidden: false,
-      innerHTML: "",
+      get innerHTML() { return this.html || ""; },
+      set innerHTML(value) {
+        this.html = value;
+        this.video = value.includes("<video ") ? {} : null;
+      },
       classList: {
         _set: new Set(),
         toggle(name, force) { force ? this._set.add(name) : this._set.delete(name); },
@@ -1025,7 +1029,9 @@ test("抽帧与插入尾帧默认不抢占焦点、不弹出图片编辑器，�
         if (i >= 0) this.parentNode.children.splice(i, 1);
       },
       insertAdjacentHTML(_where, html) { this.innerHTML += html; },
-      querySelector() { return { firstElementChild: { setAttribute() {} }, setAttribute() {}, style: {}, dataset: {}, value: "", focus() {} }; },
+      querySelector(selector) {
+        if (selector === "video") return this.video;
+        return { firstElementChild: { setAttribute() {} }, setAttribute() {}, style: {}, dataset: {}, value: "", focus() {} }; },
       querySelectorAll() { return []; },
       addEventListener() {},
       removeEventListener() {},
@@ -1077,6 +1083,7 @@ test("抽帧与插入尾帧默认不抢占焦点、不弹出图片编辑器，�
     };
     const view = { shotId: "A03", materialId: null, deselected: false, x: 120, y: 80, scale: 0.75, nodes: new Map(), offsets: new Map() };
     let inputsChangedCount = 0;
+    let playbackBindings = 0;
     const material = mountMaterialNodes({
       root,
       plan,
@@ -1092,6 +1099,14 @@ test("抽帧与插入尾帧默认不抢占焦点、不弹出图片编辑器，�
       redrawGraph: () => {},
       mediaResized: () => {},
       selectionChanged: () => {},
+      bindReferencePlayback(frame, video) {
+        playbackBindings++;
+        assert.match(frame.innerHTML, /data-mat-type="referenceVideo"[\s\S]*<video [^>]*>[\s\S]*<\/button><div class="sc-player"/);
+        assert.match(video.src, /^blob:/);
+        video.pause = () => { video.paused = true; };
+        video.removeAttribute = key => { delete video[key]; };
+        video.load = () => {};
+      },
       inputsChanged: () => { inputsChangedCount += 1; },
       shotLocked: () => false,
       nodeLocked: () => false,
@@ -1142,6 +1157,50 @@ test("抽帧与插入尾帧默认不抢占焦点、不弹出图片编辑器，�
 
     const toolbarSrc = await fs.readFile(new URL("../public/storyboard-media-toolbar.js", import.meta.url), "utf8");
     assert.match(toolbarSrc, /function add\(item,assets,cols,\{focusNode = false, select = false\} = \{\}\)/);
+    await t.test("参考视频仅在选中的节点内播放，重绘保留进度，切走释放播放器", () => {
+      material.addReferenceVideos("A03", [{mediaType:"video", source:"upload", name:"ref.mov",
+        width:320, height:180, durationSeconds:5.9, dataUrl:"data:video/quicktime;base64,YQ==",
+        poster:{dataUrl:"data:image/jpeg;base64,Yg=="}}]);
+      const ref = [...material.nodes.values()].find(n => n.type === "referenceVideo");
+      assert.equal(playbackBindings, 0);
+      material.selectNode(ref);
+      const player = material.referencePlayer();
+      assert.equal(playbackBindings, 1);
+      assert.doesNotMatch(panel.innerHTML, /<video|data-player-play/);
+      assert.match(panel.innerHTML, /data-material-link/);
+      player.currentTime = 3.4;
+      material.render();
+      material.editor();
+      assert.equal(material.referencePlayer().currentTime, 3.4);
+      assert.equal(playbackBindings, 1);
+      material.selectNode(frameNode);
+      assert.equal(material.referencePlayer(), null);
+      assert.equal(player.paused, true);
+      assert.equal(player.src, undefined);
+    });
+    await t.test("粘贴建立独立的图片、视频和文字节点，选中镜头时连线且避开镜头下方的编辑器", () => {
+      material.close(true);
+      const assets = [
+        {mediaType:"image", source:"upload", name:"截图.png", dataUrl:"data:image/png;base64,YQ=="},
+        {mediaType:"video", source:"upload", name:"样例.mov", width:320, height:180, durationSeconds:5.9,
+          dataUrl:"data:video/quicktime;base64,Yg==", poster:{dataUrl:"data:image/jpeg;base64,YQ=="}},
+        {mediaType:"text", name:"补充文字", text:"镜头缓慢推近"}
+      ];
+      const boxes = material.addPasted("A03", assets, true);
+      assert.equal(boxes.length, 3);
+      assert.ok(boxes.every(box => box.y + box.height <= 120));
+      const linked = [...material.nodes.values()].slice(-3);
+      assert.deepEqual(linked.map(n => n.type), ["image", "referenceVideo", "text"]);
+      assert.ok(linked.every(n => n.custom && n.targets.has("A03")));
+      const inputs = shotNodeInputs(material.nodes, "A03");
+      assert.equal(inputs.images.at(-1).name, "截图.png");
+      assert.equal(inputs.videos.at(-1).name, "样例.mov");
+      assert.equal(inputs.text.at(-1), "镜头缓慢推近");
+      material.close();
+      material.addPasted("A03", assets, false);
+      assert.ok([...material.nodes.values()].slice(-3).every(n => !n.targets.size));
+      assert.deepEqual(shotNodeInputs(material.nodes, "A03"), inputs);
+    });
     material.dispose();
   } finally {
     globalThis.document = prevDoc;
@@ -1418,5 +1477,60 @@ test("画布接管视频任务时透传有效阶段值并清除无效可选字�
   assert.equal(runningBadgeText(cli),"生成中 · 预计剩 2分10秒");
   for (const key of ["elapsedSeconds","queueIndex","queueLength","totalReferences","uploadedReferences","forecastGenerateSeconds"]) {
     assert.equal(cli[key],null);
+  }
+});
+
+test("画布参考视频按连线进入单镜请求，独立编号、去重，不作为图片或封面发送", async () => {
+  const app = await loadAppUi({ story:true, plan:true });
+  const plan = app.state.animationPlans.V2;
+  const [a, b] = plan.shotPlan.map(shot => shot.shotId);
+  const before = JSON.stringify(plan);
+  const clip = (id, targets, seconds) => ({
+    id, type:"referenceVideo", custom:true, home:a, targets:new Set(targets),
+    asset:{name:id+".mp4", mediaType:"video", source:"upload", durationSeconds:seconds,
+      sizeBytes:1, dataUrl:"data:video/mp4;base64,"+id, poster:{dataUrl:"data:image/jpeg;base64,Yw=="}}
+  });
+  const first = clip("YQ==", [a,b], 3);
+  const second = clip("Yg==", [a], 5);
+  const nodes = new Map([[first.id,first], [second.id,second]]);
+  app.setCanvasNodesForTest(nodes);
+  const sent = async id => Array.from(await app.collectAllReferenceAssets(id)).filter(v => v.mediaType === "video");
+  assert.deepEqual((await sent(a)).map(v => v.dataUrl), [first.asset.dataUrl, second.asset.dataUrl]);
+  const [ref] = await sent(b);
+  assert.equal(ref.dataUrl, first.asset.dataUrl);
+  assert.equal(ref.durationSeconds, 3);
+  assert.equal("imageRole" in ref || "poster" in ref, false);
+  const duplicate = {...first,id:"copy",targets:new Set([b])};
+  nodes.set(duplicate.id, duplicate);
+  assert.equal((await sent(b)).length, 1);
+  first.targets.delete(a);
+  assert.deepEqual((await sent(a)).map(v => v.name), [second.asset.name]);
+  assert.equal((await sent(b)).length, 1);
+  first.targets.add(a);
+  second.asset.durationSeconds = 14;
+  await assert.rejects(sent(a), /参考视频总时长/);
+  assert.equal(JSON.stringify(plan), before);
+});
+
+test("参考视频预览用原始字节创建 Blob 地址，兼容 MOV，关闭后释放地址", async () => {
+  const { mountReferencePlayer } = await import("../public/canvas-reference-video.js");
+  for (const type of ["video/quicktime", "video/mp4", "video/webm"]) {
+    const bytes = Buffer.from([0, 255, 1, 127, 128, 10]);
+    const dataUrl = `data:${type};base64,${bytes.toString("base64")}`;
+    const player = {
+      pause() { this.paused = true; },
+      removeAttribute(name) { delete this[name]; },
+      load() { this.unloaded = !this.src; }
+    };
+    const release = mountReferencePlayer(player, { dataUrl, poster:{dataUrl:"poster"} });
+    const url = player.src;
+    assert.match(url, /^blob:/);
+    assert.equal(player.poster, "poster");
+    const blob = await (await fetch(url)).blob();
+    assert.equal(blob.type, type);
+    assert.deepEqual(Buffer.from(await blob.arrayBuffer()), bytes);
+    release();
+    assert.ok(player.paused && player.unloaded);
+    await assert.rejects(fetch(url));
   }
 });

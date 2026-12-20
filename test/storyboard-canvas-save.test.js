@@ -160,3 +160,31 @@ test("AI 取景只读取本镜当前的全景源，模型返回时连线或源�
   assert.deepEqual(await api.request("choose-cameras",{...body,sourceKind:"image"}),{choices:["chosen"]});
   await assert.rejects(api.request("choose-cameras",body),{httpStatus:409});
 });
+
+test("参考视频原片与封面按素材引用保存，重开后恢复连线，缺少原片时拒绝保存", async t => {
+  const rootDir = await fs.mkdtemp(path.join(os.tmpdir(),"canvas-ref-"));
+  t.after(() => fs.rm(rootDir,{recursive:true,force:true}));
+  const store = new ProductionStateStore({rootDir});
+  const {projectId,runId} = await store.createRun({});
+  const plan = minimalStoryboardPlan();
+  const artifact = await store.commitArtifact({projectId,runId,artifactId:"animationPlan:V1",
+    artifactType:"animationPlan",createMediaNamespace:true,expectedCurrentRevision:null,
+    requestId:randomUUID(),dependencies:[],content:plan});
+  const scope = {projectId,runId,variantId:"V1",revision:artifact.lineage.revision};
+  const api = createCanvasStore(store);
+  const shotId = plan.shotPlan[0].shotId;
+  const asset = {mediaType:"video",source:"upload",name:"ref.mp4",sizeBytes:1,
+    durationSeconds:3,width:320,height:180,dataUrl:"data:video/mp4;base64,YQ==",
+    poster:{dataUrl:"data:image/jpeg;base64,Yg=="}};
+  const node = {id:"video",type:"referenceVideo",home:shotId,custom:true,text:"",label:asset.name,asset,targets:[shotId]};
+  const draft = {schema:1,shotId,x:0,y:0,scale:1,prompts:[],nodes:[node],offsets:[]};
+  const writer = canvasWriter(scope, {version:0}, () => {}, api.request);
+  writer.stage(draft);
+  await writer.flush();
+  const loaded = await api.request("load",scope);
+  assert.equal(loaded.version,1);
+  assert.equal(Object.keys(loaded.media).length,2);
+  assert.deepEqual(canvasWriter(scope,loaded,()=>{}).draft,draft);
+  delete loaded.draft.nodes[0].asset.dataUrl;
+  await assert.rejects(api.request("save",{...scope,version:1,requestId:randomUUID(),draft:loaded.draft}), /参考视频缺少/);
+});

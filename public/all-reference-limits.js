@@ -31,6 +31,8 @@ export const ALL_REFERENCE_MEDIA_MAX_SECONDS = 15;
 export const ALL_REFERENCE_MEDIA_TOTAL_SECONDS = 15.05;
 
 export const ALL_REFERENCE_MAX_VIDEO_BYTES = 50 * 1024 * 1024;
+// Includes base64 expansion, prompt and other request fields.
+export const ALL_REFERENCE_MAX_REQUEST_BYTES = 64 * 1024 * 1024;
 
 // MiniMax H3 在分项上限之外还有一个混合素材总数上限；Seedance 不施加该约束。
 export const MINIMAX_H3_MAX_TOTAL_ASSETS = 12;

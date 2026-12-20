@@ -7,7 +7,7 @@ import { currentDurableTaskContext, durableTaskHeartbeat } from "./durable-task-
 import { fullStoryCharacterFacts } from "./full-story-contract.js";
 import { storyCharacterNames, fullStoryCharacterRegistryInput, mergeFullStoryCharacterRegistry, mockFullStoryCharacterRegistry } from "./full-story-character-registry.js";
 import { fullStoryCharacterRegistryPrompt } from "./full-story-character-registry-prompt.js";
-import { STORYBOARD_LOCKED_DIALOGUE_KEPT_CONTENT, SHOT_PROMPT_REVIEW_DIMENSIONS, isMiniMaxH3PromptTarget, storyboardPrompt, storyboardPromptWithLockedDialogue, storyboardRetryPrompt, storyboardReviewRetryPrompt, storyboardSystem, shotPrompt, shotPromptRetryPrompt, shotPromptFinalReviewSystem, shotPromptFinalReviewPrompt, shotPromptFinalReviewRetryPrompt } from "./storyboard-prompts.js";
+import { STORYBOARD_LOCKED_DIALOGUE_KEPT_CONTENT, SHOT_PROMPT_REVIEW_DIMENSIONS, isGoogleVideoPromptTarget, isMiniMaxH3PromptTarget, storyboardPrompt, storyboardPromptWithLockedDialogue, storyboardRetryPrompt, storyboardReviewRetryPrompt, storyboardSystem, shotPrompt, shotPromptRetryPrompt, shotPromptFinalReviewSystem, shotPromptFinalReviewPrompt, shotPromptFinalReviewRetryPrompt } from "./storyboard-prompts.js";
 import { STORY_MODE_FULL_TEXT, normalizeStyleBibleAttachment } from "../public/story-entry.js";
 import { ModelPipelineError } from "./model-errors.js";
 import { storyboardReviewPrompt, validateStoryboardReview } from "./storyboard-review.js";
@@ -319,10 +319,44 @@ const SHOT_PROMPT_REFERENCE_TOKEN = /@\s*(?:图片|视频|音频)\s*\d*|参考(?
 // （用户台词「快看图片 3！」），写进去被判素材编号、不写被判漏写，两条判据互相矛盾、永远过不了。
 // 所以扫编号之前先把这类片段遮掉，只查其余文字。只遮本身含编号写法的片段：不含时扫描的文字与原来逐字相同。
 // 长的先遮，免得短片段先占掉长片段的一部分；遮成 \u0000（不是空白、不是数字），前后文字拼不出新的编号。
-function unboundReferenceTokens(videoPrompt, requiredFragments) {
+function isBoundVideoReferenceToken(token, { referenceVideoCount = 0, target = null } = {}) {
+  const count = Math.max(0, Math.floor(Number(referenceVideoCount) || 0));
+  if (!count) return false;
+  const trimmed = String(token || "").trim();
+  if (isMiniMaxH3PromptTarget(target)) {
+    const match = /^<\s*Video\s+(\d+)\s*>$/iu.exec(trimmed);
+    if (!match) return false;
+    const index = Number(match[1]);
+    return Number.isInteger(index) && index >= 1 && index <= count;
+  }
+  if (isGoogleVideoPromptTarget(target)) return false;
+  const match = /^(?:@\s*视频|参考视频)\s*(\d+)$/u.exec(trimmed);
+  if (!match) return false;
+  const index = Number(match[1]);
+  return Number.isInteger(index) && index >= 1 && index <= count;
+}
+
+function missingBoundVideoReferenceNumbers(videoPrompt, { referenceVideoCount = 0, target = null } = {}) {
+  const count = Math.max(0, Math.floor(Number(referenceVideoCount) || 0));
+  if (!count) return [];
+  const text = String(videoPrompt || "");
+  if (isGoogleVideoPromptTarget(target)) {
+    return /参考视频/u.test(text) ? [] : [1];
+  }
+  const missing = [];
+  for (let i = 1; i <= count; i += 1) {
+    const referenced = isMiniMaxH3PromptTarget(target)
+      ? new RegExp(`<\\s*Video\\s+${i}\\s*>`, "iu").test(text)
+      : new RegExp(`(?:@\\s*视频|参考视频)\\s*${i}(?!\\d)`, "u").test(text);
+    if (!referenced) missing.push(i);
+  }
+  return missing;
+}
+
+function unboundReferenceTokens(videoPrompt, requiredFragments, { referenceVideoCount = 0, target = null } = {}) {
   const tokenLike = [...new Set(requiredFragments)].filter(fragment => fragment && fragment.match(SHOT_PROMPT_REFERENCE_TOKEN)).sort((a, b) => b.length - a.length);
   const scanned = tokenLike.reduce((text, fragment) => text.replaceAll(fragment, "\u0000"), videoPrompt);
-  return [...new Set(scanned.match(SHOT_PROMPT_REFERENCE_TOKEN) || [])];
+  return [...new Set((scanned.match(SHOT_PROMPT_REFERENCE_TOKEN) || []).filter(token => !isBoundVideoReferenceToken(token, { referenceVideoCount, target })))];
 }
 
 function formatH3Timecode(seconds = 0) {
@@ -354,7 +388,7 @@ function miniMaxH3StructureValid(videoPrompt) {
  * （出镜角色名、素材编号）排在原有四条之后，已经不合格的旧提示词报出的第一条诊断不变。
  * value 是 { videoPrompt }；projected 来自 singleShotPromptInput。
  */
-export function shotVideoPromptViolations(value, projected) {
+export function shotVideoPromptViolations(value, projected, { referenceVideoCount = 0 } = {}) {
   const issue = (code, reason) => ({ code, path: "/videoPrompt", reason });
   if (!value || Object.keys(value).join(",") !== "videoPrompt" || typeof value.videoPrompt !== "string" || !value.videoPrompt.trim()) {
     return [issue("SHOT_PROMPT_STRUCTURE_INVALID", "单镜提示词结构无效：只允许一个非空字符串键 videoPrompt")];
@@ -387,8 +421,29 @@ export function shotVideoPromptViolations(value, projected) {
     if (!value.videoPrompt.includes(name)) issues.push(issue("SHOT_PROMPT_CHARACTER_NAME_MISSING", `单镜提示词没有写出出镜角色的登记名「${name}」：生成视频时素材清单按这个名字把角色参考图对应到角色，必须原样写出`));
   }
   const requiredVerbatim = [...projected.shot.beats.flatMap(beat => beat.dialogue.map(line => line.text)), projected.artStyle || "", ...characterNames];
-  const tokens = unboundReferenceTokens(value.videoPrompt, requiredVerbatim);
-  if (tokens.length) issues.push(issue("SHOT_PROMPT_UNBOUND_REFERENCE_TOKEN", `单镜提示词不能写素材编号：${tokens.join("、")}——附哪些参考素材、编号是几由生成视频时的素材清单决定，角色只用登记名称呼`));
+  const tokens = unboundReferenceTokens(value.videoPrompt, requiredVerbatim, { referenceVideoCount, target: projected?.target });
+  if (tokens.length) {
+    const allowedHint = referenceVideoCount > 0 && !isGoogleVideoPromptTarget(projected?.target)
+      ? (h3Target
+        ? `（本镜已连线 ${referenceVideoCount} 段参考视频，仅允许引用 ${Array.from({ length: referenceVideoCount }, (_, i) => `<Video ${i + 1}>`).join("、")}，其余图片/音频编号一律禁写）`
+        : `（本镜已连线 ${referenceVideoCount} 段参考视频，仅允许引用 ${Array.from({ length: referenceVideoCount }, (_, i) => `参考视频${i + 1}`).join("、")} 或 ${Array.from({ length: referenceVideoCount }, (_, i) => `@视频${i + 1}`).join("、")}，其余图片/音频/越界视频编号一律禁写）`)
+      : "——附哪些参考素材、编号是几由生成视频时的素材清单决定，角色只用登记名称呼";
+    issues.push(issue("SHOT_PROMPT_UNBOUND_REFERENCE_TOKEN", `单镜提示词不能写未绑定素材编号：${tokens.join("、")}${allowedHint}`));
+  }
+  if (referenceVideoCount > 0) {
+    const missingVideos = missingBoundVideoReferenceNumbers(value.videoPrompt, { referenceVideoCount, target: projected?.target });
+    if (missingVideos.length) {
+      const labelHint = h3Target
+        ? missingVideos.map(i => `<Video ${i}>`).join("、")
+        : isGoogleVideoPromptTarget(projected?.target)
+          ? "参考视频"
+          : missingVideos.map(i => `参考视频${i}（或 @视频${i}）`).join("、");
+      issues.push(issue(
+        "SHOT_PROMPT_REFERENCE_VIDEO_UNREFERENCED",
+        `本镜已连接参考视频，提示词正文必须明确写出并落实 ${labelHint} 的画面内容与出现位置（如电脑屏幕内清晰播放参考视频1中的画面），不得只泛写模糊画面而漏掉已连线的参考视频`
+      ));
+    }
+  }
   if (h3Target) {
     if (!miniMaxH3StructureValid(value.videoPrompt)) {
       issues.push(issue(
@@ -472,10 +527,34 @@ function resolveShotVideoPromptReviewStageSettings(workflow, input) {
   return resolveShotVideoPromptStageSettings(workflow, input);
 }
 
-function shotPromptReferenceFrames(images = []) {
-  return images.map(({ role, name, dataUrl, cameraBeat }) => ({
+function shotPromptReferenceFrames(images = [], videos = []) {
+  const imageFrames = images.map(({ role, name, dataUrl, cameraBeat }) => ({
     label: `${promptImageRoles[role]}${cameraBeat ? " · 专用于 " + rangeLabel(cameraBeat) : ""} · ${name}`,
     dataUrl
+  }));
+  const videoFrames = [];
+  for (const [videoIndex, video] of (Array.isArray(videos) ? videos : []).entries()) {
+    const frames = Array.isArray(video?.frames) ? video.frames : [];
+    const durationPart = Number.isFinite(Number(video?.durationSeconds)) && Number(video.durationSeconds) > 0
+      ? ` · 时长 ${Number(video.durationSeconds).toFixed(1)} 秒`
+      : "";
+    frames.forEach((frame, frameIndex) => {
+      const ts = Number.isFinite(Number(frame?.timestampSeconds)) ? ` · ${Number(frame.timestampSeconds).toFixed(1)}s` : "";
+      videoFrames.push({
+        label: `参考视频 · 视频${videoIndex + 1}（${video.name || "参考视频"}${durationPart} · 关键帧 ${frameIndex + 1}/${frames.length}${ts}）`,
+        dataUrl: frame.dataUrl
+      });
+    });
+  }
+  return [...imageFrames, ...videoFrames];
+}
+
+function summarizePromptReferenceVideos(videos = []) {
+  return (Array.isArray(videos) ? videos : []).map((video, index) => ({
+    index: index + 1,
+    name: String(video?.name || `参考视频${index + 1}`),
+    durationSeconds: Number(video?.durationSeconds) || 0,
+    frameCount: Array.isArray(video?.frames) ? video.frames.length : 0
   }));
 }
 
@@ -486,11 +565,11 @@ function normalizeShotPromptReviewStatus(value) {
   return "pass";
 }
 
-function normalizeShotPromptReviewResult(candidate, projected) {
+function normalizeShotPromptReviewResult(candidate, projected, { referenceVideoCount = 0 } = {}) {
   if (!candidate || typeof candidate !== "object") {
     throw new OutputContractError("单镜提示词终审返回必须是 JSON 对象", [{ code: "SHOT_PROMPT_REVIEW_INVALID", path: "", reason: "终审结果不是对象" }]);
   }
-  const issues = shotVideoPromptViolations({ videoPrompt: candidate.videoPrompt }, projected);
+  const issues = shotVideoPromptViolations({ videoPrompt: candidate.videoPrompt }, projected, { referenceVideoCount });
   const rawList = Array.isArray(candidate.auditChecklist) ? candidate.auditChecklist : [];
   const auditChecklist = rawList
     .filter(item => item && typeof item === "object")
@@ -566,23 +645,26 @@ export async function reviewSingleShotPrompt(workflow, input) {
   const projected = singleShotPromptInput(plan, shotId, target, input.styleBible);
   const settings = resolveShotVideoPromptReviewStageSettings(workflow, input);
   const images = input.referenceImages || [];
-  if (images.length && workflow.hasLiveClient && settings.provider === "DeepSeek") {
-    throw new InputError("本镜连接了参考图。请在模型设置中为「单镜提示词终审」选择支持图片输入的模型。");
+  const videos = input.referenceVideos || [];
+  const hasReferences = images.length > 0 || videos.length > 0;
+  if (hasReferences && workflow.hasLiveClient && settings.provider === "DeepSeek") {
+    throw new InputError("本镜连接了参考图或参考视频。请在模型设置中为「单镜提示词终审」选择支持图片输入的模型。");
   }
-  const frames = shotPromptReferenceFrames(images);
+  const frames = shotPromptReferenceFrames(images, videos);
   const referenceRoles = images.map(image => image.role);
   const referenceLabels = frames.map(frame => frame.label);
+  const referenceVideos = summarizePromptReferenceVideos(videos);
   let reviewed;
   if (!workflow.hasLiveClient) {
-    reviewed = normalizeShotPromptReviewResult(demoReviewSingleShotPrompt(projected, draftPrompt, images), projected);
+    reviewed = normalizeShotPromptReviewResult(demoReviewSingleShotPrompt(projected, draftPrompt, images), projected, { referenceVideoCount: videos.length });
   } else {
     workflow.assertStageClient(settings, "单镜提示词终审");
     reviewed = await call(
       workflow,
       settings,
       "shotVideoPrompt",
-      shotPromptFinalReviewPrompt(projected, draftPrompt, { referenceRoles, referenceLabels }),
-      value => normalizeShotPromptReviewResult(value, projected),
+      shotPromptFinalReviewPrompt(projected, draftPrompt, { referenceRoles, referenceLabels, referenceVideos }),
+      value => normalizeShotPromptReviewResult(value, projected, { referenceVideoCount: videos.length }),
       {
         systemPrompt: shotPromptFinalReviewSystem,
         frames,
@@ -602,7 +684,7 @@ export async function reviewSingleShotPrompt(workflow, input) {
     planDigest,
     target: structuredClone(target),
     reviewer,
-    ...(images.length && input.referenceImagesDigest ? { referenceImagesDigest: input.referenceImagesDigest } : {}),
+    ...(hasReferences && input.referenceImagesDigest ? { referenceImagesDigest: input.referenceImagesDigest } : {}),
     initialVideoPrompt: draftPrompt,
     videoPrompt: reviewed.videoPrompt,
     finalReview: {
@@ -621,22 +703,25 @@ export async function createSingleShotPrompt(workflow, input) {
   const projected = singleShotPromptInput(plan, shotId, target, input.styleBible);
   const settings = resolveShotVideoPromptStageSettings(workflow, input);
   const images = input.referenceImages || [];
-  if (images.length && (!workflow.hasLiveClient || settings.provider === "DeepSeek")) {
-    throw new InputError("本镜连接了参考图。请在模型设置中为「单镜视频提示词」选择支持图片输入的写稿模型。");
+  const videos = input.referenceVideos || [];
+  const hasReferences = images.length > 0 || videos.length > 0;
+  if (hasReferences && (!workflow.hasLiveClient || settings.provider === "DeepSeek")) {
+    throw new InputError("本镜连接了参考图或参考视频。请在模型设置中为「单镜视频提示词」选择支持图片输入的写稿模型。");
   }
   const timedViews = images.filter(i=>i.role==="view" && i.cameraBeat).map(i=>i.cameraBeat);
-  const frames = shotPromptReferenceFrames(images);
+  const frames = shotPromptReferenceFrames(images, videos);
+  const referenceVideos = summarizePromptReferenceVideos(videos);
   let result;
   if (!workflow.hasLiveClient) {
     result = { videoPrompt: demoShotVideoPrompt(projected) };
-    const [demoIssue] = shotVideoPromptViolations(result, projected);
+    const [demoIssue] = shotVideoPromptViolations(result, projected, { referenceVideoCount: videos.length });
     if (demoIssue) throw new Error(`演示模式的单镜提示词没有通过校验：${demoIssue.reason}`);
   } else {
     workflow.assertStageClient(settings, "单镜视频提示词");
-    result = await call(workflow, settings, "shotVideoPrompt", shotPrompt(projected, {referenceRoles: images.map(image => image.role), timedViews}), value => {
+    result = await call(workflow, settings, "shotVideoPrompt", shotPrompt(projected, { referenceRoles: images.map(image => image.role), timedViews, referenceVideos }), value => {
       // 一次报出全部问题（2026-10-12 起）：两次调用的预算里，第二次要能把漏写的台词、角色名一并补齐，
       // 只报第一条时第二次可能补了这条又漏那条。判据写在 shotVideoPromptViolations，一句话修改共用。
-      const issues = shotVideoPromptViolations(value, projected);
+      const issues = shotVideoPromptViolations(value, projected, { referenceVideoCount: videos.length });
       if (issues.length) throw new OutputContractError(issues.map(entry => entry.reason).join("；"), issues);
       return value;
     }, { frames, retryPromptFor: shotPromptRetryPrompt,
@@ -663,7 +748,7 @@ export async function createSingleShotPrompt(workflow, input) {
       model: settings.model,
       ...(settings.thinkingLevel ? { thinkingLevel: settings.thinkingLevel } : {})
     },
-    ...(images.length ? { referenceImagesDigest: input.referenceImagesDigest } : {}),
+    ...(hasReferences ? { referenceImagesDigest: input.referenceImagesDigest } : {}),
     videoPrompt: finalVideoPrompt,
     ...(initialVideoPrompt !== null ? { initialVideoPrompt } : {}),
     ...(finalReview ? { finalReview } : {})

@@ -14,6 +14,7 @@ import {
   ALL_REFERENCE_MAX_AUDIOS,
   ALL_REFERENCE_MAX_IMAGES,
   ALL_REFERENCE_MAX_VIDEO_BYTES,
+  ALL_REFERENCE_MAX_REQUEST_BYTES,
   ALL_REFERENCE_MAX_VIDEOS,
   ALL_REFERENCE_MEDIA_MAX_SECONDS,
   ALL_REFERENCE_MEDIA_MIN_SECONDS,
@@ -868,7 +869,7 @@ function validateAllReferenceArtifacts(artifacts, { maxTotal = Number.POSITIVE_I
 
 function assertAllReferenceRequestSize(options) {
   const bytes = Buffer.byteLength(JSON.stringify(options), "utf8");
-  if (bytes > 64 * 1024 * 1024) {
+  if (bytes > ALL_REFERENCE_MAX_REQUEST_BYTES) {
     throw new ShotVideoConfigError(`全能参考请求体不得超过 64MB，当前约 ${(bytes / 1024 / 1024).toFixed(1)}MB。`);
   }
 }

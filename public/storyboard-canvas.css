@@ -2820,3 +2820,30 @@ body:not(.storyboard-canvas-mode) .sc-prompt-meta { display: none; }
 .sc-history-film video { display:block; }
 .sc-image-history video { background:#111; pointer-events:none; }
 @media (hover:none) { .sc-video-clock { opacity:1; pointer-events:auto; } }
+
+/* Only the selected reference node switches from a poster to inline playback. */
+.sc-board .sc-inspector > .sc-refs { overflow-x:auto; scrollbar-width:thin; }
+.sc-refs .sc-ref-add { flex:none; }
+.sc-ref-thumb.sc-video-thumb { width:56px; height:44px; border-color:#87bfff66; }
+.sc-video-thumb .sc-video-number {
+  position:absolute; top:2px; left:2px; min-width:14px; padding:0 3px; border-radius:5px;
+  color:white; background:#15161ac9; font:600 10px/14px system-ui;
+}
+.sc-ref-play {
+  position:absolute; inset:50% auto auto 50%; transform:translate(-50%,-50%);
+  display:grid; place-items:center; width:2em; height:2em; border-radius:50%;
+  background:#101214a8; color:white; font-size:28px; pointer-events:none;
+}
+.sc-video-thumb .sc-ref-play { font-size:9px; }
+.sc-video-thumb .sc-ref-badge { line-height:14px; }
+.sc-material-card[data-mat-type="referenceVideo"] video {
+  display:block; width:100%; height:100%; object-fit:contain; pointer-events:none;
+  border-radius:13px; background:#141413;
+}
+.sc-material-card [data-ref-playback-error]:not(:empty) {
+  position:absolute; inset:auto 8px 56px; padding:6px; border-radius:6px;
+  background:#15161ae6; color:white; font-size:13px; overflow-wrap:anywhere;
+}
+.sc-material-editor.sc-reference-links { width:min(420px,calc(100% - 16px)); padding:7px 10px; }
+.sc-reference-links footer { padding:0; margin:0; border:0; }
+.sc-reference-links .sc-linked { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }

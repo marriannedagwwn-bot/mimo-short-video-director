@@ -1,3 +1,5 @@
+import { mountReferencePlayer } from "./canvas-reference-video.js";
+import { ALL_REFERENCE_MAX_VIDEO_BYTES } from "./all-reference-limits.js";
 import { historyPanel, historyRow } from "./material-history.js";
 import {openCameraDialog} from "./canvas-camera-dialog.js";
 import { createParticleWaveManager } from "./canvas-particle-wave.js";
@@ -14,7 +16,8 @@ import { characterReferenceAudioClips } from "./character-reference-audio.js";
 import { planLocationReferences, shotLocationNames } from "./location-references.js";
 import { selectedShotVideoCandidate } from "./shot-video-continuity.js";
 import { mountMaterialNodes, materialNodesForShot, materialTitle } from "./storyboard-material-nodes.js";
-import { mountCanvasNodeDrop } from "./storyboard-node-drop.js";
+import { mountCanvasNodeDrop, validateNodeDropFiles } from "./storyboard-node-drop.js";
+import { mountCanvasClipboard, readPastedMaterials } from "./storyboard-clipboard.js";
 import { beatRow } from "./storyboard-render.js";
 import { mountTimelineEditor } from "./timeline-editor.js";
 
@@ -211,7 +214,7 @@ const personIcon = icon("M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21v-2a8 8 0 0 1 16
 const sceneIcon = icon("M3 4h18v16H3z M3 16l5-5 4 4 3-3 6 6 M15 8h.01");
 const audioNoteIcon = icon("M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm12-2a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z");
 
-function referenceTiles(plan, shot, e, overrides, { continuityNodes = [], warnContinuity = false, expanded = false } = {}) {
+function referenceTiles(plan, shot, e, overrides, { videos = [], continuityNodes = [], warnContinuity = false, expanded = false } = {}) {
   const refs = references(plan, shot, overrides);
   const thumbs = refs.map((ref, index) => {
     const label = `${ref.type}参考 · ${ref.name}`;
@@ -222,6 +225,16 @@ function referenceTiles(plan, shot, e, overrides, { continuityNodes = [], warnCo
     const label = warnContinuity ? "上一镜尾帧（终审建议断开）" : "上一镜尾帧（点击定位）";
     thumbs.push(`<button type="button" class="sc-ref-thumb is-continuity${warnContinuity ? " is-warned" : ""}" data-sc-select-continuity="${e(node.id)}" title="${e(label)}" aria-label="${e(label)}">${src ? `<img alt="上一镜尾帧" src="${e(src)}">` : sceneIcon}<span class="sc-ref-badge">${warnContinuity ? "!" : "尾"}</span></button>`);
   }
+  videos.forEach((asset, i) => {
+    const title = `视频${i + 1} · ${asset.name}`;
+    const poster = asset.poster?.dataUrl;
+    thumbs.push(`<button type="button" class="sc-ref-thumb sc-video-thumb" data-sc-preview-video="${i}" title="${e(title)}" aria-label="预览${e(title)}">
+      ${poster ? `<img alt="" src="${e(poster)}">` : ""}<span class="sc-video-number">${i + 1}</span>
+      <span class="sc-ref-play" aria-hidden="true">▶</span><span class="sc-ref-badge">${Number(asset.durationSeconds).toFixed(1)}s</span>
+    </button>`);
+  });
+  thumbs.push(`<button type="button" class="sc-ref-add" data-sc-upload-video title="上传参考视频并连接到本镜">＋ 参考视频</button>
+    <button type="button" class="sc-ref-add" data-nav-assets title="引用画布中的图片、参考视频或已采用的成片">画布参考</button>`);
   const totalVoices = refs.reduce((sum, ref) => sum + (Number(ref.audioCount) || 0), 0);
   if (totalVoices > 0) {
     thumbs.push(`<button type="button" class="sc-ref-thumb is-audio" data-sc-pick-voice title="已绑定 ${totalVoices} 段参考音色，点击调整" aria-label="调整参考音色">${audioNoteIcon}</button>`);
@@ -519,7 +532,7 @@ function requestPreviewBodyHtml(request, e) {
         const thumb = item.previewUrl
           ? `<span class="sc-req-thumb"><img src="${e(item.previewUrl)}" alt=""></span>`
           : `<span class="sc-req-thumb is-${e(item.roleKind || "character")}">${item.mediaType === "audio" ? audioNoteIcon : item.roleKind === "scene" ? sceneIcon : personIcon}</span>`;
-        const sub = item.mediaType === "audio" && item.durationSeconds
+        const sub = ["audio","video"].includes(item.mediaType) && item.durationSeconds
           ? `${item.fileName ? item.fileName + " · " : ""}${Number(item.durationSeconds).toFixed(1)}s`
           : item.fileName;
         return `<div class="sc-req-asset">
@@ -621,8 +634,9 @@ export function storyboardCanvasHtml(plan, selected, getItem, e, { getReadiness,
         <div data-sc-card-details>${cardDetails(s.shotId, getItem(s.shotId), e, s.shotId === selected)}</div></div>${i < shots.length - 1 ? `<div class="sc-link"><button type="button" data-sc-cut="${i}">看衔接</button></div>` : ""}`).join("")}</div>
       ${mediaToolbarHtml()}
       <svg class="sc-cut-trail" aria-hidden="true"><polyline></polyline></svg>
-      <div class="sc-add-menu" hidden><button type="button" data-new-material="text">≡　文字节点</button><button type="button" data-new-material="image">▧　图片节点</button></div>
-      <div class="sc-pick-notice" role="status" hidden>点击画布上的文字或图片以引用 <kbd>Esc</kbd></div>
+      <div class="sc-add-menu" hidden><button type="button" data-new-material="text">≡　文字节点</button><button type="button" data-new-material="image">▧　图片节点</button><button type="button" data-sc-upload-video>▶　上传参考视频</button></div>
+      <input type="file" hidden multiple data-sc-video-files accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm">
+      <div class="sc-pick-notice" role="status" hidden>点击画布上的文字、图片或参考视频以引用 <kbd>Esc</kbd></div>
       <section class="sc-material-editor" hidden aria-label="节点编辑器"></section>
     <section class="sc-inspector" data-active-tab="prompt" aria-label="当前镜头制作">
       <div class="sc-refs">${referenceTiles(plan, activeShot, e, [])}</div>
@@ -676,7 +690,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
   let material, navigation, groups, nodeDrop, mediaToolbar, timelineInstance = null;
   let previewVideo = null;
   let previewMuted = false, resumeAfterDialog = false;
-  let closeVideoHistory;
+  let closeVideoHistory, releaseReferencePreview;
   let modalShot = "", lastFocus, drag, dialogKind = "";
   const videoMetaCache = new Map();
   const videoMetaEntries = new Map();
@@ -1099,6 +1113,20 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
   }
   material = mountMaterialNodes({root, plan, view, position, columnBounds, escape:e,
     redrawGraph:arrange, mediaResized, settingsChanged:changed,
+    bindReferencePlayback(frame, video, box) {
+      bindShotPlayer(frame, previewMuted, muted => { previewMuted = muted; });
+      if (!dialog.open) setPreview(video);
+      if (view.x === null || !viewport.clientWidth) return;
+      // Keep the playback bar reachable even when selecting a partially visible node.
+      const area = openCanvasMetrics();
+      const scale = Math.max(.08, Math.min(view.scale, area.width / box.width, Math.max(80, area.height - 90) / box.height));
+      const x = Math.max(area.left, Math.min(view.x + box.x * view.scale, area.left + area.width - box.width * scale));
+      const y = Math.max(area.top, Math.min(view.y + box.y * view.scale, area.top + area.height - 90 - box.height * scale));
+      view.x = x - box.x * scale;
+      view.y = y - box.y * scale;
+      view.scale = scale;
+      transform();
+    },
     selectionChanged: dirty => { syncSelection(); materialTools.imageTools.refreshCredits?.(); if (dirty) changed(); },
     sourceOrigin: id => {
       const column = columns.get(id);
@@ -1130,22 +1158,23 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
       transform();changed();
     }
   });
+  const shotBusy = id => getItem(id)?.status === "running"
+    || Boolean(materialTools.shotLocked ? materialTools.shotLocked(id) : materialTools.locked?.(id));
   nodeDrop = mountCanvasNodeDrop({
     viewport,
     getTarget() {
       if (dialog.open || view.deselected) return null;
       const mat = material.selectedTarget();
+      if (mat?.kind === "referenceVideo") return null;
       if (mat) {
         const matLocked = material.nodeLocked(mat.node);
         return { ...mat, disabledReason: matLocked ? "关联镜头正在生成视频，暂不可拖入素材。" : (mat.busy ? "当前节点正在处理中，请稍后再试。" : "") };
       }
       if (view.shotId && columns.has(view.shotId)) {
-        const running = getItem(view.shotId)?.status === "running"
-          || Boolean(materialTools.shotLocked ? materialTools.shotLocked(view.shotId) : materialTools.locked?.(view.shotId));
         return {
           kind: "video", shotId: view.shotId, title: "视频节点 · " + view.shotId,
           element: columns.get(view.shotId),
-          disabledReason: running ? "该镜头正在生成视频，暂不可拖入素材。" : ""
+          disabledReason: shotBusy(view.shotId) ? "该镜头正在生成视频，暂不可拖入素材。" : ""
         };
       }
       return null;
@@ -1195,7 +1224,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
     return m.top * 2 + m.height;
   }
 
-  function center(fit = false) {
+  function center(fit = false, extraBoxes = []) {
     if (!columns.has(view.shotId) || !viewport.clientWidth) return;
     const box = position(view.shotId);
     const taskSpace = columns.get(view.shotId).querySelector(".sc-task")?.offsetHeight || 0;
@@ -1204,7 +1233,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
           const p = position(id);
           return { ...p, height: Math.max(p.height, columnBottom(id) - p.y) };
         }), ...material.boxes(null)]
-      : [box];
+      : [box, ...extraBoxes];
     const left = Math.min(...boxes.map(p => p.x));
     const right = Math.max(...boxes.map(p => p.x + p.width));
     const top = Math.min(...boxes.map(p => p.y));
@@ -1281,7 +1310,8 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
     closeVideoHistory = show();
   }
   function selectedPreview() {
-    if (view.deselected || view.materialId || dialog.open) return null;
+    if (view.deselected || dialog.open) return null;
+    if (view.materialId) return material?.referencePlayer() || null;
     return columns.get(view.shotId)?.querySelector(".sc-cover video") || null;
   }
   function drawColumn(id) {
@@ -1336,12 +1366,22 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
       mediaToolbar?.dock();
     }
   }
+  let videoRefs = [], videoRefShot;
   function updateReferences() {
-    const extras = materialTools.nodeInputs(view.shotId).images.filter(i=>i.slotType);
+    const inputs = materialTools.nodeInputs(view.shotId);
+    const extras = inputs.images.filter(i=>i.slotType);
+    const overrides = getOverrides(view.shotId);
+    const nextVideos = materialTools.referenceVideos(overrides, inputs.videos);
+    if (videoRefShot === view.shotId && videoRefs.some((v, i) => v.id !== nextVideos[i]?.id)) {
+      const prompt = find("#shotVideoPromptPreview")?.value || "";
+      if (/@视频[1-9]/u.test(prompt)) materialTools.videoOrderChanged(view.shotId);
+    }
+    videoRefs = nextVideos;
+    videoRefShot = view.shotId;
     const continuityNodes = material?.continuityNodes ? material.continuityNodes(view.shotId) : [];
     const expanded = editor.classList.contains("sc-expanded");
-    const tiles = referenceTiles(plan, selected(), e, [...extras,...getOverrides(view.shotId)], {
-      continuityNodes,
+    const tiles = referenceTiles(plan, selected(), e, [...extras,...overrides], {
+      videos: videoRefs, continuityNodes,
       warnContinuity: continuityWarned,
       expanded
     });
@@ -1410,6 +1450,8 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
     if (old !== id || focus) changed();
   }
   function popup(title, html, kind) {
+    releaseReferencePreview?.();
+    releaseReferencePreview = null;
     closeVideoHistory?.();
     if (!dialog.open) {
       lastFocus = document.activeElement;
@@ -1456,6 +1498,8 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
   }
   dialog.addEventListener("close", () => {
     if (dialog.open) return;
+    releaseReferencePreview?.();
+    releaseReferencePreview = null;
     find("[data-sc-body]").replaceChildren();
     dialogKind = ""; modalShot = "";
     setPreview(selectedPreview(), false, resumeAfterDialog);
@@ -1638,6 +1682,44 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
       material.close();
       return;
     }
+    if (d.scUploadVideo !== undefined) {
+      if (isPresetLocked(editor)) return reportVideoDropError?.("镜头正在生成，完成后可添加参考视频。");
+      const input = find("[data-sc-video-files]");
+      input.dataset.shotId = view.shotId;
+      input.click();
+      return;
+    }
+    if (d.scPreviewVideo !== undefined) {
+      const index = Number(d.scPreviewVideo);
+      const asset = videoRefs[index];
+      if (!asset) return;
+      const disabled = isPresetLocked(editor) ? " disabled" : "";
+      const mentionDisabled = disabled || (activityFor(view.shotId) !== "idle" || find("#shotVideoPromptPreview").disabled ? " disabled" : "");
+      popup(`视频${index + 1} · ${asset.name}`, `<video controls playsinline class="sc-ref-player"></video><p role="status" data-ref-playback-error></p>
+        <footer><span>${Number(asset.durationSeconds).toFixed(1)} 秒</span>
+        <button type="button" data-sc-unlink-video${disabled}>移出本镜</button>
+        <button type="button" data-sc-mention-video${mentionDisabled}>插入 @视频${index + 1}</button></footer>`, "reference-video");
+      const player = dialog.querySelector("video");
+      releaseReferencePreview = mountReferencePlayer(player, asset);
+      playShotPreview(player);
+      player.dataset.assetId = asset.id;
+      return;
+    }
+    if (d.scUnlinkVideo !== undefined || d.scMentionVideo !== undefined) {
+      const id = dialog.querySelector("video")?.dataset.assetId;
+      const index = videoRefs.findIndex(asset => asset.id === id);
+      if (dialogKind !== "reference-video" || modalShot !== view.shotId || index < 0 || isPresetLocked(editor)) return;
+      dialog.close();
+      if (d.scUnlinkVideo !== undefined) return materialTools.removeVideo(id);
+      const field = find("#shotVideoPromptPreview");
+      if (!field.disabled && activityFor(view.shotId) === "idle") {
+        enterPromptEdit();
+        field.setRangeText(`@视频${index + 1} `, field.selectionStart, field.selectionEnd, "end");
+        field.dispatchEvent(new Event("input", {bubbles:true}));
+        lastFocus = field;
+      }
+      return;
+    }
     if (d.scPickVoice !== undefined) {
       root.querySelector("#shotVideoLibraryAudioButton")?.click();
       return;
@@ -1738,6 +1820,17 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
     if (ev.target.matches("#shotVideoPromptPreview")) syncPromptMeta();
   });
   root.addEventListener("change", ev => {
+    if (ev.target.matches("[data-sc-video-files]")) {
+      const input = ev.target;
+      const result = validateNodeDropFiles(input.files, "video");
+      input.value = "";
+      if (input.dataset.shotId !== view.shotId || isPresetLocked(editor)) return;
+      if (!result.ok || result.files.some(file => !file.type.startsWith("video/"))) {
+        return reportVideoDropError?.("请选择 MP4、MOV 或 WebM 参考视频。");
+      }
+      dropVideoFiles?.(result.files);
+      return;
+    }
     if (ev.target.matches("[data-sc-file]") && ev.target.files[0]) {
       const ref = currentRefs()[Number(dialog.dataset.refIndex)];
       const action = ev.target.dataset.action || "local";
@@ -1753,12 +1846,82 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
     transform();changed();
   }
   function entries() {
-    const inputs=[...material.nodes.values()].filter(n=>!n.removed).map(n=>({id:n.id,home:n.home,kind:n.type==="text"?"文字":"图片",name:materialTitle(n),image:n.asset?.dataUrl || n.slotImage,box:material.box(n),selected:view.materialId===n.id}));
-    return [...shots.map(s=>({home:s.shotId,kind:"视频",name:shotTitle(s),box:position(s.shotId),selected:view.shotId===s.shotId&&!view.deselected&&!view.materialId})),...inputs];
+    const inputs = [...material.nodes.values()].filter(n => !n.removed).map(n => ({
+      id:n.id, home:n.home, kind:n.type === "text" ? "文字" : n.type === "referenceVideo" ? "视频" : "图片",
+      name:materialTitle(n), box:material.box(n), selected:view.materialId === n.id,
+      image:n.type === "referenceVideo" ? n.asset.poster.dataUrl : n.asset?.dataUrl || n.slotImage,
+      assetKey:n.asset?.dataUrl
+    }));
+    return [...shots.map(s => {
+      const url = selectedShotVideoCandidate(getItem(s.shotId))?.outputUrl;
+      return {home:s.shotId, kind:"视频", name:shotTitle(s), box:position(s.shotId),
+        videoUrl:url?.startsWith("/generated-videos/") ? url : "", videoPoster:videoThumbCache.get(url),
+        selected:view.shotId===s.shotId && !view.deselected && !view.materialId};
+    }), ...inputs];
+  }
+  async function useCanvasAsset(entry) {
+    if (entry.id) return material.useAsset(entry.id);
+    const target = view.shotId;
+    const current = () => root.isConnected && target === view.shotId && !isPresetLocked(editor);
+    if (!entry.videoUrl || !current()) return;
+    try {
+      // Snapshot this specific cut. Later candidate changes must not replace the reference.
+      const response = await fetch(entry.videoUrl);
+      if (!response.ok) throw new Error(`读取 ${entry.home} 成片失败（${response.status}）。`);
+      if (Number(response.headers.get("content-length")) > ALL_REFERENCE_MAX_VIDEO_BYTES) {
+        await response.body?.cancel();
+        throw new Error("单段参考视频不得超过 50MB。");
+      }
+      const blob = await response.blob();
+      if (!current()) return;
+      if (selectedShotVideoCandidate(getItem(entry.home))?.outputUrl !== entry.videoUrl) {
+        throw new Error("来源镜头已切换成片，请重新选择。");
+      }
+      const name = cleanVideoUrl(entry.videoUrl).split("?")[0].split("/").pop();
+      await dropVideoFiles([new File([blob], name, {type:blob.type})]);
+    } catch (error) {
+      if (current()) reportVideoDropError?.(error.message);
+    }
   }
   groups=mountCanvasGroups({root,view,entries,changed,clearSingle:()=>material.close(),
     editSingle:id=>material.nodes.has(id)?material.selectNode(material.nodes.get(id)):select(id,false)});
-  navigation=mountCanvasNavigation({root,view,viewport,entries,moveTo,escape:e,useAsset:material.useAsset,
+  const clipboardEnabled = () => root.isConnected && !root.closest("[hidden]") && !view.layoutPreview
+    && !dialog.open && timelineHost.hidden && columns.has(view.shotId);
+  const disposeClipboard = mountCanvasClipboard(root, {
+    enabled:clipboardEnabled, copyNode:material.copyNode, pasteNode:material.pasteNode,
+    reportError:reportVideoDropError,
+    async pasteFiles(files) {
+      const {shotId, materialId, deselected} = view;
+      const connect = !materialId && !deselected;
+      const checkTarget = () => {
+        if (view.shotId !== shotId || view.materialId !== materialId || view.deselected !== deselected) {
+          throw Error("粘贴时选择已改变，请在目标位置重新粘贴。");
+        }
+        if (connect && shotBusy(shotId)) throw Error("该镜头正在生成视频，请点画布空白处粘贴为独立节点。");
+      };
+      checkTarget();
+      const assets = await readPastedMaterials(files, materialTools);
+      if (!clipboardEnabled()) return;
+      checkTarget();
+      if (connect) materialTools.checkPastedReferences(shotId, assets);
+      groups.clear();
+      if (materialId) material.close();
+      const boxes = material.addPasted(shotId, assets, connect);
+      if (!boxes.length) return;
+      if (connect) {
+        center(false, boxes);
+        changed();
+      } else {
+        const width = Math.max(...boxes.map(b => b.x + b.width)) - boxes[0].x;
+        const height = Math.max(...boxes.map(b => b.y + b.height)) - boxes[0].y;
+        const open = openCanvasMetrics();
+        view.scale = Math.max(.08, Math.min(view.scale, open.width / width, open.height / height));
+        moveTo(boxes[0].x + width / 2, boxes[0].y + height / 2);
+      }
+      viewport.focus({preventScroll:true});
+    }
+  });
+  navigation=mountCanvasNavigation({root,view,viewport,entries,moveTo,escape:e,useAsset:useCanvasAsset,
     focusNode(entry){
       groups.clear();
       if(entry.id)material.selectNode(material.nodes.get(entry.id));else select(entry.home,false);
@@ -1767,7 +1930,7 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
       moveTo(b.x+b.width/2,b.y+b.height/2);
     },
     setScale:n=>{zoom(n/view.scale);changed();},zoom:n=>{zoom(n);changed();},fit:()=>{center(true);changed();},
-    help:()=>popup("画布快捷键",'<dl class="sc-key-list"><dt>新建节点</dt><dd>双击空白处</dd><dt>平移</dt><dd>空格 + 拖动 / 鼠标中键</dd><dt>缩放</dt><dd>⌘ / Ctrl + 滚轮或加减号</dd><dt>适合屏幕</dt><dd>⌘ / Ctrl + 0</dd><dt>框选节点</dt><dd>空白处左键拖动；按住 Shift 可追加点选或框选</dd><dt>整理画布</dt><dd>右键单击空白处</dd><dt>成组 / 解组</dt><dd>⌘ / Ctrl + G / ⇧ G</dd><dt>编辑组内节点</dt><dd>双击节点</dd><dt>复制素材</dt><dd>⌘ / Ctrl + C、V 或 D</dd><dt>删除选中素材节点</dt><dd>Delete / Backspace</dd><dt>划断素材连线</dt><dd>Option / Alt + 右键拖动</dd><dt>取消选中</dt><dd>Esc 或单击空白处</dd></dl>',"help")
+    help:()=>popup("画布快捷键",'<dl class="sc-key-list"><dt>新建节点</dt><dd>双击空白处</dd><dt>平移</dt><dd>空格 + 拖动 / 鼠标中键</dd><dt>缩放</dt><dd>⌘ / Ctrl + 滚轮或加减号</dd><dt>适合屏幕</dt><dd>⌘ / Ctrl + 0</dd><dt>框选节点</dt><dd>空白处左键拖动；按住 Shift 可追加点选或框选</dd><dt>整理画布</dt><dd>右键单击空白处</dd><dt>成组 / 解组</dt><dd>⌘ / Ctrl + G / ⇧ G</dd><dt>编辑组内节点</dt><dd>双击节点</dd><dt>粘贴为节点</dt><dd>⌘ / Ctrl + V 粘贴图片、视频或文字，选中镜头时自动连线</dd><dt>复制素材</dt><dd>⌘ / Ctrl + C、V 或 D</dd><dt>删除选中素材节点</dt><dd>Delete / Backspace</dd><dt>划断素材连线</dt><dd>Option / Alt + 右键拖动</dd><dt>取消选中</dt><dd>Esc 或单击空白处</dd></dl>',"help")
   });
   let suppressClick = false;
   const touches=new Map();
@@ -1972,7 +2135,15 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
       if (count) { continuityWarned = false; updateReferences(); }
       return count;
     },
-    dispose: () => {closeVideoHistory?.(); restoreDockedModalControls(); stopReviewScanTimer(); if (reviewFlashTimer) clearTimeout(reviewFlashTimer); particleWaves.dispose(); timelineInstance?.dispose(); mediaToolbar?.dispose?.(); setPreview(null); endLayoutPreview(false); observer.disconnect(); editorResize.disconnect(); navigation.dispose(); nodeDrop?.dispose(); material.dispose(); window.removeEventListener("keyup",spaceUp);window.removeEventListener("blur",spaceUp);}, refreshImageParameters: material.refreshParameters, refreshMaterials: material.render, refreshJobs: material.refreshJobs, imagePending:material.imagePending,
+    dispose: () => {disposeClipboard(); releaseReferencePreview?.(); closeVideoHistory?.(); restoreDockedModalControls(); stopReviewScanTimer(); if (reviewFlashTimer) clearTimeout(reviewFlashTimer); particleWaves.dispose(); timelineInstance?.dispose(); mediaToolbar?.dispose?.(); setPreview(null); endLayoutPreview(false); observer.disconnect(); editorResize.disconnect(); navigation.dispose(); nodeDrop?.dispose(); material.dispose(); window.removeEventListener("keyup",spaceUp);window.removeEventListener("blur",spaceUp);}, refreshImageParameters: material.refreshParameters, refreshMaterials: material.render, refreshJobs: material.refreshJobs, imagePending:material.imagePending,
+    insertReferenceVideos(id, assets) {
+      const boxes = material.addReferenceVideos(id, assets);
+      if (id === view.shotId && boxes.length) {
+        if (view.materialId || view.deselected) material.close(true);
+        center(false, boxes);
+        changed();
+      }
+    },
     insertShotImage(id, asset) {
       const preferLeft = Boolean(asset?.tailFrameSource?.shotId);
       const node = material.addImages(id, [asset], position(id), 1, { connectToShot: true, preferLeft });
