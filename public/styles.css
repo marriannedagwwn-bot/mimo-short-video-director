@@ -931,6 +931,9 @@ body.story-source-mode .not-story-source { display: none !important; }
 .story-entry-panel > #storySourceField { flex: 1; display: flex; flex-direction: column; }
 .story-entry-panel textarea { flex: 1; min-height: 220px; line-height: 1.75; }
 #storySourceCounter.over-limit { color: var(--danger); font-weight: 700; }
+.story-style-bible-toggle { display: inline-flex; align-items: center; gap: 7px; margin: 10px 0 0; font-size: var(--fs-xs); line-height: 1.5; color: var(--ink); cursor: pointer; user-select: none; }
+.story-style-bible-toggle input { width: 15px; height: 15px; margin: 0; accent-color: var(--ink); cursor: pointer; flex-shrink: 0; }
+.story-style-bible-toggle.hidden { display: none; }
 .story-entry-hint { margin: 8px 0 0; font-size: var(--fs-xs); line-height: 1.6; color: var(--muted); }
 .story-dialogue-check { padding: 18px 22px; }
 .story-dialogue-check h3 { margin: 0 0 8px; font-size: 15px; }

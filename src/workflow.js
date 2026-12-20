@@ -154,6 +154,8 @@ import {
   DIRECTOR_V7_PROVIDER,
   DIRECTOR_V7_UI_MODEL,
   buildDirectorV7LibraryBundle,
+  buildRecentMotifCooldownPrompt,
+  lintDirectorV7ConceptRedlines,
   lintDirectorV7Script
 } from "./director-v7-client.js";
 import { claudeThinkingOffProblem } from "./claude-client.js";
@@ -970,7 +972,28 @@ export class WorkflowService {
     const context = this.storyLibraryContext(series, turn, request, control, { mode: "turn" });
     const schema = withMemeUses(directorPlanTurnModelSchema(), context?.memeCandidates);
     const links = context ? await memeLinks(authorTexts(turn)) : [];
-    let prompt = directorPlanTurnPrompt(turn);
+    const turnRecentTopics = context?.series && this.directorPlanLibrary
+      ? this.directorPlanLibrary.recentTopicHistory(context.series, 16)
+      : [];
+    const turnAuthorizedContext = [
+      turn.userInput?.freeText || "",
+      ...(turn.userInput?.answers || []).map((a) => a.text || a.selectedLabel || ""),
+      turn.planState?.workingTitle || "",
+      turn.planState?.premise || "",
+      ...(turn.planState?.openingPremises || []),
+      ...(turn.planState?.confirmed || []).map((c) => c?.statement || ""),
+      ...(turn.planState?.beatPreview || []).map((b) => b?.summary || ""),
+      ...(turn.planState?.lockedDialogue || []),
+      turn.creatorContext?.constraints || ""
+    ].filter(Boolean).join("\n");
+    const turnCooldownPrompt = turnRecentTopics.length
+      ? buildRecentMotifCooldownPrompt({
+          recentTopics: turnRecentTopics,
+          direction: turnAuthorizedContext,
+          recentWindow: 8
+        })
+      : "";
+    let prompt = directorPlanTurnPrompt(turn) + (turnCooldownPrompt ? `\n\n${turnCooldownPrompt}` : "");
     if (context) {
       schema.properties.librarySuggestions = librarySuggestionsSchema;
       schema.required.push("librarySuggestions");
@@ -991,9 +1014,36 @@ export class WorkflowService {
           allowModifyExisting,
           decisionSource: inferTurnDecisionSource(turn.userInput)
         };
-        if (!context) return ensureDirectorPlanTurnContract(candidate, options);
-        const { librarySuggestions, memeUses, ...base } = candidate || {};
-        const result = ensureDirectorPlanTurnContract(base, options);
+        const result = !context
+          ? ensureDirectorPlanTurnContract(candidate, options)
+          : ensureDirectorPlanTurnContract((() => {
+              const { librarySuggestions: _ls, memeUses: _mu, ...rest } = candidate || {};
+              return rest;
+            })(), options);
+        if (turnRecentTopics.length) {
+          const patch = result.planPatch || {};
+          const turnDraftProbe = [
+            patch.setPremise || "",
+            ...(patch.setOpeningPremises || []),
+            ...(patch.addConfirmed || []).map((c) => c.statement || ""),
+            ...(patch.setBeatPreview || []).map((b) => b.summary || "")
+          ].filter(Boolean).join("\n");
+          const turnBeats = patch.setBeatPreview || [];
+          const conceptIssues = lintDirectorV7ConceptRedlines({
+            text: turnDraftProbe,
+            endingText: turnBeats.length ? (turnBeats[turnBeats.length - 1]?.summary || "") : "",
+            title: patch.setWorkingTitle || turn.planState?.workingTitle || "",
+            authorizedText: turnAuthorizedContext,
+            recentTopics: turnRecentTopics,
+            path: "/planPatch/setBeatPreview",
+            subjectLabel: "本轮共创策划单"
+          });
+          if (conceptIssues.length) {
+            throw new OutputContractError("共创策划单触发近期特征梗冷却或喜剧红线", conceptIssues);
+          }
+        }
+        if (!context) return result;
+        const { librarySuggestions, memeUses } = candidate || {};
         const uses = usedMemeRefs(memeUses, context.memeCandidates, turnMemePassages(result));
         return { ...result, libraryRefs: [...context.refs, ...uses], suggestions: validateSuggestions(librarySuggestions, turn, links) };
       },
@@ -1127,6 +1177,13 @@ export class WorkflowService {
       ...(topicsInput.excludeTitles || []),
       ...(!topicsInput.direction ? recentTopics.slice(0, 16).map((item) => item.title) : [])
     ])];
+    const nonV7MotifCooldown = recentTopics.length
+      ? buildRecentMotifCooldownPrompt({
+          recentTopics,
+          direction: topicsInput.direction || "",
+          recentWindow: 8
+        })
+      : "";
     const prompt = directorPlanTopicsPrompt({
       ...topicsInput,
       hasStyleBible,
@@ -1136,7 +1193,7 @@ export class WorkflowService {
       ensembleNames,
       tuningScripts,
       comedyPrototypes: activePrototypes
-    }) + (topicsCtx?.prompt || "");
+    }) + (nonV7MotifCooldown ? `\n\n${nonV7MotifCooldown}` : "") + (topicsCtx?.prompt || "");
     const { data, metadata } = await this._runStoryPlannerJson({
       input: request,
       systemPrompt: DIRECTOR_PLAN_TOPICS_SYSTEM_PROMPT,
@@ -1146,11 +1203,37 @@ export class WorkflowService {
         name: DIRECTOR_PLAN_TOPICS_MODEL_SCHEMA_NAME,
         schema: directorPlanTopicsModelSchema()
       },
-      validate: (candidate) => ensureDirectorPlanTopicsContract(candidate, {
-        excludeTitles: mergedExcludeTitles,
-        expectedCount: topicsInput.count,
-        validEngines: validEngineCandidates
-      }),
+      validate: (candidate) => {
+        const checked = ensureDirectorPlanTopicsContract(candidate, {
+          excludeTitles: mergedExcludeTitles,
+          expectedCount: topicsInput.count,
+          validEngines: validEngineCandidates
+        });
+        if (recentTopics.length) {
+          const collected = [];
+          const conceptIssues = [];
+          for (const item of checked.topics || []) {
+            const probe = `${item.tagline || ""} ${item.openingHook || ""} ${item.coreConflict || ""} ${item.escalationSecond || ""} ${item.visualPeakMoment || ""} ${item.delayedColdGag || ""}`;
+            conceptIssues.push(
+              ...lintDirectorV7ConceptRedlines({
+                text: probe,
+                endingText: `${item.endingTwist || ""} ${item.codaPunch || ""}`.trim(),
+                title: item.title || "",
+                authorizedText: `${topicsInput.direction || ""} ${topicsInput.creatorContext?.constraints || ""}`,
+                recentTopics,
+                collectedTopics: collected,
+                path: "/topics",
+                subjectLabel: "选题"
+              })
+            );
+            collected.push(item);
+          }
+          if (conceptIssues.length) {
+            throw new OutputContractError("选题列表触发近期特征梗冷却或喜剧红线", conceptIssues);
+          }
+        }
+        return checked;
+      },
       mockResult: () => mockDirectorPlanTopics(topicsInput)
     });
 
@@ -1446,7 +1529,8 @@ export class WorkflowService {
                   const { issues } = lintDirectorV7Script(result.storyText, {
                     libraryBundle,
                     creatorContext: draftInput.creatorContext,
-                    planState: draftInput.planState
+                    planState: draftInput.planState,
+                    title: result.title
                   });
                   if (issues.length) {
                     throw new OutputContractError("导演局部精修触碰角色设定或分场红线", issues);
@@ -1523,7 +1607,8 @@ export class WorkflowService {
                 const { issues } = lintDirectorV7Script(result.storyText, {
                   libraryBundle,
                   creatorContext: draftInput.creatorContext,
-                  planState: draftInput.planState
+                  planState: draftInput.planState,
+                  title: result.title
                 });
                 if (issues.length) {
                   throw new OutputContractError("导演局部精修触碰角色设定或分场红线", issues);
@@ -1636,7 +1721,8 @@ export class WorkflowService {
                 libraryBundle,
                 creatorContext: draftInput.creatorContext,
                 planState: draftInput.planState,
-                blueprintText: v7Result.blueprintText || ""
+                blueprintText: v7Result.blueprintText || "",
+                title: result.title
               });
               if (issues.length) {
                 throw new OutputContractError("导演终审精修触碰角色设定或分场红线", issues);

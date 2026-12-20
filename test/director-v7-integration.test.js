@@ -2769,3 +2769,712 @@ test("Stage-1/2 死锁回归：回放 plan-531c56ec140d4229 原始失败样本�
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("V4 魔丸本体灵魂接入回归：跨班底引擎净选防本班底旧片自喂换皮、单引擎池无损回退、以及张三李四替换必死与去伪科幻硬护栏", async () => {
+  const {
+    buildV7StoryEnginesSection,
+    engineTouchesCast,
+    prioritizeCrossCastStoryEngines
+  } = await import("../src/director-plan-story-engines.js");
+  const { PURE_COMEDY_STANDARD } = await import("../src/director-plan-comedy-engines.js");
+  const { DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT } = await import("../src/director-plan-prompts.js");
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "director-v7-mowan-v4-"));
+  const library = seedStarRailLibrary(tmpDir);
+  try {
+    // 1) 内置 36 引擎池下，星铁系列抽出的候选引擎必须 100% 优先选用不与已建卡角色及别名重合的跨班底干净引擎
+    const bundle = buildDirectorV7LibraryBundle({
+      library,
+      series: "星铁",
+      creatorContext: { fixedCharacter: "", vertical: "星铁日常轻喜剧" },
+      topicCount: 2
+    });
+    const hsrCastNames = [...bundle.aliasToCanonical.keys()];
+    assert.ok(bundle.storyEngines.length >= 4);
+    for (const eng of bundle.storyEngines) {
+      assert.equal(
+        engineTouchesCast(eng, { characterNames: hsrCastNames }),
+        false,
+        `Engine ${eng.id} (${eng.engineName}) touches HSR cast and should yield to cross-cast clean engines`
+      );
+    }
+
+    // 2) 合法反例：当引擎池仅剩 1 张与当前班底有词面重合的用户自定义引擎时，必须无损保留不丢空
+    const singleOverlap = [
+      {
+        id: "eng-custom-hsr",
+        engineName: "自定义猎手引擎",
+        category: "测试",
+        coreHumanMisalignment: "测试错位",
+        infoGapPattern: "测试信息差",
+        antiCopyGuard: {
+          bannedDomains: ["银狼打游戏", "抢客厅遥控器"],
+          bannedEventMechanics: ["砸碎掌机", "倒计时机关"],
+          bannedSurfaceWords: ["银狼", "点刀哥"]
+        }
+      }
+    ];
+    const fallbackPrioritized = prioritizeCrossCastStoryEngines(singleOverlap, { characterNames: hsrCastNames });
+    assert.equal(fallbackPrioritized.length, 1);
+    const enginesSection = buildV7StoryEnginesSection(fallbackPrioritized, {
+      count: 2,
+      characterNames: hsrCastNames
+    });
+    assert.match(enginesSection, /张三李四替换必死测试/u);
+    assert.match(enginesSection, /avoidEventMechanics/u);
+    assert.doesNotMatch(enginesSection, /银狼打游戏/u, "Character-tainted bannedDomain must be sanitized out");
+    assert.match(enginesSection, /抢客厅遥控器/u, "Clean bannedDomain must be preserved");
+    assert.match(enginesSection, /倒计时机关/u, "Clean bannedEventMechanic must be preserved");
+
+    // 3) 校验 Hybrid Stage-1 / 纯 Gemini / 终审提示词均同步落实 V4 魔丸本体铁律
+    const captured = [];
+    const mockGemini = {
+      async generateJson(opts) {
+        captured.push(opts);
+        return {
+          blueprints: [
+            {
+              title: "刃：这针扎偏了，重来",
+              mechanism: "星拿玩具医疗箱给刃看病下重手，刃触发丰饶不死自愈绿光满血坐起反把银狼拉下水陪诊",
+              openingHook: "星举着塑料听诊器蹲在沙发边，刃面无表情伸出胳膊",
+              fourBeats: [
+                "1. 起手／0-20秒：银狼哄星去给二舅体检换自己清静打日常",
+                "2. 升级／20-45秒：星搬来巨型拔罐器与玩具锤一通直球猛操作，刃倒地冒出丰饶自愈小绿花满血坐起",
+                "3. 破防／45-68秒：刃面不改色夸手艺好，单手把看戏的银狼按上诊疗垫",
+                "4. 收网／68-85秒：星高举十个玩具听诊吸盘往银狼背上贴"
+              ],
+              endingFreeze: "银狼趴在沙发垫上生无可恋，刃端茶冷脸点评一句她肩周炎重定格"
+            },
+            {
+              title: "星：垃圾桶里真的有金色传说",
+              mechanism: "星翻新买的大号分类垃圾桶翻出银狼私藏的限量点心券，卡芙卡微笑截胡请全屋吃下午茶",
+              openingHook: "星整个人倒栽进客厅崭新的银色脚踏桶里，小脚丫在桶外晃悠",
+              fourBeats: [
+                "1. 起手／0-20秒：银狼刚把甜品免单券贴在全新空桶内壁自诩灯下黑最安全",
+                "2. 升级／20-45秒：星路过触发开拓者翻桶本能，一头扎进空桶摸出烫金信封",
+                "3. 破防／45-68秒：星高举信封冲卡芙卡炫耀翻出金色传说，银狼飞扑堵嘴晚了半拍",
+                "4. 收网／68-85秒：卡芙卡微笑接过免单券夸阿狼孝顺请全屋喝茶"
+              ],
+              endingFreeze: "星捧着大号草莓杯开心晃脚丫，银狼对着空桶桶盖呆滞定格"
+            }
+          ]
+        };
+      }
+    };
+    const workflow = new WorkflowService({
+      clients: {
+        Gemini: mockGemini,
+        DirectorV7: new DirectorV7Client({ model: DIRECTOR_V7_HYBRID_MODEL })
+      },
+      directorPlanLibrary: library,
+      stageDefaults: {
+        storyPlanner: { provider: DIRECTOR_V7_PROVIDER, model: DIRECTOR_V7_HYBRID_MODEL, maxCompletionTokens: 16384 }
+      }
+    });
+    await workflow.createDirectorPlanTopics({
+      series: "星铁",
+      count: 2,
+      enableTopicReview: false,
+      creatorContext: { fixedCharacter: "", vertical: "星铁日常轻喜剧" }
+    });
+    assert.equal(captured.length, 1);
+    assert.match(captured[0].systemPrompt, /张三李四替换必死测试/u);
+    assert.match(captured[0].systemPrompt, /全息代码改物理重力/u);
+    assert.match(captured[0].systemPrompt, /压碎\/摔烂游戏机/u);
+    assert.doesNotMatch(captured[0].systemPrompt, /丰饶不死自愈复活|发条齿轮人偶/u, "Global prompt must not bias specific series gags");
+    assert.match(captured[0].prompt, /3 秒秒懂 \+ 张三李四替换必死测试/u);
+    assert.match(PURE_COMEDY_STANDARD, /张三李四替换必死测试/u);
+    assert.match(DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT, /全息代码改物理重力/u);
+    assert.match(DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT, /实现一户一壶/u);
+
+    // 4) 校验 Stage-2 作用域裁剪剥离仅限 Stage-1 发散用的「多元喜剧切口轮换库」，且唯一可推导的已登记角色裸台词行不漏检
+    await library.save({
+      series: "星铁",
+      kind: "character",
+      subject: "刃",
+      facet: "多元喜剧切口轮换库",
+      detail: "①古风杀手职业病；②猫奴双标；③丰饶体质低频测试锚点",
+      overwrite: true
+    });
+    const refreshedBundle = buildDirectorV7LibraryBundle({ library, series: "星铁" });
+    assert.match(refreshedBundle.authorityBlock, /丰饶体质低频测试锚点/u, "Stage-1 full bundle must include rotation menu");
+    const stage2Scoped = buildStage2ScopedAuthorityBlock(refreshedBundle, {
+      activeBlueprint: "刃与银狼在客厅斗嘴",
+      workingTitle: "刃：测试"
+    });
+    assert.doesNotMatch(stage2Scoped, /丰饶体质低频测试锚点/u, "Stage-2 scoped block must stay compact within 6144 SFT window");
+
+    const bareDlgParsed = parseDirectorV7Screenplay(
+      "**1　内　客厅　日　（0–20 秒）**\n\n刃抱猫坐着。\n\n刃：没胖。\n＞ 阿狼：「胡说八道！」\n特写：电子秤屏幕闪烁。",
+      { aliasToCanonical: refreshedBundle.aliasToCanonical, targetDurationSeconds: 20 }
+    );
+    assert.deepEqual(bareDlgParsed.dialogueLines, [
+      { speaker: "刃", line: "没胖。" },
+      { speaker: "银狼", line: "「胡说八道！」" }
+    ]);
+    assert.match(bareDlgParsed.storyText, /特写：电子秤屏幕闪烁。/u, "Non-character colons must remain action lines");
+
+    // 5) 回放真实线上 #281 -> #282「丰饶自愈连发 + 砍一刀叠塞丰饶试毒」失败样本，并校验作者显式点名豁免与全新切口合法反例
+    const { buildRecentMotifCooldownPrompt } = await import("../src/director-v7-client.js");
+    const realHistory281 = [
+      {
+        title: "银狼：这金光凭什么是灰色的？",
+        tagline:
+          "银狼抽卡连歪急需蹭欧气改命，把刃头顶被重物砸出丰饶自愈绿光的画面误判成神级出货特效，联手星偷袭刃想蹭一发十连，而钻废纸箱寻宝的星却被金光追着喂嘴里。"
+      }
+    ];
+    const cooldownPrompt = buildRecentMotifCooldownPrompt({ recentTopics: realHistory281, direction: "" });
+    assert.match(cooldownPrompt, /丰饶不死\/自愈复活冒绿光绿花/u);
+    assert.match(cooldownPrompt, /抽卡歪小保底\/氪648玄学/u);
+    assert.match(cooldownPrompt, /翻垃圾桶\/钻废纸箱寻宝/u);
+
+    const replay282Issues = lintDirectorV7TopicCandidate(
+      {
+        title: "刃：把号交出来，我替你砍",
+        tagline:
+          "银狼赖床喊刃去书房平板帮忙砍一刀清体力，仙舟古风剑客脑回路的刃误当成江湖除魔暗语，带星与芝麻酥对平板展开物理除魔与丰饶自愈试毒。"
+      },
+      {
+        recentTopics: realHistory281,
+        libraryBundle: refreshedBundle,
+        creatorContext: { fixedCharacter: "" }
+      }
+    );
+    const replay282Codes = replay282Issues.map((i) => i.code);
+    assert.ok(replay282Codes.includes("DIRECTOR_V7_TOPIC_MOTIF_COOLDOWN"), `Expected motif cooldown hit, got ${replay282Codes}`);
+    assert.ok(
+      replay282Codes.includes("DIRECTOR_V7_TOPIC_DOUBLE_GIMMICK_STUFFING"),
+      `Expected double gimmick stuffing hit, got ${replay282Codes}`
+    );
+
+    // 合法反例 A：作者在 direction 明确点名要写「丰饶自愈复活」时，尊重作者主权不触发冷却拦截
+    const explicitAuthorIssues = lintDirectorV7TopicCandidate(
+      {
+        title: "刃：这点小伤，死不了",
+        tagline: "刃被星的玩具锤砸出丰饶自愈绿光淡定坐起"
+      },
+      {
+        recentTopics: realHistory281,
+        libraryBundle: refreshedBundle,
+        creatorContext: { fixedCharacter: "刃" },
+        direction: "专门写一集刃触发丰饶自愈绿光的搞笑日常"
+      }
+    );
+    assert.deepEqual(explicitAuthorIssues, []);
+
+    // 合法反例 B：切换到刃的「杀手职业病毁尸灭迹 / 男妈妈粗线条家务」全新切口时，100% 零误报通过
+    const freshBladeAngleIssues = lintDirectorV7TopicCandidate(
+      {
+        title: "刃：这滩红印，处理干净了",
+        tagline: "星偷喝树莓汁洒满白地毯怕被妈妈发现，求助二舅刃帮忙擦地，结果杀手职业病发作的刃直接按毁尸灭迹标准把整块地毯卷走藏进阳台柜"
+      },
+      {
+        recentTopics: realHistory281,
+        libraryBundle: refreshedBundle,
+        creatorContext: { fixedCharacter: "" }
+      }
+    );
+    assert.deepEqual(freshBladeAngleIssues, []);
+  } finally {
+    library.db?.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("回放 plan-397a5a9344f74883 四大降质病灶：卸除内置引擎多槽缝合、拦截死物说话人与伪逻辑搭桥、本机 8081 混合模式 Stage-2 直走云端 Gemini 4 冷面直出", async () => {
+  const { buildV7StoryEnginesSection } = await import("../src/director-plan-story-engines.js");
+  const { DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT } = await import("../src/director-plan-prompts.js");
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "director-v7-golden4-alignment-"));
+  const library = seedStarRailLibrary(tmpDir);
+  try {
+    const bundle = buildDirectorV7LibraryBundle({ library, series: "星铁" });
+
+    // 1) 内置 seed 引擎剥离 roleDynamics / infoGapPattern 多槽位束缚并优先推荐 engineId 留空；用户自定义引擎（isSeed=false）保留完整槽位
+    const seedSection = buildV7StoryEnginesSection(
+      [
+        {
+          id: "seed-engine-14",
+          isSeed: true,
+          engineName: "外行跨界代管翻车",
+          category: "跨界错位",
+          coreHumanMisalignment: "外行按字面脑回路接管内行事务",
+          roleSlotTraits: { A: "自信代班者", B: "专业物主", C: "失控载体" },
+          infoGapPattern: "A自信接管->瞎操作->越补救越荒唐",
+          rhythmBudget: { idealScenes: "3-4场" }
+        }
+      ],
+      { count: 2, characterNames: bundle.characterNames }
+    );
+    assert.match(seedSection, /自由直球构思优先（默认推荐跳过引擎，engineId 与 engineName 直接填 ""）/u);
+    assert.doesNotMatch(seedSection, /"roleDynamics"/u, "Seed engines must not inject 3-role slot templates");
+    assert.doesNotMatch(seedSection, /"infoGapPattern"/u, "Seed engines must not inject multi-beat sitcom plot formulas");
+
+    const customSection = buildV7StoryEnginesSection(
+      [
+        {
+          id: "custom-engine-01",
+          isSeed: false,
+          engineName: "用户自建双人互坑",
+          category: "自定义",
+          coreHumanMisalignment: "两人互相甩锅",
+          roleSlotTraits: { A: "甩锅者", B: "接盘反杀者" },
+          infoGapPattern: "甩锅反被将计就计"
+        }
+      ],
+      { count: 1, characterNames: bundle.characterNames }
+    );
+    assert.match(customSection, /"roleDynamics"/u, "User-created non-seed engines keep custom roleDynamics");
+    assert.match(customSection, /"infoGapPattern"/u, "User-created non-seed engines keep custom infoGapPattern");
+
+    // 2) 回放 plan-397a5a9344f74883 选题伪逻辑搭桥与设备弹窗说话人拦截
+    const frankensteinTopicIssues = lintDirectorV7TopicCandidate(
+      {
+        title: "刃：把号交出来，我替你砍",
+        tagline: "刃拔下没插电的充电线贴在手腕上试图吸出平板妖毒，平板提示：助力成功！"
+      },
+      {
+        recentTopics: [],
+        libraryBundle: bundle,
+        creatorContext: { fixedCharacter: "" }
+      }
+    );
+    const topicCodes = frankensteinTopicIssues.map((i) => i.code);
+    assert.ok(topicCodes.includes("DIRECTOR_V7_TOPIC_INANIMATE_SPEAKER"), `Expected inanimate speaker ban, got ${topicCodes}`);
+    assert.ok(
+      topicCodes.includes("DIRECTOR_V7_TOPIC_PSEUDO_LOGIC_STITCHING"),
+      `Expected pseudo-logic stitching ban, got ${topicCodes}`
+    );
+
+    const blandChoreTopicIssues = lintDirectorV7TopicCandidate(
+      {
+        title: "流萤：阿星，虫子真的跑了吗",
+        tagline: "星偷吃蜂蜜小蛋糕骗流萤有虫子",
+        endingTwist: "卡芙卡微笑着把刷碗海绵递到星面前罚去把盘子刷干净"
+      },
+      {
+        recentTopics: [],
+        libraryBundle: bundle,
+        creatorContext: { fixedCharacter: "" }
+      }
+    );
+    assert.ok(
+      blandChoreTopicIssues.some((i) => i.code === "DIRECTOR_V7_TOPIC_BLAND_CHORE_ENDING"),
+      `Expected bland chore punishment ending ban, got ${blandChoreTopicIssues.map((i) => i.code)}`
+    );
+
+    // 3) 回放 plan-397a5a9344f74883 剧本正文 `> 平板提示：助力成功！` 死物说话人 + 未建卡路人 + 终审偷加嘴角蛋糕屑拦截，以及四篇金标风格合法反例放行
+    const cleanGoldenScreenplay = `**1　内　星核猎手客厅　日　（0–24 秒）**
+客厅茶几上摆着一盘烤得漆黑冒绿烟的暗黑曲奇。银狼捏着鼻子退到沙发后，伸手把刚路过的刃按在茶几前。
+星趴在沙发靠背上探出半个脑袋，眨眼盯着那盘黑炭曲奇。
+> 银狼：刀哥，星亲手烤的孝心饼干，你先尝第一口。
+> 星：小姨烤焦的！不是我！
+
+**2　内　星核猎手客厅　日　（24–54 秒）**
+刃低头看了一眼黑炭曲奇，面无表情拿起最大的一块塞进嘴里咔嚓咬碎。
+下一秒刃直挺挺向后仰倒在地毯上，头顶啪地爆出三朵清脆的翠绿光花，双手交叠在胸前安详闭眼。银狼吓得手里的掌机滑进沙发缝，弯腰伸指头去探刃的鼻息。
+> 银狼：喂，刀哥，一块焦饼干不至于吧？
+> 星：二舅冒绿花啦！
+
+**3　内　星核猎手客厅　日　（54–80 秒）**
+三秒刚过，刃头顶绿光一收，上半身像弹簧板一样直挺挺90度坐起，面不改色把整盘黑炭曲奇直接端起来塞进银狼怀里，转头按住星的肩膀。
+> 刃：太好吃了。剩下的全留给你们小姨，一口都别跟她抢。
+> 星：好，盯紧小姨全部吃完！
+银狼捧着整盘冒绿烟的黑炭曲奇僵在原地，星搬来小板凳坐在她正对面双手托腮死死盯住，干脆切黑。`;
+
+    const brokenPopupScreenplay = cleanGoldenScreenplay.replace(
+      "> 星：二舅冒绿花啦！",
+      "星嘴角沾着一粒金黄蛋糕屑。\n> 平板提示：助力成功！\n> 路人甲：快看那边！"
+    );
+    const popupLint = lintDirectorV7Script(brokenPopupScreenplay, {
+      libraryBundle: bundle,
+      creatorContext: { fixedCharacter: "" }
+    });
+    const popupCodes = popupLint.issues.map((i) => i.code);
+    assert.ok(popupCodes.includes("DIRECTOR_V7_INANIMATE_SPEAKER_OOC"), `Expected inanimate speaker OOC, got ${popupCodes}`);
+    assert.ok(popupCodes.includes("DIRECTOR_V7_UNREGISTERED_SPEAKER_OOC"), `Expected unregistered speaker OOC, got ${popupCodes}`);
+    assert.ok(popupCodes.includes("DIRECTOR_V7_MOUTH_CRUMB_STAIN_OOC"), `Expected mouth crumb stain OOC, got ${popupCodes}`);
+
+    const cleanLint = lintDirectorV7Script(cleanGoldenScreenplay, {
+      libraryBundle: bundle,
+      creatorContext: { fixedCharacter: "" }
+    });
+    assert.deepEqual(cleanLint.issues, [], "Clean Golden-4 style deadpan screenplay must pass with 0 lint issues");
+
+    // 4) 本机 127.0.0.1:8081 混合模式下，Stage-2 直走云端 Gemini 4 text/plain 冷面直出（零本地 llama-server 拉起），且自动拦截重试死物说话人
+    let localSpawnCount = 0;
+    const stage2GeminiCalls = [];
+    const mockGemini = {
+      config: {
+        model: "gemini-4-neon",
+        thinkingLevel: "low",
+        stages: {
+          storyPlanner: { model: "gemini-4-argon", thinkingLevel: "low" },
+          storyPlannerReview: { model: "gemini-4-argon", thinkingLevel: "low" }
+        }
+      },
+      async requestCompletion(opts) {
+        stage2GeminiCalls.push(opts);
+        return {
+          content: stage2GeminiCalls.length === 1 ? brokenPopupScreenplay : cleanGoldenScreenplay,
+          finishReason: "stop",
+          usage: { promptTokens: 300, completionTokens: 420, totalTokens: 720 }
+        };
+      },
+      async generateJson() {
+        throw new Error("Stage-2 direct screenplay should prefer plain-text requestCompletion");
+      }
+    };
+
+    const localLoopbackV7 = new DirectorV7Client({
+      baseUrl: "http://127.0.0.1:8081/v1",
+      model: DIRECTOR_V7_HYBRID_MODEL,
+      loraModel: "qwen4-director-v7-lora",
+      localLifecycle: {
+        canAutoManage: () => true,
+        withLocalServer: async () => {
+          localSpawnCount += 1;
+          throw new Error("Must NOT boot local 4-bit 14B llama-server when Cloud Gemini 4 Stage-2 is active");
+        }
+      }
+    });
+
+    const workflow = new WorkflowService({
+      clients: { Gemini: mockGemini, DirectorV7: localLoopbackV7 },
+      directorPlanLibrary: library,
+      stageDefaults: {
+        storyPlanner: { provider: DIRECTOR_V7_PROVIDER, model: DIRECTOR_V7_HYBRID_MODEL, maxCompletionTokens: 16384 }
+      }
+    });
+
+    const draftRes = await workflow.createDirectorPlanDraft({
+      series: "星铁",
+      enableFinalReview: false,
+      creatorContext: { fixedCharacter: "", vertical: "星铁日常轻喜剧", targetDurationSeconds: 80 },
+      planState: {
+        schemaVersion: "story_plan_state/1.0",
+        workingTitle: "刃：剩下的全留给小姨",
+        narrativeMode: "dramatic",
+        premise: "银狼推不死之身的刃试吃烤焦曲奇，反被刃复活后睁眼说瞎话逼她吃完一整盘。",
+        openingPremises: ["茶几上摆着一盘烤焦曲奇"],
+        confirmed: [],
+        delegated: [],
+        lockedDialogue: [],
+        openTopics: [],
+        beatPreview: [
+          { order: 1, label: "起手", summary: "银狼哄刃先尝第一口焦曲奇", status: "confirmed", approxSeconds: 20 },
+          { order: 2, label: "试毒", summary: "刃咬碎当场躺平冒出三朵复活绿花", status: "confirmed", approxSeconds: 25 },
+          { order: 3, label: "坐起", summary: "刃三秒满血坐起端起整盘曲奇", status: "confirmed", approxSeconds: 15 },
+          { order: 4, label: "反杀", summary: "刃夸太好吃全留给小姨并让星盯紧她吃完", status: "confirmed", approxSeconds: 20 }
+        ]
+      }
+    });
+
+    assert.equal(localSpawnCount, 0, "Zero local quantized 14B calls");
+    assert.equal(stage2GeminiCalls.length, 2, "Attempt 1 rejected on > 平板提示, Attempt 2 passed cleanly");
+    assert.equal(stage2GeminiCalls[0].responseMimeType, "text/plain");
+    assert.match(stage2GeminiCalls[0].systemPrompt, /极简冷面分镜白描/u);
+    assert.match(stage2GeminiCalls[1].prompt, /DIRECTOR_V7_INANIMATE_SPEAKER_OOC/u);
+    assert.equal(draftRes.metadata.storyPlanner.stage2Provider, "Gemini");
+    assert.doesNotMatch(draftRes.draft.storyText, /平板提示/u);
+    assert.match(draftRes.draft.storyText, /剩下的全留给你们小姨/u);
+    assert.match(DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT, /优先让 creativeEdits 与 cuts 直接输出空数组 \[\] 原样放行/u);
+    assert.match(DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT, /「宁砍勿圆」去凑数挂件/u);
+    assert.match(DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT, /尾刀单点死磕、严禁双话题拼句/u);
+    assert.match(stage2GeminiCalls[0].systemPrompt, /零凑数小挂件/u);
+    assert.match(stage2GeminiCalls[0].systemPrompt, /中段脱线暴击（反顺拐）/u);
+    assert.match(stage2GeminiCalls[0].systemPrompt, /尾刀单点死磕（严禁双话题拼句）/u);
+
+    const { buildStyleBibleDirectingGuide } = await import("../src/director-plan-style-bibles.js");
+    const comedyGuides = buildStyleBibleDirectingGuide({
+      presetId: "comedy-contrast-45ep",
+      title: "45 集高反差轻喜剧圣经（盲评 9.1 分）"
+    });
+    assert.match(comedyGuides.storyboardGuide, /横版舞台同轴跳切与满屏贴脸颜艺铁律/u);
+    assert.match(comedyGuides.storyboardGuide, /严禁使用真人电影式的斜向过肩前景遮挡构图/u);
+    assert.match(comedyGuides.storyboardGuide, /3–5 人同场.*横向一字排开或围桌正面敞开式舞台站位/u);
+    assert.match(comedyGuides.storyboardGuide, /优先从设备背面正对角色脸部拍/u);
+    assert.match(comedyGuides.storyboardGuide, /额头至下巴占满画框高度 75%–85% 的正面贴脸大头颜艺特写/u);
+    assert.match(comedyGuides.storyboardGuide, /背后灵景深站位/u);
+    assert.match(comedyGuides.storyboardGuide, /潜行偷窥与背地掏道具.*单镜平面左右分区一明一暗同框/u);
+    assert.match(comedyGuides.storyboardGuide, /物理动作闹剧省帧跳切/u);
+    assert.match(comedyGuides.storyboardGuide, /0 秒硬切他刚才坐的空椅子或空原地/u);
+    assert.match(comedyGuides.storyboardGuide, /被现实一句冷淡短句或物理声响 0 秒硬切打断/u);
+    assert.match(comedyGuides.storyboardGuide, /按题型分流的三种干脆收尾法/u);
+    assert.match(comedyGuides.shotPromptGuide, /严禁用肉眼看不清的『瞳孔骤缩』代替卡通变形眼/u);
+    assert.match(comedyGuides.shotPromptGuide, /从设备背面正对角色脸部拍其表情反应/u);
+    assert.match(comedyGuides.shotPromptGuide, /物理闹剧省帧跳切后的落点空景\/空椅或惨状近景/u);
+  } finally {
+    library.db?.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("createTurn、createDraft 散句补蓝图与终审标题核验均贯通 8 集特征梗冷却锁、红线拦截及悬空标题防线", async () => {
+  const {
+    directorPlanDraftPrompt,
+    directorPlanDraftPolishPrompt
+  } = await import("../src/director-plan-prompts.js");
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "director-v7-turn-draft-cooldown-"));
+  const library = seedStarRailLibrary(tmpDir);
+  try {
+    library.recordTopicHistory(
+      "星铁",
+      [
+        {
+          title: "刃：说了别按，我没死透",
+          tagline: "刃咬一口焦黑苦瓜酥触发丰饶不死被动直挺挺倒地冒出小绿花坐起"
+        }
+      ],
+      { source: "draft" }
+    );
+    const bundle = buildDirectorV7LibraryBundle({ library, series: "星铁" });
+
+    // 1) createTurn：首轮误用近期冷却中的「丰饶复活冒绿花」被 DIRECTOR_V7_TOPIC_MOTIF_COOLDOWN 驳回，第二轮自动换切口通过
+    const turnCalls = [];
+    const mockGeminiForTurn = {
+      async generateJson(opts) {
+        turnCalls.push(opts);
+        if (turnCalls.length === 1) {
+          return {
+            reply: "就写刃试吃黑暗料理触发复活！",
+            workingTitle: "银狼：刀哥你胸口怎么又开花",
+            narrativeMode: "dramatic",
+            mechanism: "银狼哄刃试吃过期辣条，刃触发丰饶不死被动胸口冒小绿花复活坐起反手塞回银狼嘴里。",
+            openingHook: "银狼把红油辣条递到刃嘴边。",
+            newConfirmed: ["死局：刃吃下辣条触发丰饶复活绿花"],
+            delegated: [],
+            lockedDialogue: [],
+            fourBeats: [
+              "银狼骗刃辣条是养生草药。",
+              "刃嚼完直挺挺躺倒胸口冒出丰饶小绿花满血坐起。",
+              "星以为二舅变魔术拍手叫好。",
+              "刃面无表情把整包辣条塞回银狼手里盯着她吃完。"
+            ],
+            openTopics: [],
+            questions: [],
+            readinessStatus: "ready_for_draft",
+            readinessSummary: "四拍齐备"
+          };
+        }
+        return {
+          reply: "换刃的古风数码盲区切口，单核直球更好笑！",
+          workingTitle: "银狼：点刀哥，你这水冷挺硬核",
+          narrativeMode: "dramatic",
+          mechanism: "银狼偷懒让不懂电脑硬件的刃给新水冷机箱加水，刃当成给芝麻酥配的恒温饮水机灌满温牛奶。",
+          openingHook: "银狼把透明水冷机箱推到刃面前拍拍顶盖。",
+          newConfirmed: ["错位：刃把水冷机箱当猫咪恒温饮水机灌满纯牛奶"],
+          delegated: [],
+          lockedDialogue: [],
+          fourBeats: [
+            "银狼偷懒骗刃给水冷机箱灌水并立规矩弄坏赔双倍。",
+            "刃拧开顶盖倒满温牛奶开机，乳白牛奶泵满透明水冷管。",
+            "芝麻酥蹲在机箱旁舔管壁，刃面不改色说它爱喝。",
+            "银狼收起抓狂反手亮出顶配整机账单讹走双倍升级费。"
+          ],
+          openTopics: [],
+          questions: [],
+          readinessStatus: "ready_for_draft",
+          readinessSummary: "四拍齐备"
+        };
+      }
+    };
+    const v7Client = new DirectorV7Client({
+      baseUrl: "http://127.0.0.1:8081/v1",
+      model: DIRECTOR_V7_HYBRID_MODEL
+    });
+    const turnRes = await v7Client.createTurn({
+      turn: {
+        creatorContext: { fixedCharacter: "", vertical: "二次元日常喜剧", constraints: "", aspectRatio: "16:9" },
+        planState: {
+          workingTitle: "",
+          narrativeMode: "dramatic",
+          premise: "",
+          openingPremises: [],
+          confirmed: [],
+          delegated: [],
+          openTopics: [],
+          lockedDialogue: [],
+          beatPreview: []
+        },
+        history: [],
+        userInput: { freeText: "来一集刃和银狼的居家日常", answers: [], attachmentIds: [] },
+        media: []
+      },
+      libraryBundle: bundle,
+      allowModifyExisting: true,
+      geminiStage1: { client: mockGeminiForTurn, model: "gemini-4-argon" }
+    });
+    assert.equal(turnCalls.length, 2, "createTurn must reject cooled-down motif on attempt 1 and pass on attempt 2");
+    assert.match(turnCalls[0].prompt, /近期特征梗自动冷却锁/u);
+    assert.match(turnCalls[1].prompt, /DIRECTOR_V7_TOPIC_MOTIF_COOLDOWN/u);
+    assert.equal(turnRes.data.planPatch.setWorkingTitle, "银狼：点刀哥，你这水冷挺硬核");
+
+    // 1b) 若作者在输入框显式点名「写刃触发丰饶自愈」，冷却锁自动豁免放行（1 次调用直过）
+    let explicitAuthorTurnCalls = 0;
+    const authorOverrideTurnRes = await v7Client.createTurn({
+      turn: {
+        creatorContext: { fixedCharacter: "", vertical: "二次元日常喜剧", constraints: "", aspectRatio: "16:9" },
+        planState: {
+          workingTitle: "",
+          narrativeMode: "dramatic",
+          premise: "",
+          openingPremises: [],
+          confirmed: [],
+          delegated: [],
+          openTopics: [],
+          lockedDialogue: [],
+          beatPreview: []
+        },
+        history: [],
+        userInput: { freeText: "我就想写一集刃触发丰饶不死冒绿花", answers: [], attachmentIds: [] },
+        media: []
+      },
+      libraryBundle: bundle,
+      allowModifyExisting: true,
+      geminiStage1: {
+        client: {
+          async generateJson() {
+            explicitAuthorTurnCalls += 1;
+            return {
+              reply: "收到作者点名，按丰饶自愈展开！",
+              workingTitle: "刃：说了别按，只是麻了",
+              narrativeMode: "dramatic",
+              mechanism: "银狼哄星拿按摩仪给刃理疗，十档电出丰饶绿花复活，刃反手贴回银狼胳膊治手抖。",
+              openingHook: "星举着按摩贴片贴在午睡的刃额头上。",
+              newConfirmed: ["点名：十档电流电出刃丰饶复活绿花"],
+              delegated: [],
+              lockedDialogue: [],
+              fourBeats: [
+                "银狼嫌星吵，塞给星老式按摩仪哄她去给刃抢救。",
+                "星开十档把刃电得冒烟躺平。",
+                "刃胸口爆出丰饶绿花满血坐起。",
+                "刃把贴片糊在银狼胳膊上让星拧十档治手抖。"
+              ],
+              openTopics: [],
+              questions: [],
+              readinessStatus: "ready_for_draft",
+              readinessSummary: "就绪"
+            };
+          }
+        },
+        model: "gemini-4-argon"
+      }
+    });
+    assert.equal(explicitAuthorTurnCalls, 1, "Author explicit motif request must bypass cooldown");
+    assert.equal(authorOverrideTurnRes.data.planPatch.setWorkingTitle, "刃：说了别按，只是麻了");
+
+    // 2) createDraft 散句补蓝图分支（needsStage1Blueprint）：首轮撞冷却锁与家务收尾被驳回，次轮换切口直出剧本
+    const bpCalls = [];
+    const draftWithBpRetry = await v7Client.createDraft({
+      draftInput: {
+        creatorContext: { fixedCharacter: "", vertical: "二次元日常喜剧", constraints: "", targetDurationSeconds: 80, aspectRatio: "16:9" },
+        planState: {
+          workingTitle: "",
+          narrativeMode: "dramatic",
+          premise: "银狼和刃在家带星",
+          openingPremises: [],
+          confirmed: [],
+          delegated: [],
+          openTopics: [],
+          lockedDialogue: [],
+          beatPreview: []
+        },
+        draftFormat: "sceneScript",
+        existingDraft: null,
+        revisionInstruction: "",
+        media: []
+      },
+      libraryBundle: bundle,
+      activeUiModel: DIRECTOR_V7_HYBRID_MODEL,
+      geminiStage1: {
+        model: "gemini-4-argon",
+        reviewModel: "gemini-4-argon",
+        client: {
+          async generateJson(opts) {
+            bpCalls.push(opts);
+            if (bpCalls.length === 1) {
+              return {
+                title: "刃：又活过来了",
+                mechanism: "刃试吃焦饼干触发丰饶自愈冒出绿花，最后被罚去刷碗。",
+                openingHook: "银狼递出焦黑饼干。",
+                fourBeats: [
+                  "1. 起手：银狼递焦饼干。",
+                  "2. 升级：刃吃下触发丰饶不死冒小绿花。",
+                  "3. 破防：卡芙卡推门看见残局。",
+                  "4. 收尾：卡芙卡递过刷碗海绵罚银狼去刷盘子。"
+                ],
+                endingFreeze: "银狼拿着刷碗海绵乖乖去刷碗。"
+              };
+            }
+            return {
+              title: "芝麻酥：门是它堵的，路得我自己让",
+              mechanism: "芝麻酥揣爪堵死厨房过道，银狼诱骗失败反被压住手柄，请刃解围却换来饮水机二次封堵。",
+              openingHook: "黑猫芝麻酥像门墩堵死厨房门框，银狼端空水杯停在半步外。",
+              fourBeats: [
+                "1. 起手：银狼双手硬搬芝麻酥却纹丝不动。",
+                "2. 升级：银狼晃激光笔诱骗，反被芝麻酥把地上的手柄勾进肚皮下扣押。",
+                "3. 干预：刃走过来单手轻松抄起芝麻酥，手柄重见天日。",
+                "4. 收尾：刃顺手把芝麻酥放回饮水机正前方完成二次封堵。"
+              ],
+              endingFreeze: "银狼端着空水杯僵在被堵死的饮水机前，默默转身回沙发。"
+            };
+          },
+          async requestCompletion() {
+            return { content: VALID_HSR_SCREENPLAY, finishReason: "STOP" };
+          }
+        }
+      }
+    });
+    assert.equal(bpCalls.length, 2, "Stage-1 blueprint fallback must retry when hitting cooldown/chore redlines");
+    assert.match(bpCalls[0].prompt, /近期特征梗自动冷却锁/u);
+    assert.match(bpCalls[1].prompt, /丰饶不死\/自愈复活冒绿光绿花/u);
+    assert.equal(draftWithBpRetry.draft.title, "芝麻酥：门是它堵的，路得我自己让");
+
+    // 3) 悬空挂名角色标题硬校验 + 通用初稿/终审提示词同步核验
+    library.save({
+      series: "星铁",
+      kind: "character",
+      subject: "流萤",
+      facet: "人设与OOC红线",
+      detail: "温柔认真的邻家姐姐，穿幽灵睡衣，极度怕虫，爱吃橡木蛋糕卷。"
+    });
+    const bundleWithFirefly = buildDirectorV7LibraryBundle({ library, series: "星铁" });
+    const danglingLeadLint = lintDirectorV7Script(VALID_HSR_SCREENPLAY, {
+      libraryBundle: bundleWithFirefly,
+      title: "流萤：我的蛋糕卷呢？"
+    });
+    assert.ok(
+      danglingLeadLint.issues.some((i) => i.code === "DIRECTOR_V7_DANGLING_TITLE_CHARACTER"),
+      "Title naming a registered character absent from the screenplay must be rejected"
+    );
+    const validLeadLint = lintDirectorV7Script(VALID_HSR_SCREENPLAY, {
+      libraryBundle: bundle,
+      title: "银狼：点刀哥，管管你家门神"
+    });
+    assert.equal(validLeadLint.issues.length, 0);
+
+    const genericDraftPrompt = directorPlanDraftPrompt({
+      creatorContext: { fixedCharacter: "银狼", vertical: "二次元Q版轻喜剧", constraints: "", aspectRatio: "16:9" },
+      planState: { narrativeMode: "dramatic", confirmed: [], openingPremises: [], lockedDialogue: [] }
+    });
+    assert.match(genericDraftPrompt, /极简单一主道具直给/u);
+    assert.match(genericDraftPrompt, /中段反顺拐 \+ 隐情明拍/u);
+    assert.match(genericDraftPrompt, /标题咬死真包袱/u);
+
+    const polishPrompt = directorPlanDraftPolishPrompt({
+      creatorContext: { fixedCharacter: "星", vertical: "二次元Q版轻喜剧", constraints: "", aspectRatio: "16:9" },
+      planState: { narrativeMode: "dramatic", confirmed: [], openingPremises: [], lockedDialogue: [] },
+      initialDraft: {
+        title: "星：妈妈，小姨也在垃圾桶里吗",
+        storyText: VALID_HSR_SCREENPLAY,
+        estimatedSeconds: 82,
+        dialogueLines: []
+      }
+    });
+    assert.match(polishPrompt, /核对并修正「悬空标题」/u);
+    assert.match(polishPrompt, /漏拍隐情把柄/u);
+  } finally {
+    library.db?.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -177,3 +177,56 @@ test("granulated 3D pet/character spatial blocking and cel-shaded mouth-crumb an
     assert.match(doctor, /防赛璐璐视频画成怪异流口水白沫/u, provider);
   }
 });
+
+test("左侧粘贴外部剧本默认不带圣经，手动勾选轻喜剧分镜规则开关后附带快照提交、取消勾选后恢复纯净原文", async () => {
+  const submissions = [];
+  const app = await loadAppUi({
+    fetch: async (url, options) => {
+      if (url.endsWith("/plan/series")) {
+        return Response.json({
+          ok: true,
+          series: ["默认系列"],
+          styleBibles: { 默认系列: { ...bible, enabled: true } },
+          styleBiblePresets: [preset]
+        });
+      }
+      if (url.endsWith("/run/story/start")) {
+        submissions.push(JSON.parse(options.body).storySource);
+        return Response.json({ ok: false, error: "测试已捕获建 Run 请求" }, { status: 400 });
+      }
+      throw new Error("unexpected route " + url);
+    }
+  });
+  app.browserWorkspace.adopt({ id: "manual-paste-bible-toggle", generation: 1 });
+  app.state.production.runId = "";
+  app.state.entryMode = "story";
+  app.setSourceLoadingForTest(false);
+  app.applyEntryModeUi();
+  app.elements.fixedCharacter.value = "银狼";
+  app.elements.vertical.value = "动画";
+  await app.planLibraryUi.refresh();
+
+  // 1) 默认未勾选：直接手贴外部剧本，不附带 styleBible
+  assert.equal(app.elements.storySourceStyleBibleToggle.checked, false);
+  app.elements.storySourceText.value = replay.storySource.storyText;
+  await app.handleStorySourceInput();
+  await app.runWorkflow();
+  assert.deepEqual(submissions[0], normalizeStorySource(replay.storySource));
+
+  // 2) 手动勾选轻喜剧分镜规则开关（先清空、先勾选再粘贴也保持生效）
+  app.elements.storySourceText.value = "";
+  await app.handleStorySourceInput();
+  app.elements.storySourceStyleBibleToggle.checked = true;
+  await app.handleStorySourceStyleBibleToggle();
+  app.elements.storySourceText.value = replay.storySource.storyText;
+  await app.handleStorySourceInput();
+  assert.equal(app.elements.storySourceStyleBibleToggle.checked, true);
+  await app.runWorkflow();
+  assert.deepEqual(submissions[1], normalizeStorySource({ ...replay.storySource, styleBible: bible }));
+
+  // 3) 取消勾选后恢复纯净 storySource
+  app.elements.storySourceStyleBibleToggle.checked = false;
+  await app.handleStorySourceStyleBibleToggle();
+  await app.runWorkflow();
+  assert.deepEqual(submissions[2], normalizeStorySource(replay.storySource));
+});

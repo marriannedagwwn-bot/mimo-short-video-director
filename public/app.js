@@ -216,6 +216,7 @@ const state = {
   entryMode: "video",
   storyMode: STORY_MODE_FULL_TEXT,
   storyDraftStyleBible: null,
+  storyDraftStyleBibleManual: false,
   // AI 导演第一步「去配乐与转写」的本机工具状态（/api/health 的 sourceTranscript）。
   sourceTranscriptHealth: { available: false, reason: "正在检查去配乐与转写要用的本机工具…" },
   file: null,
@@ -350,6 +351,9 @@ const elements = {
   entryModeVideo: $("#entryModeVideo"), entryModeStory: $("#entryModeStory"),
   storyModeFullText: $("#storyModeFullText"), storyModeCharacterOnly: $("#storyModeCharacterOnly"),
   storySourceField: $("#storySourceField"), storySourceText: $("#storySourceText"), storySourceCounter: $("#storySourceCounter"),
+  storySourceStyleBibleRow: $("#storySourceStyleBibleRow"),
+  storySourceStyleBibleToggle: $("#storySourceStyleBibleToggle"),
+  storySourceStyleBibleLabel: $("#storySourceStyleBibleLabel"),
   storyDialogueCheck: $("#storyDialogueCheck"),
   directorControls: $("#directorControls"), directorStartArrow: $("#directorStartArrow"),
   terminateDirector: $("#terminateDirector"), pauseDirector: $("#pauseDirector"), directorControlHint: $("#directorControlHint"),
@@ -757,6 +761,7 @@ function bindEvents() {
     radio.addEventListener("change", () => { if (radio.checked) void handleStoryModeChange(radio.value); });
   }
   elements.storySourceText.addEventListener("input", () => { void handleStorySourceInput(); });
+  elements.storySourceStyleBibleToggle?.addEventListener("change", () => { void handleStorySourceStyleBibleToggle(); });
   elements.input.addEventListener("change", (event) => {
     const file = event.target.files[0];
     event.target.value = "";
@@ -1266,6 +1271,7 @@ function clearVideoWorkspaceUi({ keepSource = false } = {}) {
   resetDirectorClientState();
   if (!keepSource) {
     state.storyDraftStyleBible = null;
+    state.storyDraftStyleBibleManual = false;
     state.file = null;
     state.videoDataUrl = null;
     state.frames = [];
@@ -1691,6 +1697,62 @@ function updateStorySourceCounter() {
   elements.storySourceCounter.classList.toggle("over-limit", length > STORY_SOURCE_TEXT_MAX_CHARS);
 }
 
+function syncStorySourceStyleBibleUi() {
+  if (!elements.storySourceStyleBibleRow || !elements.storySourceStyleBibleToggle) return;
+  elements.storySourceStyleBibleRow.classList.toggle("hidden", state.storyMode !== STORY_MODE_FULL_TEXT);
+  const active = state.storyDraftStyleBible;
+  elements.storySourceStyleBibleToggle.checked = Boolean(active);
+  if (elements.storySourceStyleBibleLabel) {
+    elements.storySourceStyleBibleLabel.textContent = active?.title
+      ? `已启用分镜风格圣经：《${active.title}》（横版舞台同轴跳切 / 贴脸 O_O）`
+      : "启用高反差轻喜剧分镜规则（横版舞台同轴跳切 / 贴脸 O_O）";
+  }
+}
+
+function resolveManualStorySourceStyleBible() {
+  try {
+    const libraryActive = planLibraryUi?.activeStyleBible;
+    if (libraryActive) return libraryActive;
+  } catch { /* ignore invalid unsaved custom draft */ }
+  const presets = planLibraryUi?.styleBibleInfo?.presets || [];
+  const comedyPreset = presets.find((item) => item?.id === "comedy-contrast-45ep") || presets[0];
+  if (comedyPreset) {
+    return {
+      presetId: comedyPreset.id,
+      title: comedyPreset.title,
+      content: comedyPreset.content
+    };
+  }
+  return {
+    presetId: "comedy-contrast-45ep",
+    title: "45 集高反差轻喜剧圣经（盲评 9.1 分）"
+  };
+}
+
+async function handleStorySourceStyleBibleToggle() {
+  if (!elements.storySourceStyleBibleToggle) return;
+  if (state.running) {
+    syncStorySourceStyleBibleUi();
+    return;
+  }
+  const previous = state.storyDraftStyleBible;
+  const previousManual = state.storyDraftStyleBibleManual;
+  if (elements.storySourceStyleBibleToggle.checked) {
+    state.storyDraftStyleBible = resolveManualStorySourceStyleBible();
+    state.storyDraftStyleBibleManual = true;
+  } else {
+    state.storyDraftStyleBible = null;
+    state.storyDraftStyleBibleManual = false;
+  }
+  syncStorySourceStyleBibleUi();
+  if (await invalidateIfStorySourceChanged() === false) {
+    state.storyDraftStyleBible = previous;
+    state.storyDraftStyleBibleManual = previousManual;
+    syncStorySourceStyleBibleUi();
+  }
+  validateReady();
+}
+
 function applyEntryModeUi() {
   const storyEntry = isStoryEntryMode();
   document.body.classList.toggle("story-entry-mode", storyEntry);
@@ -1720,6 +1782,7 @@ async function handleEntryModeChange(mode) {
   }
   state.entryMode = next;
   state.storyDraftStyleBible = null;
+  state.storyDraftStyleBibleManual = false;
   applyEntryModeUi();
   validateReady();
 }
@@ -1729,20 +1792,26 @@ async function handleStoryModeChange(mode) {
   if (next === state.storyMode) return;
   const previous = state.storyMode;
   const previousStyleBible = state.storyDraftStyleBible;
+  const previousManual = state.storyDraftStyleBibleManual;
   state.storyMode = next;
   state.storyDraftStyleBible = null;
+  state.storyDraftStyleBibleManual = false;
   applyEntryModeUi();
   // 两种模式的 Run 结构不同（有没有候选）：没能作废旧 Run 时，模式也要退回去，不能和 Run 对不上。
   if (await invalidateIfStorySourceChanged() === false) {
     state.storyMode = previous;
     state.storyDraftStyleBible = previousStyleBible;
+    state.storyDraftStyleBibleManual = previousManual;
     applyEntryModeUi();
   }
   validateReady();
 }
 
 async function handleStorySourceInput() {
-  if (!normalizeStoryText(elements.storySourceText.value)) state.storyDraftStyleBible = null;
+  if (!normalizeStoryText(elements.storySourceText.value) && !state.storyDraftStyleBibleManual) {
+    state.storyDraftStyleBible = null;
+    syncStorySourceStyleBibleUi();
+  }
   updateStorySourceCounter();
   await invalidateIfStorySourceChanged();
   validateReady();
@@ -11185,6 +11254,7 @@ function restoreRunArtifacts(latestArtifacts = {}, { selectedVariantId = null } 
   // storySource 只在剧情 Run 上存在；只在有的时候加这个键，参考视频 Run 的导出内容逐字不变。
   const storySource = currentContent("storySource");
   state.storyDraftStyleBible = storySource?.styleBible ?? null;
+  state.storyDraftStyleBibleManual = false;
   // 去配乐与转写（2026-10-24）同理：只在有的时候加这个键，旧 Run 的导出内容逐字不变。
   const sourceTranscript = currentContent(SOURCE_TRANSCRIPT_ARTIFACT_ID);
   state.output = {
@@ -13043,8 +13113,10 @@ async function adoptDirectorPlanDraft({ autoStart = false } = {}) {
   const previousStoryMode = state.storyMode;
   const previousStoryText = elements.storySourceText.value;
   const previousStyleBible = state.storyDraftStyleBible;
+  const previousManual = state.storyDraftStyleBibleManual;
   state.storyMode = STORY_MODE_FULL_TEXT;
   state.storyDraftStyleBible = styleBible;
+  state.storyDraftStyleBibleManual = false;
   elements.storySourceText.value = normalized;
   const draftSeconds = Number(draft.estimatedSeconds);
   const currentTarget = state.storyDurationTarget !== STORY_DURATION_SOURCE ? Number(state.storyDurationTarget) : null;
@@ -13059,6 +13131,7 @@ async function adoptDirectorPlanDraft({ autoStart = false } = {}) {
     state.storyMode = previousStoryMode;
     elements.storySourceText.value = previousStoryText;
     state.storyDraftStyleBible = previousStyleBible;
+    state.storyDraftStyleBibleManual = previousManual;
     applyEntryModeUi();
     validateReady();
     return false;

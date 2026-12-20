@@ -18,7 +18,8 @@ import {
 import {
   buildStoryEnginesTopicsSection,
   loadBuiltinStoryEngineSeeds,
-  normalizeStoryEngineRecord
+  normalizeStoryEngineRecord,
+  prioritizeCrossCastStoryEngines
 } from "./director-plan-story-engines.js";
 import { InputError, OutputContractError, requireObject } from "./validation.js";
 import { ProductionStateError } from "./production-lineage.js";
@@ -682,7 +683,7 @@ export class DirectorPlanLibrary {
     });
     return recorded;
   }
-  selectStoryEnginesForTopics(series, { count = 6, random = Math.random } = {}) {
+  selectStoryEnginesForTopics(series, { count = 6, random = Math.random, characterNames = [] } = {}) {
     const active = this.storyEngines(series, { includeArchived: false });
     if (!active.length) return [];
     const targetPool = Math.min(active.length, Math.max(8, Math.min(12, Number(count) + 4)));
@@ -699,7 +700,8 @@ export class DirectorPlanLibrary {
         const j = Math.floor(random() * (i + 1));
         [group[i], group[j]] = [group[j], group[i]];
       }
-      for (const eng of group) {
+      const orderedGroup = prioritizeCrossCastStoryEngines(group, { characterNames });
+      for (const eng of orderedGroup) {
         picked.push(eng);
         if (picked.length >= targetPool) return picked;
       }
@@ -1145,7 +1147,7 @@ export class DirectorPlanLibrary {
       : this.storyEngines(series, { includeArchived: false }).filter((eng) => !eng.isSeed);
     const selectedEngines = disableStoryEngines || (usePrototypeMode && activeCustomEngines.length === 0)
       ? []
-      : this.selectStoryEnginesForTopics(series, { count, random });
+      : this.selectStoryEnginesForTopics(series, { count, random, characterNames: seriesCharacterNames });
     if (selectedEngines.length) {
       sections.push(buildStoryEnginesTopicsSection(selectedEngines, count));
     }

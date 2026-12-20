@@ -53,3 +53,21 @@ DIRECTOR_V7_STREAM_IDLE_TIMEOUT_MS=180000
    - **根治“物理冷暴击降级为小区温情小品”**：标杆原片靠角色超规格设定降维干蠢事与每 10 秒反常识视觉冷暴击（零温情圆场），而非换路人甲乙也能照演的日常误会绘本，也不靠塞满 Q 版脑补气泡和七段 KPI 装饰凑时长；
    - **常识穷尽 / 反刻意法则（用户实审铁律）**：角色遇到阻碍时必须**先走 100% 符合正常人直觉的解法**（如猫堵门先拿猫条引猫），再因角色自身性格软肋把正常解法自然带偏（护猫狂魔舍不得猫跑累反而把猫喂得更瘫），严禁为了抖段子跳过正常解法造成前后逻辑自相矛盾；
    - **硬质检标尺**：① 标题 ≤ 19 字且严禁提前泄底唯一包袱；② 动作行密度 ≤ 17 字/秒，拒绝无状态变化的散文堆砌；③ 匿名换角检验（换成普通路人不能原样成立）；④ 结尾保持冷面留白，禁强行和解与温情总结。
+
+## 5. 2026-12-20/21 魔丸本体 V4 升级、本机混合 Stage-2 直出与 15 部原片分镜对齐
+
+基于用户对标 90+ 部参考原片（`/Volumes/MacOS/学习`）与生产会话（`plan-397a5a9344f74883`、`plan-12d9713bed8a41e0`、`plan-13aff7bcd46941c3`）的实测审片，在实验分支 `feat/mowan-comedy-soul-v4` 完成以下架构与规则闭环：
+
+1. **资料库多元切口轮换与跨班底故事引擎松绑**：
+   - `library.sqlite` 为常驻角色写入 4–5 维正交 `多元喜剧切口轮换库`（保持 `人设与OOC红线` 第一顺位），单集只取 1 个切口；
+   - `src/director-plan-story-engines.js` 与 `src/director-plan-library.js` 默认优先抽取与当前班底角色词零重合的跨班底引擎（`prioritizeCrossCastStoryEngines`），对内置 `isSeed` 引擎剥离多角色槽位（`roleDynamics` / `infoGapPattern`），默认推荐 `engineId: ""` 直接从人物卡长出单根直球真因果。
+2. **全入口 8 集特征梗自动冷却锁与确定性红线（Topics / Turn / 散句补蓝图 / 通用规划）**：
+   - `HIGH_SALIENCE_COMEDY_MOTIFS`（13 类高辨识度奇观/技能梗，如丰饶复活绿花、拧发条暴走、言灵逼供、翻垃圾桶、歪小保底、砍一刀等）对最近 8 条 `topic_history` 与同批候选生效（作者显式点名或当前会话已拍板项自动豁免）；
+   - `lintDirectorV7ConceptRedlines` 统一接入 `createTopics`、`createTurn`、`createDraft` 内部 `needsStage1Blueprint` 补蓝图分支以及 `src/workflow.js` 非 V7 选题/对话链路，硬拦截冷却期内重复梗（`DIRECTOR_V7_TOPIC_MOTIF_COOLDOWN`）、单集双大梗（`DIRECTOR_V7_TOPIC_DOUBLE_GIMMICK_STUFFING`）、死物说话人（`DIRECTOR_V7_TOPIC_INANIMATE_SPEAKER`）、无常识伪逻辑搭桥（`DIRECTOR_V7_TOPIC_PSEUDO_LOGIC_STITCHING`）与三次元家务惩罚软收尾（`DIRECTOR_V7_TOPIC_BLAND_CHORE_ENDING`）。
+3. **本机 `127.0.0.1:8081` 混合模式 Stage-2 切换为云端 Gemini 4 冷面直出 + 终审纠偏**：
+   - 当 `DIRECTOR_V7_BASE_URL` 指向本机 `llama-server` 4-bit 量化回环地址（或 `stage2Backend === "gemini"`）且处于 `qwen4-director-v7-gemini4-hybrid` 时，Stage-2 通过 `GeminiClient.requestCompletion({ responseMimeType: "text/plain" })` 直连云端 Gemini 4（`STAGE2_GEMINI_DEADPAN_SYSTEM_PROMPT`），跳过本机 4-bit 14B 量化小模型（成稿耗时由 ~6 分钟缩短至 ~45 秒）；保留云端远程 A100 V7 LoRA 地址直连分支与 `buildStage2ScopedAuthorityBlock` 6144 窗口裁剪/裸角色台词归一化；
+   - `lintDirectorV7Script` 新增死物/未建卡说话人（`DIRECTOR_V7_INANIMATE_SPEAKER_OOC` / `DIRECTOR_V7_UNREGISTERED_SPEAKER_OOC`）、嘴角碎屑污渍（`DIRECTOR_V7_MOUTH_CRUMB_STAIN_OOC`）、单字禁用称呼边界（`DIRECTOR_V7_FORBIDDEN_PHRASE_OOC`）与悬空未出场标题主角（`DIRECTOR_V7_DANGLING_TITLE_CHARACTER`）硬拦截；
+   - 通用初稿与独立终审 `FinalReview`（`src/director-plan-prompts.js`）同步落实：极简主道具禁凑小挂件（终审 `cuts`「宁砍勿圆」）、中段反顺拐脱线转折、隐情把柄台词明拍、尾刀单点死磕禁双话题拼句、悬空标题自动修正，并在初稿已冷面干脆时优先以 `creativeEdits: []` 原样放行。
+4. **15 部参考原片（360 帧）喜剧分镜与单镜提示词全题型调度 + 左侧粘贴剧本勾选开关**：
+   - `src/director-plan-style-bibles.js`（`comedy-contrast-45ep` 的 `comedyStoryboardGuide` 与 `comedyShotGuide`）升级为 5 条底层机位铁律（横版平视舞台同轴 0 秒硬切、零过肩前景虚化遮挡、满屏居中无声证物特写、揭底 0 秒切占画框 75%–85% 贴脸大头 `O_O` 静帧、首尾同机位闭环）+ 6 类高频场面调度（3–5 人正面敞开群像站位、手机/平板从设备背面拍脸防小字乱码、背后灵无声入画抓包与单镜一明一暗偷窥/隔门听墙角、物理闹剧「蓄力→空景画外巨响→惨状」省帧跳切与「人走椅空」秒撤退、脑补/热血背景板 0 秒硬切秒破、按题型分流的 3 种干脆收尾），贯通 4.0 分镜设计、审阅、修订与 Seedance / Veo / MiniMax 单镜提示词；
+   - 首页「从剧情开始 → 粘贴完整故事」新增 `#storySourceStyleBibleToggle` 可选勾选框（默认不勾选以保持无圣经故事的原始 digest 兼容；勾选后直接附带当前轻喜剧分镜圣经快照）。

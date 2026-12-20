@@ -426,9 +426,75 @@ test("按原文拆场贴合节奏、分镜审阅/修订与单镜瞬发喜剧反�
   assert.doesNotMatch(guide.shotPromptGuide, /保留[^，。；\n]*惊呆喜剧重音/u);
 
   // 按需触发头顶云朵/虚线联想气泡，并与独立全屏闪回区分开
+  const { DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT, directorPlanDraftPolishPrompt } = await import("../src/director-plan-prompts.js");
+  assert.match(DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT, /按需用「头顶留白处浮现白色云朵\/虚线联想气泡/u);
+  const polishPrompt = directorPlanDraftPolishPrompt({
+    creatorContext: { fixedCharacter: "星，幼崽", vertical: "日常轻喜剧" },
+    planState: { narrativeMode: "dramatic" },
+    initialDraft: { title: "测试", storyText: "**1　内　客厅　日　（0–10 秒）**\n\n星抬头。" },
+    styleBible: { presetId: preset.id, title: preset.title, content: preset.content }
+  });
+  assert.match(polishPrompt, /按需在头顶留白处浮现白色云朵\/虚线联想气泡/u);
   assert.match(styledDesign, /头顶留白充足处弹出白色云朵\/虚线联想气泡.*不强行切成全屏闪回/u);
   assert.match(sp, /头顶弹出云朵\/虚线联想气泡.*只让气泡内部带柔和暖白柔焦/u);
   assert.match(spH3, /头顶云朵\/虚线联想气泡.*仅气泡内部呈柔和暖白柔焦/u);
   assert.match(spGoogle, /头顶弹出云朵\/虚线联想气泡.*只让气泡内部带柔和暖白柔焦/u);
   assert.match(doctor, /绝不误把头顶联想气泡强改成全屏薄雾闪回/u);
+});
+
+test("局部改稿提示词区分范围锁死与单拍导演扩写，且反软收尾不压制中段温情萌点", async () => {
+  const {
+    DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT,
+    directorPlanDraftPrompt,
+    directorPlanDraftPolishPrompt
+  } = await import("../src/director-plan-prompts.js");
+
+  const existingDraft = {
+    title: "深夜泡奶",
+    storyText: "**1　内　厨房　夜　（0–18 秒）**\n\n银狼把温热的奶瓶塞回星怀里。\n\n> 银狼：行了，喝完赶紧回去睡觉",
+    estimatedSeconds: 18,
+    dialogueLines: [{ speaker: "银狼", line: "行了，喝完赶紧回去睡觉" }]
+  };
+  const instruction = "让她给银狼道谢，说谢谢小姨";
+
+  const comedyDraftRev = directorPlanDraftPrompt({
+    creatorContext: { fixedCharacter: "银狼，姐姐", vertical: "日常轻喜剧" },
+    planState: { narrativeMode: "dramatic", confirmed: [], openingPremises: [], lockedDialogue: [] },
+    existingDraft,
+    revisionInstruction: instruction
+  });
+  assert.match(comedyDraftRev, /局部修改执行纪律：未涉及的场次与已成立台词保持稳定、不乱动别场/u);
+  assert.match(comedyDraftRev, /严禁只做干巴巴的字面插句，必须把它当成完整一小拍来导/u);
+  assert.match(comedyDraftRev, /严禁千篇一律只写飘小花.*暖金柔光晕.*飘小音符.*晃小脚丫.*蹭脸颊/u);
+
+  const quietDraftRev = directorPlanDraftPrompt({
+    creatorContext: { fixedCharacter: "银狼，姐姐", vertical: "写实温情短片", characterArtStyle: "水彩手绘" },
+    planState: { narrativeMode: "slice_of_life", confirmed: [], openingPremises: [], lockedDialogue: [] },
+    existingDraft,
+    revisionInstruction: instruction
+  });
+  assert.match(quietDraftRev, /严禁只做干巴巴的字面插句，必须把它当成完整一小拍来导/u);
+  assert.match(quietDraftRev, /近景微表情或停顿特写/u);
+  assert.doesNotMatch(quietDraftRev, /飘小粉花|暖金柔光晕|弯月笑眼/u);
+
+  const comedyPolishRev = directorPlanDraftPolishPrompt({
+    creatorContext: { fixedCharacter: "银狼，姐姐", vertical: "日常轻喜剧" },
+    planState: { narrativeMode: "dramatic", confirmed: [], openingPremises: [], lockedDialogue: [] },
+    initialDraft: existingDraft,
+    revisionInstruction: instruction
+  });
+  assert.match(DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT, /此红线仅管全片最终结局，不压制中段自然需要或作者点名的温情\/萌系反差拍/u);
+  assert.match(comedyPolishRev, /局部修改执行纪律：未涉及的场次与已成立台词保持稳定、不乱动别场/u);
+  assert.match(comedyPolishRev, /严禁只做干巴巴的字面插句或一笔带过，必须把它当成完整一小拍来导/u);
+  assert.match(comedyPolishRev, /严禁千篇一律只写飘小花.*暖金柔光晕.*抱紧心爱物件蹭脸颊/u);
+  assert.match(comedyPolishRev, /仅拦截全片最终结局泄气，不压制中段剧情自然需要或作者点名的温情\/萌系反差拍/u);
+
+  // 反例：无局部修改意见时，不注入局部修改执行纪律
+  const polishWithoutRev = directorPlanDraftPolishPrompt({
+    creatorContext: { fixedCharacter: "银狼，姐姐", vertical: "日常轻喜剧" },
+    planState: { narrativeMode: "dramatic", confirmed: [], openingPremises: [], lockedDialogue: [] },
+    initialDraft: existingDraft
+  });
+  assert.doesNotMatch(polishWithoutRev, /局部修改执行纪律/u);
+  assert.match(polishWithoutRev, /开心、满足或幸福时刻严禁千篇一律只写飘小花.*暖金光晕.*抱紧物件蹭脸颊/u);
 });

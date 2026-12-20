@@ -397,7 +397,7 @@ export class GeminiClient {
     }
   }
 
-  async requestCompletion({ prompt, frames = [], video = null, model, maxCompletionTokens, systemPrompt, thinking, thinkingLevel, cachedContent, onCacheMissing, googleSearch = false, onGrounding = null } = {}) {
+  async requestCompletion({ prompt, frames = [], video = null, model, maxCompletionTokens, systemPrompt, thinking, thinkingLevel, cachedContent, onCacheMissing, googleSearch = false, onGrounding = null, responseMimeType = "application/json" } = {}) {
     if (thinking === "disabled") throw geminiError("Gemini 接入不支持强制关闭思考。", "MODEL_THINKING_UNSUPPORTED");
     model ||= this.config.model;
     const url = modelUrl(model) + ":streamGenerateContent?alt=sse";
@@ -424,7 +424,8 @@ export class GeminiClient {
           thinking,
           thinkingLevel: resolvedThinkingLevel,
           googleSearch,
-          onGrounding
+          onGrounding,
+          responseMimeType
         })
       );
     }
@@ -443,7 +444,7 @@ export class GeminiClient {
       ? { thinkingLevel: resolvedThinkingLevel, includeThoughts: true }
       : (isGemini4Model(model) ? { includeThoughts: true } : null);
     const generationConfig = {
-      responseMimeType: "application/json",
+      ...(responseMimeType ? { responseMimeType } : {}),
       maxOutputTokens: Math.min(maxCompletionTokens || this.config.maxCompletionTokens, this.config.maxCompletionTokens),
       ...(thinkingConfig ? { thinkingConfig } : {})
     };
@@ -459,7 +460,7 @@ export class GeminiClient {
       } catch (error) {
         if (cachedContent && [403, 404].includes(error.status) && /cached.?content|cached resource/i.test(error.raw || "")) {
           await onCacheMissing?.();
-          return this.requestCompletion({ prompt, frames, video, model, maxCompletionTokens, systemPrompt, thinking, thinkingLevel, googleSearch, onGrounding });
+          return this.requestCompletion({ prompt, frames, video, model, maxCompletionTokens, systemPrompt, thinking, thinkingLevel, googleSearch, onGrounding, responseMimeType });
         }
         if (!(error instanceof ModelResponseError) || error.code !== "MODEL_HTTP_ERROR" || error.status !== 503) throw error;
         if (attempt === UNAVAILABLE_RETRY_DELAYS_MS.length) {

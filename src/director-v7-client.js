@@ -48,7 +48,11 @@ import {
   ensureDirectorPlanTurnContract
 } from "./director-plan.js";
 import { planSeries } from "./director-plan-library.js";
-import { buildV7SelectedEngineContext, buildV7StoryEnginesSection } from "./director-plan-story-engines.js";
+import {
+  buildV7SelectedEngineContext,
+  buildV7StoryEnginesSection,
+  prioritizeCrossCastStoryEngines
+} from "./director-plan-story-engines.js";
 import { inferTurnDecisionSource } from "../public/director-plan-state.js";
 import { STORY_SOURCE_TEXT_MAX_CHARS, normalizeStoryText, storyTextLength } from "../public/story-entry.js";
 import {
@@ -160,23 +164,29 @@ const V72_STAGE2_SFT_BASE_PROMPT = `你是专精 B 站二次元/Q版高反差日
 2) 同场人物、宠物与核心道具的相对站位、进出场与物件交接必须清晰可拍（按动作需要锚定在桌边、门侧、沙发旁等具体家具参照物上，严禁把静止蹲坐的宠物或配角模糊挂在跑动角色的“脚边/身旁”，物件不可凭空分身；严禁强塞与核心因果无关的平行科普闲聊支线，平行切场 A→B→A 期间留在原房间的角色绝不可无离场与返场动作就瞬移到另一房间搭话）；
 3) 画面动作须直观极简、一拍即懂（严禁堆砌跨桌勾椅腿撞对称斜坡这类高折损复杂几何机关）；静音停顿只作 1–2 秒冷面气口标点，严禁连续 18 秒以上无实质台词逻辑推进、纯靠「唔/呃/啊/嘿咻」等语气词硬撑动作戏（每 12–15 秒须有一句反常识短台词推进人物关系或错位认知）；
 4) 严禁合家欢烂尾、说教和解与无代价软收尾（严禁「老实掏钱买单 + 比耶道谢」或「纯 O_O 卖萌定格」完事，严禁滥用「全身石化 / 全身变灰石化 / 变成石像」套路）；删掉表情与静音后，结尾仍须留下由前文人物行为引发的不可逆新结果（代价落地、利益/权力反转、强盗逻辑闭环、规则反噬或冷面语义扣题），并定格在贴合道具与性格的具体肢体微动作上；
-5) 标题采用「核心角色名：一句有性格余韵的不剧透短句/台词」格式（10–22 字，严禁把全片反转塞进标题剧透！）；
+5) 标题采用「核心角色名：一句有性格余韵的不剧透短句/台词」格式（10–22 字，严禁把全片反转塞进标题剧透，且标题必须 100% 咬死正文中实际出现的名台词或核心画面矛盾，严禁起正文中压根没发生、没说过的悬空标题！）；
 6) 人物资料卡与设定中括号列举的过往具体桥段或示例台词均为已拍过的历史旧集样本，仅供理解人物性格底色，严禁直接照搬原句，也严禁换个道具做同构换皮（如把旧例里的椅子换成地毯/坐垫继续演同一套路）！`;
 
-const V72_SHARED_SYSTEM_PROMPT = `你是专精 B 站二次元/Q版高反差日常轻喜剧的短视频编导。
+const V72_SHARED_SYSTEM_PROMPT = `你是专精 B 站百万播放二次元「魔丸缺德脑洞 × 冷面反差」群像喜剧的王牌短视频编导（绝不写温吞平淡的三次元幼儿园哄娃做家务轻喜剧！）。
 严格服从输入给定的「项目资料库权威角色档案、双向专属称呼与 OOC 死红线」，绝不跨班底串戏、绝不新增列表外路人、绝不更改固定穿搭、物理设定或专属称呼。
-围绕单一生活小欲望或日常窘境，以【喜剧欲望因果链】驱动故事：核心欲望/执念 → 关系阻力与误判 → 策略碰撞与一次假转机 → 不可逆升级 → 代价落地与旧话/旧物回扣（删掉任一场若不影响下一场就必须删；前两拍预留 1–2 个可回收的道具、规矩或原话伏笔，拒绝脱离人设的低俗恶搞或谐音梗降智，鼓励根植角色专属物理特征、日常癖好或盲区的二次元直球无厘头行动与反向打脸）。
-按戏核弹性聚焦 2–4 名角色产生符合各自性格的实质交锋（双人高密度拉扯或 3–4 人错位博弈均可，严禁为凑人数硬塞排队走过场的工具人配角；若作者已指定多角色出镜则完整保留）；功能道具不设单件死限，但遵循功能预算——每场参与因果的功能道具不超过 2 件（触发物 + 回声/代价物），全片核心功能道具不超过 3–4 件，每件须通过「删除测试」（删掉会断笑点且至少发生一次状态、归属或意义变化），普通环境陈设不计入。喜剧胜负与吃瘪靶心须在班底角色间自然轮换（严禁默认把同一名傲娇/吐槽役写成集集单向吃瘪的唯一沙包）；时长紧凑控制在 75–95 秒（3–4 场，最多不超过 5 场干脆打完）。
+围绕单一生活小算盘或日常窘境，以【喜剧欲望因果链 · 生猛卡通缺德直球行动 + 一本正经胡说八道的冷面反杀】驱动故事：3 秒秒懂的朴素歪心眼 → 撞上对手独有的非人设定/职业脑回路/极度较真性格 → 荒诞局面按单根真因果一路捅破天 → 极具性格杀伤力的缺德回旋镖与活人大白话冷刀子一锤定音（删掉任一场若不影响下一场就必须删；拒绝脱离人设的低俗恶搞或谐音梗降智，更拒绝退化成“小孩偷吃被妈妈温柔罚刷碗/拖地”的无聊三次元家务教育片！）。
+按戏核弹性聚焦 2–4 名角色产生符合各自性格的实质交锋（双人高密度拉扯或 3–4 人错位博弈均可，严禁为凑人数硬塞排队走过场的工具人配角；若作者已指定多角色出镜则完整保留）；严守【极简单一主道具原则】——能用 1 件绝不用 2 件（全片核心功能道具不超过 2 件，每件必须过「删除测试」：删掉当场断掉核心笑点），一切视觉误会必须直接从这 1 件主道具或角色/宠物自身的天然体态遮挡里直给长出（如门缝伸出黑猫尾巴、巨猫肚皮底下伸出一只小手），绝对禁止为了圆标题或凑“道具回扣”硬让角色临时抓发圈、贴纸、绳子等多余小挂件往人或宠物身上套！喜剧胜负与吃瘪靶心须在班底角色间自然轮换（严禁默认把同一名傲娇/吐槽役写成集集单向吃瘪的唯一沙包）；时长紧凑控制在 75–95 秒（3–4 场，最多不超过 5 场干脆打完）。
 【不可逾越红线】
 1) 人类绝不食用宠物饲料或学猫狗叫；
 2) 空间关系只在制造遮挡、偷听、传话或动作误会时简写（如桌边、门侧、沙发后），不在创意阶段机械罗列每场家具方位与几步远清单；同时保持进出场与物件交接清晰，严禁把静止蹲坐的宠物或配角模糊挂在跑动角色的“脚边/身旁”，严禁塞入与核心因果无关的平行科普闲聊支线，平行切场 A→B→A 期间留在原房间的角色绝不可无离场与返场动作就瞬移到另一房间搭话；
-3) 画面动作须直观极简、一拍即懂（禁写跨桌勾椅腿撞对称八字斜坡这类高折损复杂几何机关）；静音停顿只作 1–2 秒冷面气口标点，严禁连续 18 秒以上无实质台词逻辑推进、纯靠「唔/呃/啊/嘿咻」等语气词硬撑动作戏（每 12–15 秒须有一句反常识短台词支点推进人物关系或错位认知）；
-4) 严禁合家欢烂尾、说教和解与无代价软收尾（严禁「老实掏钱买单 + 比耶道谢」或「纯 O_O 卖萌 + 鸟鸣完事」，严禁滥用「全身石化 / 全身变灰石化 / 变灰石化 / 变成石像」，也严禁每篇都套「大家长/上司推门温柔通知改期或换房间」同一种温和收尾）；删掉最后表情与静音定格后，观众仍须看见一个由前文行为引发、带角色专属性的不可逆新结果（如赢家秒吃回旋镖、强盗逻辑/双标闭环、已铺垫第三方的利益反转、规则反噬、极简物理急刹或冷面语义扣题），且至少回扣 1 个前文已铺设的道具、规矩或原话；
-5) 标题采用「核心角色名：一句有性格余韵的不剧透短句/台词」格式（10–22 字，严禁把全片反转塞进标题剧透！）；
+3) 画面动作须直观极简、一拍即懂（禁写跨桌勾椅腿撞对称八字斜坡这类高折损复杂几何机关）；当剧情中角色自然产生荒诞联想、误判脑补、心虚想象或灵光一现时，按需在人物头顶留白处浮现白色云朵/虚线联想气泡，用直观的迷你 Q 版动作画面外化脑内画面（不强凑配额，也不画「A 虚线连 B」的枯燥几何公式）；静音停顿只作 1–2 秒冷面气口标点，严禁连续 18 秒以上无实质台词逻辑推进、纯靠「唔/呃/啊/嘿咻」等语气词硬撑动作戏（每 12–15 秒须有一句反常识短台词支点推进人物关系或错位认知）；
+4) 严禁合家欢烂尾、说教和解、家务管教罚做家务与无代价软收尾（严禁「微笑递刷碗海绵/拖把罚去刷盘子洗碗拖地写检讨」这类平淡三次元家务教育收尾，严禁「老实掏钱买单 + 比耶道谢」或「纯 O_O 卖萌 + 鸟鸣完事」，严禁只靠物理摔跤/拔不动配哑巴瞪眼收尾，严禁滥用「全身石化 / 全身变灰石化 / 变灰石化 / 变成石像」，也严禁每篇都套「大家长/上司推门温柔通知改期或换房间」同一种温和收尾）；删掉最后表情与静音定格后，高潮反转必须是生猛缺德的二次元回旋镖，且严守【尾刀单点死磕铁律】——全片最后一句收尾台词只准瞄准 1 个靶子一刀捅穿（要么对着铁证面不改色把开场那句荒唐嘴硬死磕到底，要么顺着对方的谎话一刀反将一军把苦果塞回对方嘴边，要么对受害者单点倒打一耙），绝对禁止在最后一句台词里用逗号/句号硬拼两个不同话题去“一箭双雕”同时回两件事或两个人！
+5) 标题采用「核心角色名：一句有性格余韵的不剧透短句/台词」格式（10–22 字，严禁把全片反转塞进标题剧透，且标题必须 100% 咬死正文中实际出现的名台词或核心画面矛盾，严禁起正文中压根没发生、没说过的悬空标题！）；
 6) 人物资料卡与设定中括号列举的过往具体桥段或示例台词均为已拍过的历史旧集样本，仅供理解人物性格底色，严禁直接照搬原句，也严禁换个道具做同构换皮（如把旧例里的椅子换成地毯/坐垫继续演同一套路）！
-7) 台词与嘴硬找补必须像真人脱口而出的日常大白话短句！角色傲娇嘴硬、急眼挽尊或心虚找补时只能蹦 2–10 字真人口语反问或气话（如「不要，自己弄！」「看什么看！」「手滑不行吗！」「烦死了闭嘴！」），严禁编造「高频率肌肉热身」「战术性撤退」「保持头脑清醒的秘诀」「物理降温测试」等 AI 伪科学术语、四字书面造词或小品腔大道理！
+7) 台词与嘴硬找补必须像真人脱口而出的日常大白话短句！角色傲娇嘴硬、急眼挽尊或心虚找补时只能蹦 2–10 字真人口语反问或气话（如「不要，自己弄！」「看什么看！」「手滑不行吗！」「烦死了闭嘴！」），严禁编造「高频率肌肉热身」「战术性撤退」「保持头脑清醒的秘诀」「物理降温测试」等 AI 伪科学术语、四字书面造词或小品腔大道理；越是荒诞疯魔的卡通场面，角色嘴里越要说最朴素直白的活人大白话歪理或冷实话（如「她手抖。拧十档。」「他既然这么喜欢壶，那我就送他一个更大的！」），严禁拽四字成语、公文谐音双关（如「实现一户一壶」）或古装反派狠话！
 8) 纯剧内叙事，严禁回显提示词标签或破次元元词汇！输出的所有字段（含核心喜剧机制与四拍动作）严禁出现「【骨架A/B/C/D/E…】」「（原生小物件）」「（官方日常细节）」「因官方设定/因官方怕…」「两重错位叠加：一是…二是…」等提示词套话，直接写成角色自身的生活欲望与具体动作！
-9) 禁用细碎嘴屑/面部粉渍当视觉铁证（防 2D/2.5D 动画视频渲染成流口水白沫或假胡子）：严禁把「嘴屑 / 碎屑 / 嘴角沾满奶粉或白胡子 / 嘴边奶油渍或酱汁渍 / 脸颊饭粒」设计为偷吃证据或特写细节！凡需表现偷吃、闯祸或抓现行铁证，一律改用轮廓干净鲜明的实体大道具与肢体状态（如空罐倒在爪边、爪子按着空包装或小勺、脑袋卡进空罐口、空盘被舔得反光、怀里揣着空盒等）！`;
+9) 禁用细碎嘴屑/面部粉渍当视觉铁证（防 2D/2.5D 动画视频渲染成流口水白沫或假胡子）：严禁把「嘴屑 / 碎屑 / 嘴角沾满奶粉或白胡子 / 嘴边奶油渍或酱汁渍 / 脸颊饭粒」设计为偷吃证据或特写细节！凡需表现偷吃、闯祸或抓现行铁证，一律改用轮廓干净鲜明的实体大道具与肢体状态（如空罐倒在爪边、爪子按着空包装或小勺、脑袋卡进空罐口、空盘被舔得反光、怀里揣着空盒等）！
+10) 必守「单根直球真因果 + 活人坑活人当面交锋 + 多元切口轮换」三铁律：
+   - 单根直球真因果（零多梗缝合、零无常识伪逻辑）：全片 80 秒只准围绕 1 条三岁小孩 3 秒能听懂的真因果从头推到底！严禁为了凑热闹把两三个不相关的梗硬缝进同一集，严禁编造毫无日常常识与原著依据的伪逻辑强行搭桥（如拔下没插电的数据线贴手腕吸平板妖毒、蓝色全息代码改物理重力/黑洞、焊喷气涡轮、缠铜线电磁吸引等）！
+   - 活人坑活人当面交锋（零死物独角戏、零设备弹窗当说话人）：核心戏剧冲突必须是 2–4 名已建卡活人角色在场当面的推拉、设局、甩锅、字面较真或抓现行！严禁让角色独自在房间对着平板/手机/机器自言自语演超过 15 秒独角戏，严禁把平板提示、手机弹窗、系统语音播报、电子音写成台词说话人！
+   - 张三李四替换必死测试与多元切口轮换：核心笑点必须死死长在该角色独有的职业本能、关系双标软肋、日常反差癖好、常识盲区或（近期未在冷却期的）专属设定上——换成普通人“张三李四”必须当场不成立，但同一角色严禁反复薅同一个生理/技能奇观梗；
+11) 严禁把「压碎/摔烂游戏机、掌机或电脑主机」当成万能水结局，未指定时严禁反复拿同一游戏宅角色破财当包袱！
+12) 中段反顺拐铁律（严禁「闯祸撒谎 → 叫人来查 → 开门直接掀底抓包 → 没收惩罚」一条直线按正常人常理顺拐到底！）：第 2 拍或第 3 拍必须设计至少 1 记超出观众预料的「脑回路脱线神转折」或「二次物理折返」——例如：①面不改色说出字面无法反驳却完全违背常理的冷面神诡辩或荒诞优先级（如明抢不算偷、把明显晕厥夸成睡眠质量真好、人丢了只清点猫和零食说没少、为洗脱小错理直气壮自爆十倍大罪、心虚溜走瞎扯完全不合逻辑的借口）；②铺垫得像要走心或放大招的假严肃气氛，0.5 秒荒诞破功；③费劲救到一半手滑二次重砸或认真帮倒忙把局面彻底焊死！同时严守「隐情把柄明拍铁律」：凡是让某角色吃哑巴亏咽下辩解、不敢指认共犯（如私藏违禁零食怕自爆），必须在台词里用半句话把家规禁令或把柄明明白白点出来，绝对禁止只留在编剧脑补里让观众看不懂她为什么不辩解！`;
 
 const STAGE1_GEMINI_TOPICS_SYSTEM_PROMPT = `${V72_SHARED_SYSTEM_PROMPT}
 只输出一个合法 JSON 对象，格式严格为：{"blueprints":[{"engineId":"选用的引擎id（未选用填空串）","engineName":"选用的引擎名称（未选用填空串）","title":"角色名：一句不剧透性格短句","mechanism":"一句大白话点明人物欲望、误判逻辑与不可逆因果（禁写『两重/三重错位叠加』套话）","openingHook":"前5秒具体画面动作与第一句反常识短台词","fourBeats":["1. 起手／0-20秒：...","2. 升级与假转机／20-45秒：...","3. 不可逆破防／45-68秒：...","4. 代价回扣／68-85秒：..."],"endingFreeze":"最后一秒带不可逆代价或旧话/旧物回扣的冷面定格画面与环境音"}]}。`;
@@ -233,9 +243,50 @@ const STAGE1_GEMINI_TURN_SYSTEM_PROMPT = `${V72_SHARED_SYSTEM_PROMPT}
 const STAGE2_LORA_SYSTEM_PROMPT = `${V72_STAGE2_SFT_BASE_PROMPT}
 写分场剧本时严格使用标准纯文本格式：
 1. 场头用 **场号　内/外　地点　日/夜　（起–止 秒）**（严禁写“第1场”，室内标「内」、室外标「外」，全片 3–4 场、最多不超过 5 场，总时长贴合目标秒数）。
-2. 动作行用干净直观的白描动作、1–2 秒静音微表演推进因果，动作描写与说话人标签统一使用角色标准登记名，绝不加任何【】或 [固定中景] 等方括号标签，绝不口头解释笑点；按动作需要交代在场人物、地面宠物与核心道具相对桌、椅、沙发、玄关门等家具的清晰相对位置与坐立蹲卧初态（严禁把静止宠物模糊挂在跑动角色的“脚边/身旁”，严禁堆砌跨桌勾椅腿撞对称斜坡等复杂几何机关）；严禁写「嘴屑 / 嘴角白奶粉胡子 / 嘴边奶油渍或酱汁碎屑」等细碎面部污渍（防动画视频画成流口水白沫），偷吃或闯祸铁证一律用干净实体大道具状态表现。
-3. 台词行严格用 > 角色名：台词原话（绝不在台词后跟括号动作注记；台词内容严格遵守每名角色的家庭称呼/昵称与字数红线；每 12–15 秒须有一句实质短台词推进喜剧认知，严禁连续 18 秒以上纯靠「唔/呃/啊/嘿咻」硬撑动作戏；若蓝图已设定明确禁令或约定，第 1 场相关台词须把约定载体词与禁令意思一起说清楚，严禁缩句弄丢前提；严禁跨集复读历史样片专属旧台词）。
+2. 动作行用干净直观的白描动作、1–2 秒静音微表演推进因果，动作描写与说话人标签统一使用角色标准登记名，绝不加任何【】或 [固定中景] 等方括号标签，绝不口头解释笑点；若当前拍次角色自然产生荒诞联想、误判脑补、心虚想象或灵光一现，按需直接用自然动作句写出其头顶留白处浮现一只白色云朵/虚线联想气泡（气泡内展示直观迷你 Q 版动作画面，不用方括号标签，也不画抽象等式公式）；按动作需要交代在场人物、地面宠物与核心道具相对桌、椅、沙发、玄关门等家具的清晰相对位置与坐立蹲卧初态（严禁把静止宠物模糊挂在跑动角色的“脚边/身旁”，严禁堆砌跨桌勾椅腿撞对称斜坡等复杂几何机关）；严禁写「嘴屑 / 嘴角白奶粉胡子 / 嘴边奶油渍或酱汁碎屑」等细碎面部污渍（防动画视频画成流口水白沫），偷吃或闯祸铁证一律用干净实体大道具状态表现。
+3. 台词行严格用 > 角色名：台词原话（绝不在台词后跟括号动作注记；台词内容严格遵守每名角色的家庭称呼/昵称与字数红线，干最荒诞的事说最朴素直白的活人大白话歪理或冷实话，严禁拽四字成语与生硬谐音双关；每 12–15 秒须有一句实质短台词推进喜剧认知，严禁连续 18 秒以上纯靠「唔/呃/啊/嘿咻」硬撑动作戏；若蓝图已设定明确禁令或约定，第 1 场相关台词须把约定载体词与禁令意思一起说清楚，严禁缩句弄丢前提；严禁跨集复读历史样片专属旧台词）。
 4. 只输出分场剧本正文（约 1200–2100 字，从 **1　...** 开始，禁止写「全身石化 / 全身变灰石化」），不要输出剧名标题行、不要 JSON、不要代码块、不要任何尾注解释。`;
+
+const STAGE2_GEMINI_DEADPAN_SYSTEM_PROMPT = `你是专精 B 站百万播放二次元魔丸群像喜剧的顶级分场编剧。请将给定蓝图展开为可直接拍摄的 75–95 秒完整分场剧本（严格 3–4 场，最多不超过 5 场）。
+严格服从输入给定的「项目资料库权威角色档案、双向专属称呼与 OOC 死红线」，绝不跨班底串戏、绝不新增列表外路人、绝不更改固定穿搭、物理设定或专属称呼。
+
+【五条冷面喜剧硬标准】
+1. **极简冷面分镜白描 + 零凑数小挂件**：每段动作行只写 1–2 句干脆利落的白描动作，用极度克制冷静的笔调直给荒诞离谱的卡通画面；全片只靠 1–2 件核心主道具与角色/宠物天然体态遮挡出戏，绝对禁止临时抓发圈、贴纸、绳子等多余装饰小挂件往角色或宠物身上套来硬凑视觉误会！严禁堆砌网文/贴纸式腻歪形容词（严禁满篇写三白点高频闪烁、呆毛微翘、满足淡红晕、红色十字青筋等贴纸说明书），严禁滥用「全身石化 / 全身变灰石化」，严禁写嘴角碎屑/白沫/奶粉胡子特写（闯祸或偷吃铁证一律用空罐、小勺、包装盒等干净实体大道具状态表现）。
+2. **活人当面交锋 + 中段脱线暴击（反顺拐）**：全程必须是 2–4 名已建卡活人角色的当面推拉、甩锅、设局或字面较真；中段（第 2–3 场）必须把角色不在同一频道的「冷面神诡辩 / 荒诞优先级 / 自爆大罪洗小罪 / 假严肃 0.5 秒破功 / 二次物理折返」演透，严禁写成全员讲常理的平顺直线抓包剧！每 12–15 秒须有一句实质短台词推进错位认知，严禁连续 18 秒以上独自对着平板/手机/机器演无词哑剧；绝对禁止把平板提示、手机弹窗、系统语音、电子音、旁白写成「> 说话人：台词」！
+3. **纯天然活人大白话冷刀子 + 尾刀单点死磕（严禁双话题拼句）**：每句台词 3–14 字，越疯魔荒诞的场面越说最朴素直白的活人大白话歪理或冷实话（严禁编造「高频率XX热身」「战术性撤退」「保持清醒的秘诀」等 AI 书面造词，严禁拽四字成语与生硬谐音双关）；全片最后一句收尾尾刀只准瞄准 1 个靶子一刀捅穿（要么对着铁证把开场那句荒唐嘴硬面不改色复读到底，要么顺着对方的谎话一刀反将一军，要么对受害者单点倒打一耙），绝对禁止在最后一句台词里用逗号/句号硬拼两个不同话题去“一箭双雕”同时回两件事或两个人！
+4. **清晰空间站位与零瞬移**：按动作需要简明锚定人物、宠物与核心道具相对桌、椅、沙发、玄关门等家具的位置（严禁把静止宠物模糊挂在跑动角色的“脚边/身旁”）；平行切场 A→B→A 期间留在原房间的角色绝不可无离场与返场动作就跨房间瞬移搭话；若第 1 场涉及蓝图明确禁令或约定，叮嘱台词须把约定载体词与禁令意思一起说清楚。
+5. **严格标准格式**：
+   - 场头严格格式：**1　内　客厅　日　（0–22 秒）**（严禁写“第1场”，室内标「内」、室外标「外」，时间轴连续）。
+   - 台词行严格格式：> 标准登记名：台词原话（冒号前必须用资料库标准登记名，绝不在台词后跟括号动作注记；台词内容严格使用资料卡规定的家庭称呼/昵称与短句字数上限）。
+   - 只输出纯净分场剧本正文（约 900–1700 字，直接从 **1　...** 开始），严禁输出剧名标题、JSON、Markdown 代码块、思考标签或任何尾注解释！`;
+
+const INANIMATE_OR_SYSTEM_SPEAKER_RE =
+  /(?:提示|系统|弹窗|屏幕|平板|手机|电脑|主机|掌机|电视|机器|广播|播报|电子音|提示音|音效|环境音|旁白|画外音|字幕|闹钟|音响|喇叭)/u;
+
+const PSEUDO_LOGIC_STITCHING_TOPIC_RE =
+  /(?:拔.{0,10}(?:充电线|数据线).{0,16}(?:吸|导|排|引).{0,8}(?:毒|邪|妖)|全息键盘|以太编辑.{0,8}(?:重力|参数)|重力参数|像素暗格|焊.{0,6}涡轮|电磁牵引)/u;
+
+const BLAND_CHORE_PUNISHMENT_ENDING_RE =
+  /(?:刷碗海绵|洗碗海绵|洗碗布|百洁布|(?:递|塞给).{0,8}(?:抹布|拖把|扫把)|(?:去|罚|乖乖).{0,10}(?:刷碗|洗碗|刷盘子|洗盘子|把.{0,4}(?:碗|盘子|锅|地板).{0,4}(?:刷|洗|拖|擦)干净|拖地|擦地板|扫地|写检讨|抄作业|面壁))/u;
+
+const MOUTH_CRUMB_STAIN_RE =
+  /(?:(?:嘴角|嘴边|唇边|脸颊).{0,6}(?:沾着|粘着|挂着|残留|留着)?.{0,6}(?:蛋糕屑|饼干屑|面包屑|点心屑|碎屑|残渣|奶粉胡子|白沫|奶油渍|酱汁渍)|沾着(?:蛋糕屑|饼干屑|面包屑|碎屑)的.{0,4}脸|奶粉胡子)/u;
+
+function isLocalQuantLoopbackUrl(baseUrl, env = process.env) {
+  const raw = String(baseUrl || "").trim();
+  if (!raw) return true;
+  try {
+    const parsed = new URL(raw);
+    const host = String(parsed.hostname || "").trim().toLowerCase();
+    const isLoopback = host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+    if (!isLoopback) return false;
+    const expectedPort = Number(env.LOCAL_V7_PORT || 8081);
+    const actualPort = Number(parsed.port || (parsed.protocol === "https:" ? 443 : 80));
+    return Number.isInteger(actualPort) && actualPort === expectedPort;
+  } catch {
+    return false;
+  }
+}
 
 function isVoiceOnlyRow(row) {
   const facet = String(row?.facet || "").trim();
@@ -428,11 +479,11 @@ export function buildDirectorV7LibraryBundle({
   }
   if (memes.length) {
     const pinnedOnly = memes.filter((m) => m.pinned);
-    const listToRender = pinnedOnly.length ? pinnedOnly : memes.slice(0, 6);
+    const listToRender = pinnedOnly.length ? pinnedOnly : memes.slice(0, 3);
     lines.push(
       pinnedOnly.length
         ? "\n## 【本集作者置顶必融系列梗】"
-        : "\n## 【本系列可选生活梗（仅在绝对自然贴切时点缀，禁止硬塞）】"
+        : "\n## 【本系列可选生活梗（非必选项：与本集唯一单根主线无关时一律忽略，严禁为凑梗硬缝进主线）】"
     );
     for (const m of listToRender) {
       lines.push(`- 「${m.subject}」${m.scene ? `（适用场景：${m.scene}）` : ""}：${m.detail}`);
@@ -458,10 +509,20 @@ export function buildDirectorV7LibraryBundle({
       .map((eng) => [String(eng.id).trim(), eng])
   );
   const engineSampleLimit = Math.min(6, Math.max(4, (Number(topicCount) || 2) + 3));
+  const castProbeNames = [
+    ...characterNames,
+    ...characters.flatMap((ch) => [...(ch.aliases || []), ...(ch.terms || [])])
+  ];
   const rawSelectedEngines = !control.disableStoryEngines && typeof library.selectStoryEnginesForTopics === "function"
-    ? library.selectStoryEnginesForTopics(seriesName, { count: Math.max(2, Number(topicCount) || 2) })
+    ? library.selectStoryEnginesForTopics(seriesName, {
+        count: Math.max(2, Number(topicCount) || 2),
+        characterNames: castProbeNames
+      })
     : allActiveEngines;
-  const storyEngines = pickCategoryDiverseEngines(rawSelectedEngines, engineSampleLimit);
+  const prioritizedEngines = prioritizeCrossCastStoryEngines(rawSelectedEngines, {
+    characterNames: castProbeNames
+  });
+  const storyEngines = pickCategoryDiverseEngines(prioritizedEngines, engineSampleLimit);
 
   return {
     series: seriesName,
@@ -540,7 +601,12 @@ export function buildStage2ScopedAuthorityBlock(
   for (const ch of scopedCharacters) {
     const aliasNote = ch.aliases?.length ? `（别名/昵称：${ch.aliases.join("、")}）` : "";
     lines.push(`### ${ch.name}${aliasNote}`);
-    for (const f of ch.facets || []) {
+    const rawFacets = Array.isArray(ch.facets) ? ch.facets : [];
+    // Stage-1 已将角色切口落实进四拍蓝图；Stage-2 本地 14B 仅保留人设红线、性格称谓与外观，对齐 6144 训练窗口
+    const stage2Facets = rawFacets.length > 1
+      ? rawFacets.filter((f) => f.facet !== "人设本体与魔丸喜剧抓手" && f.facet !== "多元喜剧切口轮换库")
+      : rawFacets;
+    for (const f of (stage2Facets.length ? stage2Facets : rawFacets)) {
       lines.push(`- 【${f.facet}】${f.detail}`);
     }
   }
@@ -554,8 +620,15 @@ export function buildStage2ScopedAuthorityBlock(
   );
 
   if (Array.isArray(libraryBundle.settings) && libraryBundle.settings.length) {
+    const scopedTokens = scopedCharacters.flatMap((ch) => [ch.name, ...(ch.aliases || [])]).filter(Boolean);
+    const matchedSettings = matchedCharacters.length >= 2
+      ? libraryBundle.settings.filter((s) =>
+          scopedTokens.some((tok) => `${s.subject} ${s.detail}`.includes(tok))
+        )
+      : [];
+    const effectiveSettings = matchedSettings.length ? matchedSettings : libraryBundle.settings;
     lines.push("\n## 【本系列常驻空间与世界设定】");
-    for (const s of libraryBundle.settings) {
+    for (const s of effectiveSettings) {
       lines.push(`- 【${s.subject} · ${s.facet}】${s.detail}`);
     }
   }
@@ -616,7 +689,7 @@ export function extractLibraryRedlines(characters = []) {
       });
     }
 
-    const forbidRegex = /(?:绝不说|严禁说|禁止出现|不许说)[“「『"]([^”」』"\n]{2,24})[”」』"]/gu;
+    const forbidRegex = /(?:绝不说|严禁说|禁止出现|不许说)[“「『"]([^”」』"\n]{1,24})[”」』"]/gu;
     let m;
     while ((m = forbidRegex.exec(joined)) !== null) {
       const phrase = m[1].trim();
@@ -660,7 +733,8 @@ function detectConsecutiveRecentTopicLead(recentTopics = [], libraryBundle = nul
 }
 
 const SCENE_HEADING_LINE_RE = /^\s*(?:\*\*)?(\d+)[　\s]+(内|外|内外)[　\s]+(.+?)(?:\*\*)?\s*$/u;
-const DIALOGUE_LINE_RE = /^\s*>\s*([^：:\n]{1,32})[：:]\s*(.+?)\s*$/u;
+const DIALOGUE_LINE_RE = /^\s*[>＞]\s*([^：:\n]{1,32})[：:]\s*(.+?)\s*$/u;
+const BARE_REGISTERED_DIALOGUE_RE = /^(?:\*\*|[-•]\s*)?([^：:*\s]{1,20})(?:\*\*)?[：:]\s*(.+?)\s*$/u;
 const QUOTED_SPAN_SPLIT_RE = /(「[^」]*」|『[^』]*』|“[^”]*”|"[^"]*")/gu;
 
 function buildNarrativeSelfAliasPairs(aliasToCanonical) {
@@ -760,15 +834,29 @@ export function parseDirectorV7Screenplay(rawText, { aliasToCanonical = new Map(
       continue;
     }
 
-    const dlgMatch = DIALOGUE_LINE_RE.exec(trimmed);
+    let dlgMatch = DIALOGUE_LINE_RE.exec(trimmed);
+    let isBareRegisteredDialogue = false;
+    if (!dlgMatch && aliasToCanonical.size > 0) {
+      const bareMatch = BARE_REGISTERED_DIALOGUE_RE.exec(trimmed);
+      if (bareMatch && aliasToCanonical.has(bareMatch[1].trim())) {
+        dlgMatch = bareMatch;
+        isBareRegisteredDialogue = true;
+      }
+    }
     if (dlgMatch) {
       const rawSpeaker = dlgMatch[1].replace(/^\*\*|\*\*$/gu, "").trim();
       const speaker = aliasToCanonical.get(rawSpeaker) || rawSpeaker;
       // 剥除行尾或行首偶发的舞台括号提示，保证台词纯净可配音
-      const cleanLine = dlgMatch[2]
+      let cleanLine = dlgMatch[2]
         .replace(/^\s*[（(][^）)]{1,24}[）)]\s*/u, "")
         .replace(/\s*[（(][^）)]{1,24}[）)]\s*$/u, "")
         .trim();
+      if (isBareRegisteredDialogue) {
+        const unwrapped = /^(?:「([^」]+)」|『([^』]+)』|“([^”]+)”|"([^"]+)")$/u.exec(cleanLine);
+        if (unwrapped) {
+          cleanLine = (unwrapped[1] || unwrapped[2] || unwrapped[3] || unwrapped[4] || cleanLine).trim();
+        }
+      }
       if (speaker && cleanLine) {
         const dlgEntry = { speaker, line: cleanLine };
         dialogueLines.push(dlgEntry);
@@ -817,6 +905,188 @@ export function renderScreenplayAsProse(storyText) {
 const FULL_BODY_PETRIFICATION_CLICHE_RE = /(?:全身(?:瞬间)?(?:变灰|灰白)?石化|变灰石化|灰白石化|化作(?:灰白)?石像|变成(?:灰白)?石像)/u;
 const LEAVE_CARRIER_PROHIBITION_TROPE_RE = /(?:不准|不许|不能|禁止|严禁|不离)[^。；\n]{0,10}(?:离开|下|迈出|踏出|跨出|走出|离)(?:这张|这把|这块|这片|这个|这间|这条|脚下)?[\p{Script=Han}]{1,6}/u;
 const CARRY_BOUNDARY_OBJECT_TROPE_RE = /(?:绑在|贴在|粘在|顶在|扣住|抱住|剪成|裁开|带着|搬着|背着|搬椅|带椅|带毯|连人带)/u;
+
+export const HIGH_SALIENCE_COMEDY_MOTIFS = Object.freeze([
+  Object.freeze({
+    id: "abundance_revival",
+    label: "丰饶不死/自愈复活冒绿光绿花",
+    pattern: /(?:丰饶|不死(?:之身|体质|被动)|自愈(?:绿光|绿花|被动|复活|试毒)|冒(?:出)?(?:小)?绿花|复活绿(?:花|光))/u
+  }),
+  Object.freeze({
+    id: "clockwork_windup",
+    label: "拧后背发条/发条超速暴走",
+    pattern: /(?:拧(?:满|动|两圈|紧|到底)?[^。，\n]{0,6}发条|后背[^。，\n]{0,6}发条|发条[^。，\n]{0,8}(?:暴走|狂奔|弹射|停转|满弦|拧到底))/u
+  }),
+  Object.freeze({
+    id: "spirit_whisper",
+    label: "言灵「听我说」强制吐真话",
+    pattern: /(?:言灵|听我说[，,：:、])/u
+  }),
+  Object.freeze({
+    id: "trashcan_rummage",
+    label: "翻垃圾桶/钻废纸箱寻宝",
+    pattern: /(?:翻(?:开|出)?[^。，\n]{0,6}(?:垃圾桶|废纸箱|快递大?纸箱)|钻[^。，\n]{0,6}(?:垃圾桶|废纸箱|快递大?纸箱)|垃圾桶[^。，\n]{0,8}(?:金色传说|寻宝|本能))/u
+  }),
+  Object.freeze({
+    id: "gacha_pity_pull",
+    label: "抽卡歪小保底/氪648玄学",
+    pattern: /(?:小保底|大保底|十连(?:抽|全歪)?|氪(?:金|一单)?\s*648|6480|抽卡(?:连歪|必歪|玄学|出金))/u
+  }),
+  Object.freeze({
+    id: "archaic_slash_literal",
+    label: "把砍一刀/清体力当真剑除魔砍设备",
+    pattern: /(?:砍一刀|清体力[^。\n]{0,45}(?:除魔|暗杀|真砍|劈|平板|手机))/u
+  }),
+  Object.freeze({
+    id: "antler_snag_rack",
+    label: "巨型鹿角卡门框或当挂架",
+    pattern: /鹿角[^。，\n]{0,10}(?:卡住|卡门|挂满|衣架|晾衣|挂架)/u
+  }),
+  Object.freeze({
+    id: "oven_defrost",
+    label: "塞进烤炉/烤箱解冻烘烤",
+    pattern: /(?:塞进|推进|放进)[^。，\n]{0,8}(?:面包)?烤(?:炉|箱)[^。\n]{0,12}(?:解冻|烤焦|刷黄油)/u
+  }),
+  Object.freeze({
+    id: "totem_projection",
+    label: "黑曜石图腾阵误投屏真心话",
+    pattern: /(?:图腾(?:大)?阵|黑曜石(?:大阵|柱)|占卜阵)[^。\n]{0,18}(?:投屏|发光大字|乱码|真心话)/u
+  }),
+  Object.freeze({
+    id: "maid_switch_dial",
+    label: "偷拨机械女仆背后模式旋钮/开关",
+    pattern: /(?:螺丝刀|偷拨|偷拧)[^。\n]{0,14}(?:模式旋钮|背后开关|定时开关|检修盖)/u
+  }),
+  Object.freeze({
+    id: "weight_scale_crush",
+    label: "体重秤/电子秤称重压裂爆表",
+    pattern: /(?:电子秤|体重秤|台秤)[^。\n]{0,14}(?:裂|爆表|碎|弹簧|超重)/u
+  }),
+  Object.freeze({
+    id: "steam_eyemask_cat",
+    label: "发热/蒸汽眼罩粘猫毛",
+    pattern: /(?:发热眼罩|蒸汽眼罩)/u
+  }),
+  Object.freeze({
+    id: "face_id_pillow",
+    label: "防沉迷人脸识别刷脸乌龙",
+    pattern: /(?:人脸识别|未成年防沉迷)[^。\n]{0,16}(?:刷脸|抱枕)/u
+  })
+]);
+
+export function detectActiveMotifCooldowns({
+  recentTopics = [],
+  collectedTopics = [],
+  direction = "",
+  recentWindow = 8
+} = {}) {
+  const dirText = String(direction || "");
+  const recentSlice = (Array.isArray(recentTopics) ? recentTopics : []).slice(0, Math.max(1, recentWindow));
+  const batchSlice = Array.isArray(collectedTopics) ? collectedTopics : [];
+  const active = [];
+  for (const motif of HIGH_SALIENCE_COMEDY_MOTIFS) {
+    if (dirText && motif.pattern.test(dirText)) continue;
+    let sourceTitle = "";
+    let fromSameBatch = false;
+    for (const item of batchSlice) {
+      const probe = `${item?.title || ""} ${item?.tagline || ""} ${item?.openingHook || ""} ${item?.coreConflict || ""} ${item?.escalationSecond || ""} ${item?.endingTwist || ""}`;
+      if (motif.pattern.test(probe)) {
+        sourceTitle = item?.title || "同批候选";
+        fromSameBatch = true;
+        break;
+      }
+    }
+    if (!sourceTitle) {
+      for (const item of recentSlice) {
+        const probe = `${item?.title || ""} ${item?.tagline || ""}`;
+        if (motif.pattern.test(probe)) {
+          sourceTitle = item?.title || "近期旧集";
+          break;
+        }
+      }
+    }
+    if (sourceTitle) {
+      active.push({ ...motif, sourceTitle, fromSameBatch });
+    }
+  }
+  return active;
+}
+
+export function buildRecentMotifCooldownPrompt({ recentTopics = [], direction = "", recentWindow = 8 } = {}) {
+  const active = detectActiveMotifCooldowns({ recentTopics, direction, recentWindow });
+  if (!active.length) return "";
+  const items = active.map((m) => `「${m.label}」（近期《${m.sourceTitle}》已用）`).join("、");
+  return `## 【近期特征梗自动冷却锁（最高避重红线：以下梗最近 ${recentWindow} 条内刚用过，本轮严禁再次出现，连作配菜过场也不行！）】\n- 冷却停用清单：${items}\n- 请直接切换到各角色资料卡里完全不同的其他喜剧切口（如职业脑回路、日常护短双标、带娃家务错位、私密小癖好防抓包、数码/机械盲区等）构思全新故事！`;
+}
+
+export function lintDirectorV7ConceptRedlines({
+  text = "",
+  endingText = "",
+  title = "",
+  authorizedText = "",
+  recentTopics = [],
+  collectedTopics = [],
+  recentWindow = 8,
+  path = "/topics",
+  subjectLabel = "选题"
+} = {}) {
+  const issues = [];
+  const fullText = `${title || ""} ${text || ""} ${endingText || ""}`.trim();
+  const dirText = String(authorizedText || "");
+  const titleTag = title ? `《${title}》` : "";
+  const push = (code, reason) => issues.push({ code, path, reason });
+
+  const activeCooldownMotifs = detectActiveMotifCooldowns({
+    recentTopics,
+    collectedTopics,
+    direction: dirText,
+    recentWindow
+  });
+  for (const cd of activeCooldownMotifs) {
+    if (cd.pattern.test(fullText)) {
+      push(
+        "DIRECTOR_V7_TOPIC_MOTIF_COOLDOWN",
+        cd.fromSameBatch
+          ? `同批次另一条候选《${cd.sourceTitle}》已使用特征梗「${cd.label}」，${subjectLabel}${titleTag}严禁重复使用该梗，须切换到角色其他喜剧切口`
+          : `特征梗「${cd.label}」在近期《${cd.sourceTitle}》中刚使用过、当前处于 ${recentWindow} 集防腻冷却期；${subjectLabel}${titleTag}严禁再次使用（连顺带提及也不行），请切换到该角色的其他日常反差切口`
+      );
+    }
+  }
+  const matchedSalientMotifs = HIGH_SALIENCE_COMEDY_MOTIFS.filter(
+    (m) => m.pattern.test(fullText) && !(dirText && m.pattern.test(dirText))
+  );
+  if (matchedSalientMotifs.length >= 2) {
+    push(
+      "DIRECTOR_V7_TOPIC_DOUBLE_GIMMICK_STUFFING",
+      `${subjectLabel}${titleTag}在单集 80 秒内同时叠塞了「${matchedSalientMotifs[0].label}」与「${matchedSalientMotifs[1].label}」两个重型特征梗，违反单核递进原则；请只保留 1 个核心切口打透，彻底删掉硬塞的第二个梗`
+    );
+  }
+
+  if (
+    /(?:^|[\s\n，。；、！？：:「『“">（(])(?:平板提示|手机提示|系统提示|游戏提示|电子音|系统播报|弹窗提示)[：:]/u.test(fullText)
+    && !/(?:平板提示|手机提示|系统提示|电子音)/u.test(dirText)
+  ) {
+    push(
+      "DIRECTOR_V7_TOPIC_INANIMATE_SPEAKER",
+      `${subjectLabel}${titleTag}把平板/手机/系统提示音写成了对话角色；戏剧交锋必须发生在活人角色之间，严禁对着设备弹窗演独角戏`
+    );
+  }
+  if (PSEUDO_LOGIC_STITCHING_TOPIC_RE.test(fullText) && !PSEUDO_LOGIC_STITCHING_TOPIC_RE.test(dirText)) {
+    push(
+      "DIRECTOR_V7_TOPIC_PSEUDO_LOGIC_STITCHING",
+      `${subjectLabel}${titleTag}编造了缺乏日常常识与原著依据的伪科学/伪物理搭桥机关（如拔数据线贴手腕吸毒、全息代码改重力、焊涡轮/电磁牵引）；请改为三岁小孩 3 秒能懂的朴素直球真因果`
+    );
+  }
+  const endingProbe = String(endingText || "");
+  if (endingProbe && BLAND_CHORE_PUNISHMENT_ENDING_RE.test(endingProbe) && !BLAND_CHORE_PUNISHMENT_ENDING_RE.test(dirText)) {
+    push(
+      "DIRECTOR_V7_TOPIC_BLAND_CHORE_ENDING",
+      `${subjectLabel}${titleTag}收尾落入了「递海绵/抹布罚去刷碗刷盘子拖地」这类平淡三次元家务管教套路，缺乏魔丸二次元喜剧杀伤力；请改为顺着荒唐借口加倍当真反坑、倒打一耙冷面嫌弃或将计就计把苦果全塞回始作俑者怀里的生猛回旋镖`
+    );
+  }
+
+  return issues;
+}
 
 function hasLeaveCarrierLoopholeTrope(text) {
   const s = String(text || "");
@@ -910,6 +1180,20 @@ export function lintDirectorV7TopicCandidate(
       "DIRECTOR_V7_TOPIC_MECHANISM_CLONE",
       `选题《${candidate?.title || ""}》复刻了已拍旧例的「禁止离开某载体（椅子/地毯/垫子）→带着载体移动钻字面漏洞」同构换皮套路；请彻底换一个全新的日常冲突切口`
     );
+  }
+
+  // 2b/2c) 拦截近期 8 条内已用过的「高辨识度特征梗/奇观技能」连发、单集双大梗、死物说话人、伪逻辑缝合与家务软收尾
+  for (const issue of lintDirectorV7ConceptRedlines({
+    text: fullText,
+    endingText: `${candidate?.endingTwist || ""}`,
+    title: candidate?.title || "",
+    authorizedText: dirText,
+    recentTopics,
+    collectedTopics,
+    path: "/topics",
+    subjectLabel: "选题"
+  })) {
+    issues.push(issue);
   }
 
   // 3) 拦截与近期选题核心机制高重合（同一主角 + 核心机制 4-gram 重合率过高）
@@ -1235,8 +1519,12 @@ function splitOverlongSpeechIntoShortChunks(quote, maxAllowed) {
 }
 
 function formatStage2LintRetryReason(detail, libraryBundle = null) {
-  if (!detail || detail.code !== "DIRECTOR_V7_SPEECH_LENGTH_OOC") {
-    return detail?.reason || "";
+  if (!detail) return "";
+  if (detail.code === "DIRECTOR_V7_DIALOGUE_TOO_FEW") {
+    return `${detail.reason}；严禁把角色台词混写在动作叙述句的引号里或漏掉行首「> 」，必须把角色说的每一句话单独另起一行写成「> 标准角色名：台词原话」！`;
+  }
+  if (detail.code !== "DIRECTOR_V7_SPEECH_LENGTH_OOC") {
+    return detail.reason || "";
   }
   const m = /^角色「([^」]+)」违反短句人设红线（上限\s*(\d+)\s*个有效字，当前\s*(\d+)\s*字）：「([\s\S]+)」$/u.exec(
     String(detail.reason || "")
@@ -1418,6 +1706,7 @@ export function lintDirectorV7Script(
     creatorContext = {},
     planState = {},
     blueprintText = "",
+    title = "",
     excludeCorpusEpisodeId = ""
   } = {}
 ) {
@@ -1444,11 +1733,43 @@ export function lintDirectorV7Script(
       "剧本正文使用了陈旧套路「全身石化 / 全身变灰石化」；请改为贴合角色与道具的具体微动作定格（如手悬停半空、勺子滑落、默默把门关回等）"
     );
   }
+  const upstreamAllowsMouthCrumb = MOUTH_CRUMB_STAIN_RE.test(
+    [planState?.premise, ...(planState?.lockedDialogue || []), creatorContext?.constraints].filter(Boolean).join(" ")
+  );
+  if (!upstreamAllowsMouthCrumb && MOUTH_CRUMB_STAIN_RE.test(raw)) {
+    push(
+      "DIRECTOR_V7_MOUTH_CRUMB_STAIN_OOC",
+      "/storyText",
+      "剧本正文写了「嘴角蛋糕屑/饼干屑/奶粉胡子/嘴边奶油酱渍」等细碎面部污渍（易导致动画视频渲染成流口水白沫或假胡子）；请删去嘴角碎屑/污渍描写，一律改用空盘、空纸托、空罐、小勺等干净实体大道具当铁证"
+    );
+  }
 
   const parsed = parseDirectorV7Screenplay(raw, {
     aliasToCanonical: libraryBundle?.aliasToCanonical || new Map(),
     targetDurationSeconds: creatorContext?.targetDurationSeconds
   });
+
+  const cleanTitle = stripTitleBrackets(title || "");
+  const titleSpeakerMatch = /^([^：:\s]{1,16})[：:](.+)$/u.exec(cleanTitle);
+  if (titleSpeakerMatch && (libraryBundle?.characterNames?.length || 0) > 0) {
+    const rawTitleLead = titleSpeakerMatch[1].trim();
+    const canonicalTitleLead = libraryBundle?.aliasToCanonical?.get(rawTitleLead) || rawTitleLead;
+    const isKnownSeriesCharacter = (libraryBundle?.characterNames || []).includes(canonicalTitleLead);
+    const authorLockedSameTitle =
+      stripTitleBrackets(planState?.workingTitle || "") === cleanTitle
+      && (planState?.confirmed || []).some((c) => (!c?.source || c.source === "author") && String(c?.statement || "").includes(cleanTitle));
+    if (isKnownSeriesCharacter && !authorLockedSameTitle) {
+      const leadSpoke = parsed.dialogueLines.some((d) => d.speaker === canonicalTitleLead);
+      const leadInText = parsed.storyText.includes(canonicalTitleLead) || parsed.storyText.includes(rawTitleLead);
+      if (!leadSpoke && !leadInText) {
+        push(
+          "DIRECTOR_V7_DANGLING_TITLE_CHARACTER",
+          "/title",
+          `标题《${cleanTitle}》以角色「${canonicalTitleLead}」挂名，但正文中该角色全程未出场也未开口（悬空标题）；请改用正文中实际出场并发声的核心角色及真实包袱命名`
+        );
+      }
+    }
+  }
 
   if (parsed.scenes.length < 3) {
     push(
@@ -1469,6 +1790,42 @@ export function lintDirectorV7Script(
       "/dialogueLines",
       `全片对白过少（当前 ${parsed.dialogueLines.length} 句），至少需要 4 句「> 角色：台词」`
     );
+  }
+
+  // 死物设备/系统弹窗/未建卡路人充当台词说话人拦截（回放 plan-397a5a9344f74883：`> 平板提示：助力成功！`）
+  const registeredSpeakerSet = new Set(libraryBundle?.characterNames || []);
+  if (libraryBundle?.aliasToCanonical instanceof Map) {
+    for (const [alias, canonical] of libraryBundle.aliasToCanonical.entries()) {
+      if (alias) registeredSpeakerSet.add(alias);
+      if (canonical) registeredSpeakerSet.add(canonical);
+    }
+  }
+  const fixedSpeakerName = extractFixedCharacterName(creatorContext?.fixedCharacter);
+  if (fixedSpeakerName) registeredSpeakerSet.add(fixedSpeakerName);
+  for (const locked of planState?.lockedDialogue || []) {
+    const spMatch = /^\s*([^：:\s]{1,16})[：:]/u.exec(String(locked || "").trim());
+    if (spMatch?.[1]) registeredSpeakerSet.add(spMatch[1].trim());
+  }
+  const hasRegisteredCast = (libraryBundle?.characters?.length || 0) > 0;
+  const reportedBadSpeakers = new Set();
+  for (const dlg of parsed.dialogueLines) {
+    const sp = String(dlg.speaker || "").trim();
+    if (!sp || registeredSpeakerSet.has(sp) || reportedBadSpeakers.has(sp)) continue;
+    if (INANIMATE_OR_SYSTEM_SPEAKER_RE.test(sp)) {
+      reportedBadSpeakers.add(sp);
+      push(
+        "DIRECTOR_V7_INANIMATE_SPEAKER_OOC",
+        "/dialogueLines",
+        `台词行「> ${sp}：${dlg.line}」把死物设备、系统弹窗或旁白「${sp}」写成了开口说话人，破坏下游角色参考图与配音绑定；设备画面或提示音只能写进动作白描，台词行仅限已建卡活人角色（${[...(libraryBundle?.characterNames || [])].join("、") || "在场角色"}）开口`
+      );
+    } else if (hasRegisteredCast) {
+      reportedBadSpeakers.add(sp);
+      push(
+        "DIRECTOR_V7_UNREGISTERED_SPEAKER_OOC",
+        "/dialogueLines",
+        `台词行「> ${sp}：${dlg.line}」出现了资料库未建卡角色「${sp}」开口说话；仅允许已建卡标准角色名（${(libraryBundle?.characterNames || []).join("、")}）作为台词说话人`
+      );
+    }
   }
 
   const charLen = storyTextLength(parsed.storyText);
@@ -1673,10 +2030,14 @@ export function lintDirectorV7Script(
       }
     }
 
-    // 4) 资料卡明令禁止台词短语
+    // 4) 资料卡明令禁止台词短语（单字称呼如「妈」按独立称呼边界匹配，多字短语按子串匹配）
     for (const item of redlines.forbiddenPhrases) {
+      const singleCharBoundaryRe = item.phrase.length === 1
+        ? new RegExp(`(?:^|[，。！？、…~～\\s「『“"])${escapeRegExp(item.phrase)}(?:[，。！？、…~～\\s」』”"]|$)`, "u")
+        : null;
       for (const dlg of parsed.dialogueLines) {
-        if (dlg.speaker === item.character && dlg.line.includes(item.phrase)) {
+        const hit = singleCharBoundaryRe ? singleCharBoundaryRe.test(dlg.line) : dlg.line.includes(item.phrase);
+        if (dlg.speaker === item.character && hit) {
           push(
             "DIRECTOR_V7_FORBIDDEN_PHRASE_OOC",
             "/dialogueLines",
@@ -2508,17 +2869,23 @@ export class DirectorV7Client {
         )
           ? detectConsecutiveRecentTopicLead(libraryBundle?.recentTopics || [], libraryBundle)
           : "";
+      const motifCooldownBlock = buildRecentMotifCooldownPrompt({
+        recentTopics: libraryBundle?.recentTopics || [],
+        direction: topicsInput.direction || "",
+        recentWindow: 8
+      });
       const antiRepeatRules = [
         `- 严禁同构换皮与单一套路连发：不仅标题和物件不能撞车，更严禁连续套用【防撞车避重清单】里已经用滥的旧机制——例如严禁再反复写「在茶室藏丑/偷偷干好事 → 被撞破死鸭子嘴硬编借口 → 门外有人偷听误会效仿」这一套老公式！`,
         hasStoryEngines
-          ? `- 同批次强制「多维差异化」：本批 ${remaining} 个选题优先从【候选故事引擎库】里各自挑选不同类别与机制的引擎，做到「场景地点不同（跳出茶室，善用工坊、花房、雪地庭院、书房、餐厅、走廊、卧室等）、喜剧发动机不同、人物组合不同、标题句式不同（严禁批批都写『吵死了/谁稀罕/才不是/没XX，是YY』同一种傲娇否定句式）」！`
-          : `- 同批次强制「多维差异化」：本批 ${remaining} 个选题必须采用截然不同的喜剧欲望因果与升级机制，做到「场景地点不同、喜剧发动机不同、人物组合不同、标题句式不同」！`,
+          ? `- 同批次强制「多维差异化」且优先单根直球自由构思：本批 ${remaining} 个选题优先直接从角色资料卡的多元切口长出单根直球真因果（默认推荐 engineId 留空 ""，严禁为套【候选故事引擎库】把两三个互不相干的梗硬缝成拼盘；仅在确需借一粒人际错位火苗时才按需借半句），做到「场景地点不同（跳出茶室，善用工坊、花房、雪地庭院、书房、餐厅、走廊、卧室等）、喜剧发动机不同、人物组合不同、标题句式不同（严禁批批都写『吵死了/谁稀罕/才不是/没XX，是YY』同一种傲娇否定句式）」！`
+          : `- 同批次强制「多维差异化」：本批 ${remaining} 个选题必须采用截然不同的单根直球喜剧欲望因果与升级机制，做到「场景地点不同、喜剧发动机不同、人物组合不同、标题句式不同」！`,
         `- 吃瘪靶心与喜剧胜负手强制轮换：同批次 ${remaining} 个选题（以及对照【防撞车避重清单】近期记录）严禁让同一名傲娇/吐槽役角色集集当唯一沙包吃瘪，未指定固定主角时同批次每个选题的标题主角必须各不相同！灵活轮换不同角色的破功点与高光位（高冷长辈犯现代常识盲区或护短被打脸、幼崽/天然呆贪吃藏拙自爆、聪明毒舌役设局精准拿捏对手赢麻、双人幼稚较劲等）！`,
         streakLead
           ? `- 近期主角防连庄硬约束：最近已连续两集以「${streakLead}」作为标题主视角，本轮未锁定固定主角，严禁再以「${streakLead}：…」作为标题主角或唯一吃瘪沙包，必须切换班底其他角色担任标题主视角（允许「${streakLead}」作为配角正常互动或设局反杀）！`
           : "",
-        `- 充分榨干人物资料卡的日常癖好与好恶细节：优先从资料库里每个角色的真实小癖好、饮食雷点、常识盲区、怕什么、爱收藏什么、彼此专属反差（而非只写泛泛的“嘴硬”）切入立意，但正文中直接写成角色的自然习惯，严禁回显提示词元标签或「两重/三重错位叠加」模板套话；若未指定固定主角，主动轮换不同角色搭档出镜！`,
-        `- 弹性人数、功能道具预算与硬核收尾：按戏核自由选 2–4 人实质交锋，每场因果功能道具不超过 2 件（全片 3–4 件内、每件过删除测试），前两拍埋好 1–2 个可回收伏笔；结尾严禁「老实掏钱买单+比耶道谢」「纯 O_O 卖萌」「大家长推门温柔通知改期」「全身石化」，必须给出带不可逆代价或旧话/旧物回扣的硬收尾！`,
+        `- 必过「3 秒秒懂 + 张三李四替换必死测试」且强制轮换多元切口：每条起因必须是普通人 3 秒听懂的活人小算盘或日常窘境，单集只死磕 1 个直球切口（严禁在一集里叠塞两个大设定梗）！把角色名换成“张三李四”必须当场不成立，但绝不准盯着同一个生理/技能奇观梗反复薅——必须在各角色资料卡的多元切口（职业病脑回路、护短双标、粗线条带娃家务、私密小癖好防抓包、数码/机械常识盲区、低频偶发生理/技能乌龙）之间大幅轮换；严禁全息键盘改重力/黑洞、焊喷气涡轮、电磁牵引等超过 2 步的伪科幻复杂机关，严禁拿压碎/摔烂游戏机充当万能水结局！`,
+        `- 充分榨干人物资料卡的日常癖好与好恶细节：优先从资料库里每个角色近期未拍过的切口、小癖好、饮食雷点、常识盲区、彼此专属反差切入立意，正文中直接写成角色的自然习惯，严禁回显提示词元标签或「两重/三重错位叠加」模板套话；若未指定固定主角，主动轮换不同角色搭档出镜！`,
+        `- 严守「极简主道具直给 + 中段脱线神转折 + 尾刀单点死磕」三条爆笑韵律：①全片核心功能道具能用 1 件绝不用 2 件，严禁为了圆标题硬抓发圈、贴纸等凑数小挂件往角色/宠物身上套；②拒绝「撒谎→叫人→开门直接掀底→没收」一条直线顺拐讲常理，第 2 或第 3 拍必须有一记超出常理预料的脱线神诡辩、荒诞优先级、洗小罪自爆大罪、假严肃 0.5 秒破功或救到一半手滑二次重砸；③结尾绝对禁止「递海绵罚刷碗/拖地」家务收尾与「纯物理摔跤配 O_O」，最后一句收尾台词只准瞄准 1 个靶子单点一刀捅穿（严禁一句话硬拼两件事去同时回两个人）！`,
         `- 禁用 AI 书面小品腔造词与无词哑剧：台词必须是真人脱口而出的 2–10 字日常大白话短句（如「不要，自己弄！」「看什么看！」「手滑不行吗！」「烦死了闭嘴！」），严禁编造「高频率XX热身」「战术性XX」「保持XX的秘诀」「物理XX测试」等 AI 伪科学术语；动作须直观极简、每 12–15 秒有一句反常识短台词支点，禁止连续 18 秒以上靠语气词硬撑！`
       ]
         .filter(Boolean)
@@ -2529,6 +2896,7 @@ export class DirectorV7Client {
         recentHistoryLines.length
           ? `\n## 【防撞车避重清单（严禁重复以下旧题、核心物件或同构机制换皮）】\n${recentHistoryLines.join("\n")}`
           : "",
+        motifCooldownBlock ? `\n${motifCooldownBlock}` : "",
         batchExclude.length
           ? `禁止重名标题：${batchExclude.slice(0, 20).map((t) => `《${t}》`).join("、")}`
           : "",
@@ -2565,6 +2933,7 @@ export class DirectorV7Client {
           recentHistoryLines.length
             ? `\n## 【防撞车避重清单（严禁重复以下旧题、核心物件或同构机制换皮）】\n${recentHistoryLines.join("\n")}`
             : "",
+          motifCooldownBlock ? `\n${motifCooldownBlock}` : "",
           batchExclude.length
             ? `禁止重名标题：${batchExclude.slice(0, 20).map((t) => `《${t}》`).join("、")}`
             : "",
@@ -2577,7 +2946,7 @@ export class DirectorV7Client {
           `- 拒绝脱离人设的低俗恶搞、拒绝谐音梗装傻、拒绝长句剧透标题！每个故事抓 1 个极其真实具体的生活小欲望或日常窘境，按「欲望/执念 → 阻力与误判 → 假转机与不可逆升级 → 代价落地与旧话/旧物回扣」展开；`,
           antiRepeatRules,
           fixedName ? `- 固定主角「${fixedName}」必须核心出镜推动因果；` : "",
-          `- 每条对象包含 ${hasStoryEngines ? "engineId、engineName、" : ""}title（核心角色名：不剧透短句，不带书名号，10–20 字）、mechanism（大白话写清欲望与错位因果，禁写『两重/三重错位叠加』套话）、openingHook（前 5 秒直观画面动作与首句短台词）、fourBeats（4 拍动作与因果推进，每拍 1–2 句精炼白描）、endingFreeze（带不可逆代价或回扣的硬收尾微动作与环境音，严禁老实买单比耶、纯 O_O 卖萌或全身石化）；只输出 JSON 对象 {"blueprints":[...]}。`
+          `- 每条对象包含 ${hasStoryEngines ? "engineId（默认推荐留空 \"\" 自由直球构思）、engineName（未选用留空 \"\"）、" : ""}title（核心角色名：不剧透短句，不带书名号，10–20 字）、mechanism（一句大白话写清唯一单根欲望与活人错位真因果，禁缝合多梗、禁写『两重/三重错位叠加』套话）、openingHook（前 5 秒直观画面动作与首句短台词）、fourBeats（4 拍活人当面交锋与因果推进，每拍 1–2 句精炼白描）、endingFreeze（一句活人角色睁眼说瞎话反坑/笑里藏刀算账/倒打一耙嫌弃/死抠细节嘴硬的极简大白话尾刀 + 干脆肢体定格，严禁纯物理摔跤配 O_O、老实买单比耶或全身石化）；只输出 JSON 对象 {"blueprints":[...]}。`
         ]
           .filter(Boolean)
           .join("\n");
@@ -2734,9 +3103,29 @@ export class DirectorV7Client {
             })
           : "");
 
+    const turnAuthorizedContext = [
+      turn.userInput?.freeText || "",
+      ...(turn.userInput?.answers || []).map((a) => a.text || a.selectedLabel || ""),
+      turn.planState?.workingTitle || "",
+      turn.planState?.premise || "",
+      ...(turn.planState?.openingPremises || []),
+      ...(turn.planState?.confirmed || []).map((c) => c?.statement || ""),
+      ...(turn.planState?.beatPreview || []).map((b) => b?.summary || ""),
+      ...(turn.planState?.lockedDialogue || []),
+      turn.creatorContext?.constraints || ""
+    ]
+      .filter(Boolean)
+      .join("\n");
+    const turnMotifCooldownBlock = buildRecentMotifCooldownPrompt({
+      recentTopics: libraryBundle?.recentTopics || [],
+      direction: turnAuthorizedContext,
+      recentWindow: 8
+    });
+
     const sharedContextBlock = [
       libraryBundle?.authorityBlock || "",
       turnEngineSection ? `\n${turnEngineSection}` : "",
+      turnMotifCooldownBlock ? `\n${turnMotifCooldownBlock}` : "",
       `\n## 【当前策划单状态】\n${JSON.stringify(turn.planState, null, 2)}`,
       historyLines.length ? `\n## 【近期对话记录】\n${historyLines.join("\n")}` : "",
       `\n## 【作者本轮输入】`,
@@ -2882,6 +3271,20 @@ export class DirectorV7Client {
         if (turnQuoteIssues.length > 0) {
           throw new OutputContractError("共创策划单包含违反短句角色字数或禁用词红线的引述台词", turnQuoteIssues);
         }
+        const turnBeatList = candidate.planPatch?.setBeatPreview || [];
+        const turnEndingSummary = turnBeatList.length ? (turnBeatList[turnBeatList.length - 1]?.summary || "") : "";
+        const turnConceptIssues = lintDirectorV7ConceptRedlines({
+          text: turnDraftText,
+          endingText: turnEndingSummary,
+          title: candidate.planPatch?.setWorkingTitle || turn.planState?.workingTitle || "",
+          authorizedText: turnAuthorizedContext,
+          recentTopics: libraryBundle?.recentTopics || [],
+          path: "/planPatch/setBeatPreview",
+          subjectLabel: "本轮共创策划单"
+        });
+        if (turnConceptIssues.length > 0) {
+          throw new OutputContractError("共创策划单触发近期特征梗冷却或喜剧红线", turnConceptIssues);
+        }
         return {
           data: validated,
           metadata: {
@@ -2946,10 +3349,30 @@ export class DirectorV7Client {
       ? buildV7SelectedEngineContext(draftResolvedEngine, { characterNames: libraryBundle?.characterNames || [] })
       : "";
 
+    const draftAuthorizedContext = [
+      draftInput.planState?.workingTitle || "",
+      draftInput.planState?.premise || "",
+      ...(draftInput.planState?.openingPremises || []),
+      ...(draftInput.planState?.confirmed || []).map((c) => c?.statement || ""),
+      ...(draftInput.planState?.beatPreview || []).map((b) => b?.summary || ""),
+      ...(draftInput.planState?.lockedDialogue || []),
+      draftInput.creatorContext?.constraints || ""
+    ]
+      .filter(Boolean)
+      .join("\n");
+    const draftMotifCooldownBlock = needsStage1Blueprint
+      ? buildRecentMotifCooldownPrompt({
+          recentTopics: libraryBundle?.recentTopics || [],
+          direction: draftAuthorizedContext,
+          recentWindow: 8
+        })
+      : "";
+
     if (needsStage1Blueprint && geminiStage1?.client) {
-      const geminiPrompt = [
+      const geminiBasePrompt = [
         libraryBundle?.authorityBlock || "",
         draftEngineSection ? `\n${draftEngineSection}` : "",
+        draftMotifCooldownBlock ? `\n${draftMotifCooldownBlock}` : "",
         `\n## 【作者已确认的故事核心构想（必须 100% 兑现）】`,
         JSON.stringify(draftInput.planState, null, 2),
         `\n请将作者的上述构想扩写为逻辑闭环、无降智梦境跳跃的五段式单集喜剧蓝图 JSON（总时长约 ${targetSec} 秒${fixedName ? `，核心出镜主角包含「${fixedName}」` : ""}，fourBeats 恰好 4 拍，每拍一句具体动作与因果，结尾必须带不可逆代价或旧话/旧物回扣）。`,
@@ -2958,54 +3381,90 @@ export class DirectorV7Client {
         .filter(Boolean)
         .join("\n");
 
-      totalCalls += 1;
-      const bpJson = await geminiStage1.client.generateJson({
-        prompt: geminiPrompt,
-        systemPrompt: `${V72_SHARED_SYSTEM_PROMPT}\n只输出一个合法 JSON 对象，顶层键严格为 title、mechanism、openingHook、fourBeats（4项字符串数组）、endingFreeze。`,
-        model: geminiStage1.model,
-        maxCompletionTokens: 4096,
-        ...(geminiStage1.thinkingLevel ? { thinkingLevel: geminiStage1.thinkingLevel } : {}),
-        responseSchema: {
-          name: "director_v7_stage1_blueprint",
-          schema: GEMINI_STAGE1_BLUEPRINT_SCHEMA
-        }
-      });
+      const blueprintRejections = [];
+      let blueprintCalls = 0;
+      for (let bpAttempt = 0; bpAttempt < 2; bpAttempt += 1) {
+        const bpRetryNote = blueprintRejections.length
+          ? `\n\n【上一轮蓝图触发冷却或红线被驳回，必须立即更换切口并修正】：${blueprintRejections[blueprintRejections.length - 1].details.map((d) => d.reason).join("；")}`
+          : "";
+        blueprintCalls += 1;
+        totalCalls += 1;
+        const bpJson = await geminiStage1.client.generateJson({
+          prompt: geminiBasePrompt + bpRetryNote,
+          systemPrompt: `${V72_SHARED_SYSTEM_PROMPT}\n只输出一个合法 JSON 对象，顶层键严格为 title、mechanism、openingHook、fourBeats（4项字符串数组）、endingFreeze。`,
+          model: geminiStage1.model,
+          maxCompletionTokens: 4096,
+          ...(geminiStage1.thinkingLevel ? { thinkingLevel: geminiStage1.thinkingLevel } : {}),
+          responseSchema: {
+            name: "director_v7_stage1_blueprint",
+            schema: GEMINI_STAGE1_BLUEPRINT_SCHEMA
+          }
+        });
 
-      const bpTitle = clampStr(stripTitleBrackets(bpJson?.title || workingTitle || "群像日常新篇"), 60);
-      const bpMechanism = stripStage1PromptMetaTags(bpJson?.mechanism || "");
-      const bpOpening = stripStage1PromptMetaTags(bpJson?.openingHook || bpMechanism);
-      const bpEnding = stripStage1PromptMetaTags(bpJson?.endingFreeze || "");
-      const bpBeats = Array.isArray(bpJson?.fourBeats)
-        ? bpJson.fourBeats.map((b) => stripStage1PromptMetaTags(b)).filter(Boolean)
-        : [];
-      if (bpTitle && bpMechanism && bpBeats.length >= 3) {
-        activeBlueprint = [
-          `【不剧透短标题】《${bpTitle}》`,
-          `【核心喜剧机制】${bpMechanism}`,
-          `【开场 5 秒钩子】${bpOpening}`,
-          `【四拍严密因果链】\n${bpBeats.map((b, idx) => `${idx + 1}. ${b}`).join("\n")}`,
-          `【高潮反转与干脆定格】${bpEnding}`,
-          (draftInput.planState?.lockedDialogue || []).length
-            ? `【锁定必留原话台词】\n${draftInput.planState.lockedDialogue.map((l) => `- 「${l}」`).join("\n")}`
-            : ""
-        ]
-          .filter(Boolean)
-          .join("\n\n");
-        if (!workingTitle) workingTitle = bpTitle;
-      } else {
-        activeBlueprint = buildBlueprintFromPlanState(draftInput.planState);
+        const bpTitle = clampStr(stripTitleBrackets(bpJson?.title || workingTitle || "群像日常新篇"), 60);
+        const bpMechanism = stripStage1PromptMetaTags(bpJson?.mechanism || "");
+        const bpOpening = stripStage1PromptMetaTags(bpJson?.openingHook || bpMechanism);
+        const bpEnding = stripStage1PromptMetaTags(bpJson?.endingFreeze || "");
+        const bpBeats = Array.isArray(bpJson?.fourBeats)
+          ? bpJson.fourBeats.map((b) => stripStage1PromptMetaTags(b)).filter(Boolean)
+          : [];
+        const bpProbeText = [bpMechanism, bpOpening, ...bpBeats].join("\n");
+        const bpIssues = [
+          ...lintDirectorV7ConceptRedlines({
+            text: bpProbeText,
+            endingText: `${bpBeats[bpBeats.length - 1] || ""} ${bpEnding}`.trim(),
+            title: bpTitle,
+            authorizedText: draftAuthorizedContext,
+            recentTopics: libraryBundle?.recentTopics || [],
+            path: "/blueprint",
+            subjectLabel: "Stage-1 蓝图"
+          }),
+          ...findBlueprintQuoteRedlineIssues(`${bpProbeText}\n${bpEnding}`, {
+            libraryBundle,
+            authorizedText: draftAuthorizedContext,
+            path: "/blueprint",
+            subjectLabel: "Stage-1 蓝图"
+          })
+        ];
+        if (bpIssues.length > 0) {
+          blueprintRejections.push({ message: "Stage-1 蓝图触发冷却或喜剧红线", details: bpIssues });
+          allRejections.push(blueprintRejections[blueprintRejections.length - 1]);
+          if (bpAttempt === 1) {
+            throw createV7ContractExhaustedError("Stage-1 蓝图连续两次触发近期特征梗冷却或喜剧红线", allRejections);
+          }
+          continue;
+        }
+        if (bpTitle && bpMechanism && bpBeats.length >= 3) {
+          activeBlueprint = [
+            `【不剧透短标题】《${bpTitle}》`,
+            `【核心喜剧机制】${bpMechanism}`,
+            `【开场 5 秒钩子】${bpOpening}`,
+            `【四拍严密因果链】\n${bpBeats.map((b, idx) => `${idx + 1}. ${b}`).join("\n")}`,
+            `【高潮反转与干脆定格】${bpEnding}`,
+            (draftInput.planState?.lockedDialogue || []).length
+              ? `【锁定必留原话台词】\n${draftInput.planState.lockedDialogue.map((l) => `- 「${l}」`).join("\n")}`
+              : ""
+          ]
+            .filter(Boolean)
+            .join("\n\n");
+          if (!workingTitle) workingTitle = bpTitle;
+        } else {
+          activeBlueprint = buildBlueprintFromPlanState(draftInput.planState);
+        }
+        break;
       }
       steps.push({
         step: "blueprint",
         provider: "Gemini",
         model: geminiStage1.model,
-        providerCalls: 1,
-        rejections: []
+        providerCalls: blueprintCalls,
+        rejections: blueprintRejections
       });
     } else if (needsStage1Blueprint) {
-      const stage1Prompt = [
+      const stage1BasePrompt = [
         libraryBundle?.authorityBlock || "",
         draftEngineSection ? `\n${draftEngineSection}` : "",
+        draftMotifCooldownBlock ? `\n${draftMotifCooldownBlock}` : "",
         `\n## 【作者已确认的故事核心构想（必须 100% 兑现）】`,
         JSON.stringify(draftInput.planState, null, 2),
         `\n请将作者的上述构想扩写为逻辑闭环、无降智梦境跳跃的【单集五段式喜剧蓝图】（时长约 ${targetSec} 秒${fixedName ? `，核心出镜主角包含「${fixedName}」` : ""}；全篇控制在 320–480 字，每拍一句话写清具体动作与因果，结尾必须带不可逆代价或旧话/旧物回扣）：`,
@@ -3018,45 +3477,79 @@ export class DirectorV7Client {
         .filter(Boolean)
         .join("\n");
 
-      totalCalls += 1;
-      const stage1Comp = await this.requestText({
-        model: this.baseModel,
-        systemPrompt: STAGE1_TOPICS_SYSTEM_PROMPT,
-        prompt: stage1Prompt,
-        maxCompletionTokens: 1100,
-        temperature: 0.68,
-        topP: 0.9,
-        enableThinking: true,
-        reasoningEffort: "low",
-        minThink: 140,
-        maxThink: 700,
-        prefillAfterThink: "【不剧透短标题】"
-      });
-      const parsedBp = parseStage1Blueprints(stage1Comp.content, {
-        characterNames: libraryBundle?.characterNames || [],
-        fixedCharacterName: fixedName,
-        targetDurationSeconds: targetSec
-      })[0];
+      const blueprintRejections = [];
+      let blueprintCalls = 0;
+      for (let bpAttempt = 0; bpAttempt < 2; bpAttempt += 1) {
+        const bpRetryNote = blueprintRejections.length
+          ? `\n\n【上一轮蓝图触发冷却或红线被驳回，必须立即更换切口并修正】：${blueprintRejections[blueprintRejections.length - 1].details.map((d) => d.reason).join("；")}`
+          : "";
+        blueprintCalls += 1;
+        totalCalls += 1;
+        const stage1Comp = await this.requestText({
+          model: this.baseModel,
+          systemPrompt: STAGE1_TOPICS_SYSTEM_PROMPT,
+          prompt: stage1BasePrompt + bpRetryNote,
+          maxCompletionTokens: 1100,
+          temperature: 0.68,
+          topP: 0.9,
+          enableThinking: true,
+          reasoningEffort: "low",
+          minThink: 140,
+          maxThink: 700,
+          prefillAfterThink: "【不剧透短标题】"
+        });
+        const parsedBp = parseStage1Blueprints(stage1Comp.content, {
+          characterNames: libraryBundle?.characterNames || [],
+          fixedCharacterName: fixedName,
+          targetDurationSeconds: targetSec
+        })[0];
 
-      if (parsedBp) {
-        activeBlueprint = [
-          parsedBp.rawBlueprint,
-          (draftInput.planState?.lockedDialogue || []).length
-            ? `【锁定必留原话台词】\n${draftInput.planState.lockedDialogue.map((l) => `- 「${l}」`).join("\n")}`
-            : ""
-        ]
-          .filter(Boolean)
-          .join("\n\n");
-        if (!workingTitle) workingTitle = parsedBp.title;
-      } else {
-        activeBlueprint = buildBlueprintFromPlanState(draftInput.planState);
+        if (parsedBp) {
+          const bpIssues = [
+            ...lintDirectorV7ConceptRedlines({
+              text: `${parsedBp.tagline || ""} ${parsedBp.openingHook || ""} ${parsedBp.coreConflict || ""} ${parsedBp.escalationSecond || ""}`,
+              endingText: parsedBp.endingTwist || "",
+              title: parsedBp.title || "",
+              authorizedText: draftAuthorizedContext,
+              recentTopics: libraryBundle?.recentTopics || [],
+              path: "/blueprint",
+              subjectLabel: "Stage-1 蓝图"
+            }),
+            ...findBlueprintQuoteRedlineIssues(parsedBp.rawBlueprint || "", {
+              libraryBundle,
+              authorizedText: draftAuthorizedContext,
+              path: "/blueprint",
+              subjectLabel: "Stage-1 蓝图"
+            })
+          ];
+          if (bpIssues.length > 0) {
+            blueprintRejections.push({ message: "Stage-1 蓝图触发冷却或喜剧红线", details: bpIssues });
+            allRejections.push(blueprintRejections[blueprintRejections.length - 1]);
+            if (bpAttempt === 1) {
+              throw createV7ContractExhaustedError("Stage-1 蓝图连续两次触发近期特征梗冷却或喜剧红线", allRejections);
+            }
+            continue;
+          }
+          activeBlueprint = [
+            parsedBp.rawBlueprint,
+            (draftInput.planState?.lockedDialogue || []).length
+              ? `【锁定必留原话台词】\n${draftInput.planState.lockedDialogue.map((l) => `- 「${l}」`).join("\n")}`
+              : ""
+          ]
+            .filter(Boolean)
+            .join("\n\n");
+          if (!workingTitle) workingTitle = parsedBp.title;
+        } else {
+          activeBlueprint = buildBlueprintFromPlanState(draftInput.planState);
+        }
+        break;
       }
       steps.push({
         step: "blueprint",
         provider: DIRECTOR_V7_PROVIDER,
         model: this.baseModel,
-        providerCalls: 1,
-        rejections: []
+        providerCalls: blueprintCalls,
+        rejections: blueprintRejections
       });
     } else {
       activeBlueprint = buildBlueprintFromPlanState(draftInput.planState);
@@ -3068,16 +3561,30 @@ export class DirectorV7Client {
     let verifiedParsed = null;
 
     const maxStage2Attempts = 3;
-    await this.localLifecycle.withLocalServer(
-      this.config.baseUrl,
-      { loraModel: this.loraModel },
-      async () => {
+    const useGeminiDirectStage2 = Boolean(geminiStage1?.client) && (
+      this.config.stage2Backend === "gemini"
+      || (
+        this.config.stage2Backend !== "lora"
+        && (
+          Boolean(this.localLifecycle?.canAutoManage?.(this.config.baseUrl))
+          || isLocalQuantLoopbackUrl(this.config.baseUrl)
+        )
+      )
+    );
+    const stage2GeminiModel = useGeminiDirectStage2
+      ? (geminiStage1.reviewModel || geminiStage1.model)
+      : "";
+    const stage2GeminiThinkingLevel = useGeminiDirectStage2
+      ? (geminiStage1.reviewThinkingLevel || geminiStage1.thinkingLevel || "")
+      : "";
+
+    const executeStage2Loop = async () => {
     for (let attempt = 0; attempt < maxStage2Attempts; attempt += 1) {
       const revisionSection = draftInput.existingDraft
         ? [
             `\n## 【待修订的上一版剧本】\n${draftInput.existingDraft.storyText}`,
             draftInput.revisionInstruction
-              ? `\n## 【作者本轮修改指令（最高优先级，定点落实）】\n${draftInput.revisionInstruction}`
+              ? `\n## 【作者本轮修改指令（最高优先级，定点落实并演成完整小拍）】\n${draftInput.revisionInstruction}\n（未涉及场次保持不动；作者点名新增或改动的这一拍严禁只做干巴巴字面插句，须顺势补齐前置触发小动作、贴合人设的近景微表情或轻量视觉氛围，再自然落到该句台词。）`
               : ""
           ].join("\n")
         : "";
@@ -3090,7 +3597,7 @@ export class DirectorV7Client {
 
       const wordRangeSpec = targetSec < 65
         ? `${Math.max(650, Math.round(targetSec * 14))}–${Math.max(1200, Math.round(targetSec * 24))} 字`
-        : "1100–2100 字";
+        : (useGeminiDirectStage2 ? "950–1750 字" : "1100–2100 字");
       const stage2AuthorityBlock = buildStage2ScopedAuthorityBlock(libraryBundle, {
         activeBlueprint,
         workingTitle,
@@ -3107,8 +3614,11 @@ export class DirectorV7Client {
         revisionSection,
         `\n## 【演出与篇幅规格】`,
         `- 目标总时长：约 ${targetSec} 秒（共 3–4 场，最多不超过 5 场；场号头标清连续起止秒数，如 **1　内　客厅　夜　（0–20 秒）**）`,
-        `- 目标总字数：${wordRangeSpec}，把肢体微动作、道具位置错位与 1–2 秒静音反应停顿演足，在反转最高点干脆切黑定格，严禁拖泥带水总结陈词`,
-        `- 空间与节奏纪律：按动作需要交代在场角色、宠物与核心道具相对家具的清晰位置（严禁把静止宠物挂在跑动角色的“脚边”），动作须直观极简且每 12–15 秒有一句实质短台词推进（严禁连续 18 秒以上靠「唔/呃/啊」硬撑）；全程严禁写嘴角碎屑/白奶粉胡子/奶油酱渍等细碎嘴边污渍（改用空罐、小勺、包装盒等干净实体道具状态当铁证）`,
+        useGeminiDirectStage2
+          ? `- 目标总字数：${wordRangeSpec}，每段动作行只用 1–2 句极简冷面分镜白描把夸张卡通画面写透（零腻歪贴纸形容词堆砌、零全身石化），最后一拍必须落在一句活人角色睁眼说瞎话反坑/笑里藏刀算账/倒打一耙冷面嫌弃/死抠次要细节嘴硬的大白话尾刀台词上，干脆切黑定格`
+          : `- 目标总字数：${wordRangeSpec}，把肢体微动作、道具位置错位与 1–2 秒静音反应停顿演足，在反转最高点干脆切黑定格，严禁拖泥带水总结陈词`,
+        `- 空间与节奏纪律：按动作需要交代在场角色、宠物与核心道具相对家具的清晰位置（严禁把静止宠物挂在跑动角色的“脚边”），动作须直观极简且每 12–15 秒有一句实质短台词推进（严禁连续 18 秒以上靠「唔/呃/啊」硬撑独角哑剧）；全程严禁写嘴角碎屑/白奶粉胡子/奶油酱渍等细碎嘴边污渍（改用空罐、小勺、包装盒等干净实体道具状态当铁证）`,
+        `- 台词行硬格式（必守）：严禁把角色说话只写在动作叙述句引号里或漏写「> 」，每一句角色开口台词必须单独成行并严格写成「> 标准角色名：台词原话」（全片须有 6–16 行「> 角色名：台词」，绝对禁止把平板提示/手机弹窗/系统语音/旁白写成台词说话人！）`,
         fixedName ? `- 固定主角「${fixedName}」必须在场并按其人设称谓说话行动` : "",
         (draftInput.planState?.lockedDialogue || []).length
           ? `- 必须在对应角色台词行中原样包含以下锁定台词：${draftInput.planState.lockedDialogue.map((l) => `「${l}」`).join("、")}`
@@ -3121,22 +3631,50 @@ export class DirectorV7Client {
 
       stage2Calls += 1;
       totalCalls += 1;
-      const stage2Comp = await this.requestText({
-        model: this.loraModel,
-        systemPrompt: STAGE2_LORA_SYSTEM_PROMPT,
-        prompt: stage2Prompt,
-        maxCompletionTokens: 3600,
-        temperature: attempt === 0 ? 0.65 : (attempt === 1 ? 0.55 : 0.45),
-        topP: 0.88,
-        enableThinking: false,
-        reasoningEffort: "off"
-      });
+      let stage2RawContent = "";
+      if (useGeminiDirectStage2) {
+        if (typeof geminiStage1.client.requestCompletion === "function") {
+          const geminiComp = await geminiStage1.client.requestCompletion({
+            prompt: stage2Prompt,
+            systemPrompt: STAGE2_GEMINI_DEADPAN_SYSTEM_PROMPT,
+            model: stage2GeminiModel,
+            maxCompletionTokens: 8192,
+            ...(stage2GeminiThinkingLevel ? { thinkingLevel: stage2GeminiThinkingLevel } : {}),
+            responseMimeType: "text/plain"
+          });
+          assertCompletionNotContentFiltered(geminiComp, "Gemini");
+          assertCompletionNotTruncated(geminiComp, "Gemini");
+          stage2RawContent = String(geminiComp?.content || "").trim();
+        } else {
+          const geminiJson = await geminiStage1.client.generateJson({
+            prompt: `${stage2Prompt}\n\n请只输出 JSON 对象：{"screenplay":"完整分场剧本纯文本"}`,
+            systemPrompt: `${STAGE2_GEMINI_DEADPAN_SYSTEM_PROMPT}\n只输出一个合法 JSON 对象：{"screenplay":"完整分场剧本纯文本"}。`,
+            model: stage2GeminiModel,
+            maxCompletionTokens: 8192,
+            ...(stage2GeminiThinkingLevel ? { thinkingLevel: stage2GeminiThinkingLevel } : {})
+          });
+          stage2RawContent = String(geminiJson?.screenplay || "").trim();
+        }
+      } else {
+        const stage2Comp = await this.requestText({
+          model: this.loraModel,
+          systemPrompt: STAGE2_LORA_SYSTEM_PROMPT,
+          prompt: stage2Prompt,
+          maxCompletionTokens: 3600,
+          temperature: attempt === 0 ? 0.65 : (attempt === 1 ? 0.55 : 0.45),
+          topP: 0.88,
+          enableThinking: false,
+          reasoningEffort: "off"
+        });
+        stage2RawContent = stage2Comp.content;
+      }
 
-      const { issues, parsed } = lintDirectorV7Script(stage2Comp.content, {
+      const { issues, parsed } = lintDirectorV7Script(stage2RawContent, {
         libraryBundle,
         creatorContext: draftInput.creatorContext,
         planState: draftInput.planState,
-        blueprintText: activeBlueprint
+        blueprintText: activeBlueprint,
+        title: workingTitle
       });
 
       if (attempt === 0) {
@@ -3144,6 +3682,10 @@ export class DirectorV7Client {
       }
 
       if (issues.length) {
+        const preview = String(stage2RawContent || "").replace(/\s+/gu, " ").slice(0, 180);
+        console.warn(
+          `[DirectorV7 Stage-2] attempt=${attempt + 1}/${maxStage2Attempts} rejected (${issues.map((i) => i.code).join(",")}): ${preview}`
+        );
         stage2Rejections.push({
           message: "Stage-2 分场剧本触发 OOC 或格式红线",
           details: issues
@@ -3158,13 +3700,22 @@ export class DirectorV7Client {
       verifiedParsed = parsed;
       break;
     }
-      }
-    );
+    };
+
+    if (useGeminiDirectStage2) {
+      await executeStage2Loop();
+    } else {
+      await this.localLifecycle.withLocalServer(
+        this.config.baseUrl,
+        { loraModel: this.loraModel },
+        executeStage2Loop
+      );
+    }
 
     steps.push({
       step: "screenplay",
-      provider: DIRECTOR_V7_PROVIDER,
-      model: this.loraModel,
+      provider: useGeminiDirectStage2 ? "Gemini" : DIRECTOR_V7_PROVIDER,
+      model: useGeminiDirectStage2 ? stage2GeminiModel : this.loraModel,
       providerCalls: stage2Calls,
       rejections: stage2Rejections
     });
@@ -3194,8 +3745,12 @@ export class DirectorV7Client {
         ? (geminiStage1?.client
             ? `Stage-1 云端 Gemini 4 旗舰编剧脑（${geminiStage1.model}）按系列人物卡极速补齐四拍物理因果链`
             : `Stage-1 原生编剧脑（${this.baseModel}）按系列人物卡补齐四拍物理因果链`)
-        : "严格按已确认四拍策划单直接送入云端 A100 V7 台本微调脑",
-      `Stage-2 云端 A100 V7 台本微调脑（${this.loraModel}）零思考漂移直出 ${verifiedParsed.scenes.length} 场分场演出稿`
+        : (useGeminiDirectStage2
+            ? `严格按已确认四拍策划单直接送入云端 Gemini 4 冷面台本脑（${stage2GeminiModel}）`
+            : "严格按已确认四拍策划单直接送入云端 A100 V7 台本微调脑"),
+      useGeminiDirectStage2
+        ? `Stage-2 云端 Gemini 4 冷面台本脑（${stage2GeminiModel}）极简白描直出 ${verifiedParsed.scenes.length} 场分场演出稿`
+        : `Stage-2 云端 A100 V7 台本微调脑（${this.loraModel}）零思考漂移直出 ${verifiedParsed.scenes.length} 场分场演出稿`
     ];
     const notes = [
       `全片共 ${verifiedParsed.scenes.length} 场、${verifiedParsed.dialogueLines.length} 句对白，预估时长约 ${verifiedParsed.estimatedSeconds} 秒。`,
@@ -3249,7 +3804,9 @@ export class DirectorV7Client {
           provider: DIRECTOR_V7_PROVIDER,
           model: activeUiModel,
           ...(geminiStage1?.client ? { stage1Provider: "Gemini", stage1Model: geminiStage1.model } : { baseModel: this.baseModel }),
-          loraModel: this.loraModel,
+          ...(useGeminiDirectStage2
+            ? { stage2Provider: "Gemini", stage2Model: stage2GeminiModel }
+            : { loraModel: this.loraModel }),
           providerCalls: totalCalls,
           rejections: allRejections,
           steps
