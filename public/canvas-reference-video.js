@@ -1,14 +1,14 @@
-import {
-  ALL_REFERENCE_MAX_VIDEO_BYTES, ALL_REFERENCE_MEDIA_MIN_SECONDS, ALL_REFERENCE_MEDIA_MAX_SECONDS
-} from "./all-reference-limits.js";
+import { resolveAllReferenceLimits } from "./all-reference-limits.js";
 
 // Keep only a small still on the board. The original file is read for submission,
 // never re-encoded or embedded in the HTML of each connected shot.
-export async function inspectReferenceVideo(file) {
+export async function inspectReferenceVideo(file, referenceLimits = null) {
+  const limits = resolveAllReferenceLimits(referenceLimits);
   if (!["video/mp4", "video/quicktime", "video/webm"].includes(file.type)) {
     throw new Error("请选择 MP4、MOV 或 WebM 参考视频。");
   }
-  if (file.size > ALL_REFERENCE_MAX_VIDEO_BYTES) throw new Error("单段参考视频不得超过 50MB。");
+  if (limits.maxVideos === 0) throw new Error("所选模型不支持参考视频，请切换模型后再添加。");
+  if (file.size > limits.videoMaxBytes) throw new Error("单段参考视频不得超过 50MB。");
   const video = document.createElement("video");
   const url = URL.createObjectURL(file);
   let timer;
@@ -25,8 +25,8 @@ export async function inspectReferenceVideo(file) {
     });
     const { videoWidth: width, videoHeight: height, duration: durationSeconds } = video;
     if (!width || !height) throw new Error(`${file.name} 没有可读取的视频画面。`);
-    if (!Number.isFinite(durationSeconds) || durationSeconds < ALL_REFERENCE_MEDIA_MIN_SECONDS || durationSeconds > ALL_REFERENCE_MEDIA_MAX_SECONDS) {
-      throw new Error(`${file.name} 时长必须在 ${ALL_REFERENCE_MEDIA_MIN_SECONDS}–${ALL_REFERENCE_MEDIA_MAX_SECONDS} 秒之间。`);
+    if (!Number.isFinite(durationSeconds) || durationSeconds < limits.videoMinSeconds || durationSeconds > limits.videoMaxSeconds) {
+      throw new Error(`${file.name} 时长必须在 ${limits.videoDisplayMinSeconds}–${limits.videoDisplayMaxSeconds} 秒之间。`);
     }
     const frame = document.createElement("canvas");
     const scale = Math.min(1, 640 / Math.max(width, height));

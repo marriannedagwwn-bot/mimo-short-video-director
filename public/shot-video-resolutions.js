@@ -52,14 +52,24 @@ export function selectedDreaminaVideo() {
   if (selection?.provider === "Dreamina") return selection.model;
 }
 
+export function dreaminaDirectVideoReferenceLimits(model = selectedDreaminaVideo()) {
+  if (!canvasDirect) return null;
+  const name = String(model || "").trim();
+  return videoModels.get(name)?.referenceLimits || null;
+}
+
 export function canvasDreaminaVideoGroups(groups) {
   const row = videoModels.get(selectedDreaminaVideo());
   if (!row) return groups;
   const continuous = row.allowedDurations.length === row.maxDuration-row.minDuration+1;
   const duration = continuous ? row.minDuration+"–"+row.maxDuration : row.allowedDurations.join(" / ");
+  const rl = row.referenceLimits;
+  const refTypes = rl
+    ? [rl.maxImages > 0 && "图片", rl.maxVideos > 0 && "视频", rl.maxAudios > 0 && `音频（最长 ${rl.audioDisplayTotalSeconds} 秒）`].filter(Boolean).join("、")
+    : "图片、视频、音频";
   return groups.map(group=>{
     if (group.key === "resolution") return {...group,choices:row.resolutions.map(value=>({value,label:value})),
-      note:"全能参考 · "+duration+" 秒 · 直连支持图片和视频参考，暂不支持音频"};
+      note:"全能参考 · "+duration+" 秒 · 直连支持"+refTypes+"参考"};
     if (group.key === "ratio") return {...group,choices:group.choices.filter(choice=>row.ratios.includes(choice.value)),
       note:row.ratios.includes(group.value) ? group.note : "所选模型不支持此画幅。"};
     return group;

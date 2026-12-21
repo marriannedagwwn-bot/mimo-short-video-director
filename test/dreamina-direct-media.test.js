@@ -255,6 +255,48 @@ test("参考音频经 VOD 上传并按已核验官网 audio_info 与 meta_list �
     ]
   }, fLong.connection), /参考音频总时长超过 15 秒/);
   assert.equal(fLong.submissions.length, 0);
+  // HappyWan 官网声明支持 45.2 秒参考音频（回放星 4.74s + 刃 11s = 15.74s 放行，超 45 秒仍拦截）
+  const hwCatalog = agentConfig();
+  const hwRow = hwCatalog.data.video_data.model_list.find(m => m.model_req_key === "dreamina_happywan");
+  hwRow.options.push({
+    key: "unified_edit",
+    unified_edit_config: {
+      supported_materials: [
+        { material_type: 1, limit: { max_count: 50 } },
+        { material_type: 2, limit: { max_count: 10, min_duration: 2, max_duration: 45.2, max_file_size: 200 } },
+        { material_type: 3, limit: { max_count: 10, min_duration: 2, max_duration: 45.2, max_file_size: 15 } }
+      ],
+      max_total_count: 70,
+      max_total_video_duration: 45.2,
+      max_total_audio_duration: 45.2
+    }
+  });
+  const fHw = await fixture(t, { catalog: hwCatalog, videoMeta: { Duration: 11 } });
+  await fHw.run(() => generateDreaminaDirectVideo({
+    prompt: audioPrompt,
+    model: "dreamina_happywan",
+    parameters: { aspectRatio: "16:9", durationSeconds: 13, resolution: "1080p" },
+    outputPath: fHw.outputPath,
+    inputArtifacts: [
+      { mediaType: "image", name: "sw.png", path: imgPath },
+      { mediaType: "audio", name: "xing.wav", path: wav1Path, durationSeconds: 4.74 },
+      { mediaType: "audio", name: "blade.wav", path: wav2Path, durationSeconds: 11 }
+    ]
+  }, fHw.connection));
+  assert.equal(fHw.submissions.length, 1);
+  const fHwOver = await fixture(t, { catalog: hwCatalog, videoMeta: { Duration: 24 } });
+  await assert.rejects(generateDreaminaDirectVideo({
+    prompt: audioPrompt,
+    model: "dreamina_happywan",
+    parameters: { aspectRatio: "16:9", durationSeconds: 13, resolution: "1080p" },
+    outputPath: fHwOver.outputPath,
+    inputArtifacts: [
+      { mediaType: "image", name: "sw.png", path: imgPath },
+      { mediaType: "audio", name: "xing.wav", path: wav1Path, durationSeconds: 24 },
+      { mediaType: "audio", name: "blade.wav", path: wav2Path, durationSeconds: 24 }
+    ]
+  }, fHwOver.connection), /参考音频总时长超过 45 秒/);
+  assert.equal(fHwOver.submissions.length, 0);
 });
 
 test("提交拒绝、审核退回、未知状态、串号与伪媒体均停止，不重试不改用 CLI",async t=>{

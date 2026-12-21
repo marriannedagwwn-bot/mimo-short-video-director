@@ -19,7 +19,8 @@ import {
   ALL_REFERENCE_MEDIA_MAX_SECONDS,
   ALL_REFERENCE_MEDIA_MIN_SECONDS,
   ALL_REFERENCE_MEDIA_TOTAL_SECONDS,
-  MINIMAX_H3_MAX_TOTAL_ASSETS
+  MINIMAX_H3_MAX_TOTAL_ASSETS,
+  resolveAllReferenceLimits
 } from "../public/all-reference-limits.js";
 import { assertMiniMaxH3Duration } from "./minimax-h3-prompt.js";
 import { createUniqueDirectory } from "./unique-directory.js";
@@ -265,6 +266,7 @@ export async function generateShotVideo(options = {}) {
     ];
     if (directDreamina && inputArtifacts.some(asset => !["image","video","audio"].includes(asset.mediaType))) throw new ShotVideoConfigError(unverifiedReference);
     if (!directDreamina || inputArtifacts.length) validateAllReferenceArtifacts(inputArtifacts, {
+      referenceLimits: directSpec?.referenceLimits || null,
       maxTotal: miniMaxH3Runtime || localH3Runtime ? MINIMAX_H3_MAX_TOTAL_ASSETS : Number.POSITIVE_INFINITY
     });
     if (videoProvider === "GeminiOmni") {
@@ -838,33 +840,39 @@ export async function extractPreviousShotTailFrame({ sourcePath, outputDirectory
   }
 }
 
-function validateAllReferenceArtifacts(artifacts, { maxTotal = Number.POSITIVE_INFINITY } = {}) {
+function validateAllReferenceArtifacts(artifacts, { referenceLimits = null, maxTotal = Number.POSITIVE_INFINITY } = {}) {
+  const limits = resolveAllReferenceLimits(referenceLimits, { maxTotal });
   const grouped = Object.groupBy(artifacts, (item) => item.mediaType);
   const images = grouped.image || [];
   const videos = grouped.video || [];
   const audios = grouped.audio || [];
   if (!images.length && !videos.length) throw new ShotVideoConfigError("全能参考模式不能只上传音频；至少需要一张图片或一段视频。");
-  if (images.length > ALL_REFERENCE_MAX_IMAGES) throw new ShotVideoConfigError(`全能参考图片最多 ${ALL_REFERENCE_MAX_IMAGES} 张，当前 ${images.length} 张。`);
-  if (videos.length > ALL_REFERENCE_MAX_VIDEOS) throw new ShotVideoConfigError(`全能参考视频最多 ${ALL_REFERENCE_MAX_VIDEOS} 段，当前 ${videos.length} 段。`);
-  if (audios.length > ALL_REFERENCE_MAX_AUDIOS) throw new ShotVideoConfigError(`全能参考音频最多 ${ALL_REFERENCE_MAX_AUDIOS} 段，当前 ${audios.length} 段。`);
-  if (artifacts.length > maxTotal) {
-    throw new ShotVideoConfigError(`MiniMax H3 混合参考素材总数最多 ${maxTotal} 项，当前 ${artifacts.length} 项。`);
+  if (limits.maxVideos === 0 && videos.length > 0) throw new ShotVideoConfigError("所选模型不支持参考视频，请断开视频参考或切换模型。");
+  if (limits.maxAudios === 0 && audios.length > 0) throw new ShotVideoConfigError("所选模型不支持参考音频，请移除参考音色或切换模型。");
+  if (images.length > limits.maxImages) throw new ShotVideoConfigError(`全能参考图片最多 ${limits.maxImages} 张，当前 ${images.length} 张。`);
+  if (videos.length > limits.maxVideos) throw new ShotVideoConfigError(`全能参考视频最多 ${limits.maxVideos} 段，当前 ${videos.length} 段。`);
+  if (audios.length > limits.maxAudios) throw new ShotVideoConfigError(`全能参考音频最多 ${limits.maxAudios} 段，当前 ${audios.length} 段。`);
+  if (artifacts.length > limits.maxTotal) {
+    const label = referenceLimits ? "全能参考混合参考素材总数" : "MiniMax H3 混合参考素材总数";
+    throw new ShotVideoConfigError(`${label}最多 ${limits.maxTotal} 项，当前 ${artifacts.length} 项。`);
   }
-  for (const item of [...videos, ...audios]) {
-    if (
-      item.durationSeconds < ALL_REFERENCE_MEDIA_MIN_SECONDS
-      || item.durationSeconds > ALL_REFERENCE_MEDIA_MAX_SECONDS
-    ) {
-      throw new ShotVideoConfigError(`${item.filename} 时长必须在 ${ALL_REFERENCE_MEDIA_MIN_SECONDS}–${ALL_REFERENCE_MEDIA_MAX_SECONDS} 秒之间，当前 ${formatDuration(item.durationSeconds)} 秒。`);
+  for (const item of videos) {
+    if (item.durationSeconds < limits.videoMinSeconds || item.durationSeconds > limits.videoMaxSeconds) {
+      throw new ShotVideoConfigError(`${item.filename} 时长必须在 ${limits.videoDisplayMinSeconds}–${limits.videoDisplayMaxSeconds} 秒之间，当前 ${formatDuration(item.durationSeconds)} 秒。`);
     }
   }
-  if (videos.some((item) => item.sizeBytes > ALL_REFERENCE_MAX_VIDEO_BYTES)) {
+  for (const item of audios) {
+    if (item.durationSeconds < limits.audioMinSeconds || item.durationSeconds > limits.audioMaxSeconds) {
+      throw new ShotVideoConfigError(`${item.filename} 时长必须在 ${limits.audioDisplayMinSeconds}–${limits.audioDisplayMaxSeconds} 秒之间，当前 ${formatDuration(item.durationSeconds)} 秒。`);
+    }
+  }
+  if (videos.some((item) => item.sizeBytes > limits.videoMaxBytes)) {
     throw new ShotVideoConfigError("单段参考视频不得超过 50MB。");
   }
   const videoDuration = videos.reduce((sum, item) => sum + item.durationSeconds, 0);
   const audioDuration = audios.reduce((sum, item) => sum + item.durationSeconds, 0);
-  if (videoDuration > ALL_REFERENCE_MEDIA_TOTAL_SECONDS) throw new ShotVideoConfigError(`参考视频总时长不得超过 ${ALL_REFERENCE_MEDIA_MAX_SECONDS} 秒，当前 ${formatDuration(videoDuration)} 秒。`);
-  if (audioDuration > ALL_REFERENCE_MEDIA_TOTAL_SECONDS) throw new ShotVideoConfigError(`参考音频总时长不得超过 ${ALL_REFERENCE_MEDIA_MAX_SECONDS} 秒，当前 ${formatDuration(audioDuration)} 秒。`);
+  if (videoDuration > limits.videoTotalSeconds) throw new ShotVideoConfigError(`参考视频总时长不得超过 ${limits.videoDisplayTotalSeconds} 秒，当前 ${formatDuration(videoDuration)} 秒。`);
+  if (audioDuration > limits.audioTotalSeconds) throw new ShotVideoConfigError(`参考音频总时长不得超过 ${limits.audioDisplayTotalSeconds} 秒，当前 ${formatDuration(audioDuration)} 秒。`);
 }
 
 function assertAllReferenceRequestSize(options) {

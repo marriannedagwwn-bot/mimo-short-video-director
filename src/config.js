@@ -411,6 +411,8 @@ function buildGeminiConfig() {
     analysisMaxCompletionTokens,
     mediaMode: "auto",
     nativeVideoMaxBytes: GEMINI_INLINE_VIDEO_BYTES,
+    // 阶段默认值还包含内置型号，单独保留用户明确指定的混合规划型号。
+    hybridPlannerModel: process.env.GEMINI_STORY_PLANNER_MODEL?.trim() || "",
     stages
   };
 }

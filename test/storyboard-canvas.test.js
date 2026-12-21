@@ -1534,3 +1534,67 @@ test("参考视频预览用原始字节创建 Blob 地址，兼容 MOV，关闭�
     await assert.rejects(fetch(url));
   }
 });
+
+test("HappyWan 官网 45 秒参考音频上限在前端预检与收集时放行 15.74 秒双人音色，切回 15 秒模型时拦截且不被旧失败状态覆盖", async (t) => {
+  const { setCanvasDreaminaVideoMode } = await import("../public/shot-video-resolutions.js");
+  t.after(() => setCanvasDreaminaVideoMode("cli"));
+  const app = await loadAppUi({ story: true, plan: true });
+  const plan = app.state.animationPlans.V2;
+  const shot = plan.shotPlan[0];
+  const [roleA, roleB] = plan.characterReferencePrompts;
+  roleA.referenceImageDataUrl = "data:image/png;base64,YQ==";
+  roleB.referenceImageDataUrl = "data:image/png;base64,Yg==";
+  roleA.referenceAudioClips = [{ label: "星样音", dataUrl: "data:audio/wav;base64,YQ==", durationSeconds: 4.74, sizeBytes: 1 }];
+  roleB.referenceAudioClips = [{ label: "刃样音", dataUrl: "data:audio/wav;base64,Yg==", durationSeconds: 11, sizeBytes: 1 }];
+  Object.assign(shot.beats[0], {
+    characters: [roleA.characterName, roleB.characterName],
+    dialogue: [{ speaker: roleA.characterName, text: "救命" }, { speaker: roleB.characterName, text: "枕头而已" }]
+  });
+  setCanvasDreaminaVideoMode("direct", [
+    {
+      id: "dreamina_happywan",
+      key: "dreamina_happywan",
+      name: "HappyWan",
+      resolutions: ["480P", "720P", "1080P"],
+      defaultResolution: "1080P",
+      ratios: ["16:9", "9:16"],
+      fps: 24,
+      allowedDurations: [4, 5, 13, 45],
+      minDuration: 4,
+      maxDuration: 45,
+      referenceLimits: {
+        maxImages: 50, maxVideos: 10, maxAudios: 10, maxTotal: 70,
+        videoMinSeconds: 2, videoDisplayMinSeconds: 2, videoMaxSeconds: 45.2, videoDisplayMaxSeconds: 45,
+        videoTotalSeconds: 45.2, videoDisplayTotalSeconds: 45,
+        audioMinSeconds: 2, audioDisplayMinSeconds: 2, audioMaxSeconds: 45.2, audioDisplayMaxSeconds: 45,
+        audioTotalSeconds: 45.2, audioDisplayTotalSeconds: 45
+      }
+    },
+    {
+      id: "seedance2.0_vip",
+      key: "dreamina_seedance_40_pro_vision",
+      name: "Seedance 2.0 VIP",
+      resolutions: ["720p", "1080p"],
+      defaultResolution: "720p",
+      ratios: ["16:9", "9:16"],
+      fps: 24,
+      allowedDurations: [4, 5, 13, 15],
+      minDuration: 4,
+      maxDuration: 15,
+      referenceLimits: {
+        maxImages: 9, maxVideos: 3, maxAudios: 3, maxTotal: 12,
+        videoMinSeconds: 2, videoDisplayMinSeconds: 2, videoMaxSeconds: 15.4, videoDisplayMaxSeconds: 15,
+        videoTotalSeconds: 15.4, videoDisplayTotalSeconds: 15,
+        audioMinSeconds: 2, audioDisplayMinSeconds: 2, audioMaxSeconds: 15.05, audioDisplayMaxSeconds: 15,
+        audioTotalSeconds: 15.05, audioDisplayTotalSeconds: 15
+      }
+    }
+  ]);
+  app.state.shotVideoGeneration.shotId = shot.shotId;
+  app.state.modelOverrides = { shotVideo: { provider: "Dreamina", model: "dreamina_happywan" } };
+  const sentHw = await app.collectAllReferenceAssets(shot.shotId);
+  assert.equal(sentHw.filter(a => a.mediaType === "audio").length, 2);
+
+  app.state.modelOverrides = { shotVideo: { provider: "Dreamina", model: "seedance2.0_vip" } };
+  await assert.rejects(app.collectAllReferenceAssets(shot.shotId), /参考音频总时长不得超过 15 秒，当前 15\.74 秒/);
+});

@@ -103,10 +103,12 @@ import {
   ALL_REFERENCE_MAX_VIDEOS,
   ALL_REFERENCE_MEDIA_MAX_SECONDS,
   ALL_REFERENCE_MEDIA_MIN_SECONDS,
-  ALL_REFERENCE_MEDIA_TOTAL_SECONDS
+  ALL_REFERENCE_MEDIA_TOTAL_SECONDS,
+  resolveAllReferenceLimits
 } from "./all-reference-limits.js";
 import {
   SHOT_VIDEO_RESOLUTION_STORAGE_KEY,
+  dreaminaDirectVideoReferenceLimits,
   shotVideoResolutionOptions
 } from "./shot-video-resolutions.js";
 import { META_VIDEO_MODEL, metaVideoReferenceIssue } from "./meta-video.js";
@@ -498,7 +500,7 @@ const MODEL_STAGE_DEFS = [
   // 故事规划助手（2026-11-29）：渐进式剧作共创与完整成稿，支持全纯文本供应商。
   { key: "storyPlanner", label: "故事规划", hint: "导演助手里的渐进式故事策划与完整成稿", capability: "文本模型", capabilityKind: "text", optional: true },
   // 剧情终审精修（2026-12-07）：与故事规划初稿解耦，独立路由轻量模型做防穿帮清单终审。
-  { key: "storyPlannerReview", label: "剧情终审精修", hint: "导演台剧本初稿后的戏眼提炼与画面表现力升维导演", capability: "文本模型", capabilityKind: "text", optional: true },
+  { key: "storyPlannerReview", label: "剧情终审精修", hint: "精修剧本初稿。选择 Gemini 时，DirectorV7 混合模式的选题与规划也使用此型号，除非已单独配置规划型号。", capability: "文本模型", capabilityKind: "text", optional: true },
   // 导演助手（2026-10-09）：理解对话栏里打的字，只提议下一步；每次调用都关闭思考。用户点对话栏才调用。
   { key: "directorAgent", label: "导演助手", hint: "理解对话栏里打的字，只提议下一步（思考关闭）", capability: "文本模型", capabilityKind: "text", optional: true },
   // 主题变体是 AI 导演的第六步，供应商选项与服务端共用 REFERENCE_REWRITE_PROVIDERS。
@@ -5174,7 +5176,13 @@ function paintCanvasCreditButton(button, result, label) {
   amount.hidden = !quoted;
   amount.textContent = quoted ? String(result.cost) : "";
   button.setAttribute("aria-label", quoted ? label + "，预计 " + result.cost + " 积分" : label);
-  tip.textContent = result?.error || (result?.pending ? "正在查询报价" : quoted && !result.allowed ? "积分不足" : result?.note || "");
+  const validationBlock = button === elements.confirmGenerateShotVideo
+    && canvasView?.referenceValidation
+    && canvasView.referenceValidation.status !== "missing_visual_reference"
+    && !canvasView.referenceValidation.ok
+    ? canvasView.referenceValidation.message
+    : "";
+  tip.textContent = result?.error || (result?.pending ? "正在查询报价" : quoted && !result.allowed ? "积分不足" : validationBlock || result?.note || "");
   if (tip.textContent && button.disabled) {
     control.tabIndex = 0;
     control.setAttribute("role", "group");
@@ -5244,12 +5252,17 @@ function mountCanvasBilling(root, imageTools) {
       }).length;
     },
     onCatalog(catalog, version, lovart, generationAuthorized, dreamina) {
+      const prevDreaminaMode = state.providers.Dreamina?.mode || "";
+      const prevVersion = catalogVersion;
       state.providers.Lovart = {...lovart, version, configured:!!(lovart?.connected && generationAuthorized), reachable:!!lovart?.connected, modelAvailable:!!lovart?.connected};
       state.providers.Dreamina = {...dreamina, version, configured:!!(dreamina?.connected && generationAuthorized), reachable:!!dreamina?.connected, modelAvailable:!!dreamina?.connected, maxImages:4, roleImageSize:"1728x2304"};
       if (catalogVersion && catalogVersion !== version) libTvResolutions.clear();
       catalogVersion = version;
       state.providers.LibTV = {...state.providers.LibTV, account:null, billingAccount:null, images:[], videos:[],
         ...catalog, configured:catalog.connected, reachable:catalog.connected, modelAvailable:catalog.connected};
+      if ((prevDreaminaMode !== (dreamina?.mode || "") || prevVersion !== version) && state.shotVideoGeneration.open && !state.shotVideoGeneration.running) {
+        void updateShotVideoGeneratorPreview({ preservePrompt: true });
+      }
     },
     refreshQuote: () => billing.refresh(true)
   });
@@ -5616,13 +5629,14 @@ async function commitCharacterReferenceAudioClips(indexValue, additions, { empty
     state.output.animationPlan = updatedPlan;
     state.characterAudioStatuses[key] = { status: "ready", message: `已保存 ${clips.length} 段参考声音` };
     renderAnimationPlan(updatedPlan);
+    const maxShotAudios = resolveAllReferenceLimits(currentShotReferenceLimits()).maxAudios;
     const overloadedShotIds = (updatedPlan.shotPlan || [])
-      .filter((shot) => shotRelatedCharacterAudioClips(shot, updatedPlan.characterReferencePrompts || []).length > ALL_REFERENCE_MAX_AUDIOS)
+      .filter((shot) => shotRelatedCharacterAudioClips(shot, updatedPlan.characterReferencePrompts || []).length > maxShotAudios)
       .map((shot) => shot.shotId)
       .filter(Boolean);
     setAnimationStatus(
       overloadedShotIds.length
-        ? `${item.characterName || "角色"} 的参考声音已保存，但镜头 ${overloadedShotIds.join("、")} 的说话人语音合计超过每镜 ${ALL_REFERENCE_MAX_AUDIOS} 段上限，这些镜头目前无法生成视频；请减少说话人的语音段数。`
+        ? `${item.characterName || "角色"} 的参考声音已保存，但镜头 ${overloadedShotIds.join("、")} 的说话人语音合计超过每镜 ${maxShotAudios} 段上限，这些镜头目前无法生成视频；请减少说话人的语音段数。`
         : `${item.characterName || "角色"} 的参考声音已保存；仅当该角色在镜头对白中明确发声时，生成该镜头视频才会使用。`,
       overloadedShotIds.length ? "warn" : "ready"
     );
@@ -6623,7 +6637,7 @@ async function updateShotVideoGeneratorPreview(options = {}) {
   if (!shotRunning) {
     if (missingCanvasReference) setShotVideoStatus("", "", { shotId });
     else setShotVideoStatus(validation.message, validation.ok ? "" : "error", { shotId });
-    syncShotVideoTaskStatus({ includeTerminal: true });
+    if (validation.ok || missingCanvasReference) syncShotVideoTaskStatus({ includeTerminal: true });
   }
   elements.confirmGenerateShotVideo.disabled = !validation.ok || shotRunning;
   if (storyboardCanvas) {
@@ -6674,6 +6688,15 @@ function syncCanvasGenerateButton() {
     if (labelSpan) labelSpan.textContent = label;
     const priceEl = elements.confirmGenerateShotVideo.querySelector(".sc-credit-price");
     if (!priceEl || priceEl.hidden) elements.confirmGenerateShotVideo.setAttribute("aria-label", label);
+    const control = elements.confirmGenerateShotVideo.parentElement;
+    const tip = control?.querySelector(".sc-credit-tip");
+    if (tip && !explainMissing && validation && !validation.ok && validation.message && !usesVideoQuote(shotVideoSetting())) {
+      tip.textContent = validation.message;
+      control.tabIndex = 0;
+      control.setAttribute("role", "group");
+      control.setAttribute("aria-label", elements.confirmGenerateShotVideo.getAttribute("aria-label"));
+      control.setAttribute("aria-describedby", tip.id);
+    }
   }
   if (canvasView?.waitingForText && !elements.confirmGenerateShotVideo.disabled) {
     canvasView.waitingForText = false;
@@ -7013,11 +7036,11 @@ async function evaluateAllReferenceAssets(shotId, formState = state.shotVideoGen
   }
   const assets = allReferenceAssetDescriptors(shotId, formState);
   const counts = referenceAssetCounts(assets);
-  const descriptorIssue = validateAllReferenceAssetDescriptors(assets, counts);
+  const videoSetting = formState.videoSetting || shotVideoSetting();
+  const descriptorIssue = validateAllReferenceAssetDescriptors(assets, counts, currentShotReferenceLimits(videoSetting));
   if (storyboardCanvas && !counts.image && !counts.video) {
     return { ok: false, status: "missing_visual_reference", message: descriptorIssue };
   }
-  const videoSetting = formState.videoSetting || shotVideoSetting();
   const videoProvider = videoSetting.provider;
   const issue = (videoProvider === "LocalH3" && counts.video && "本地 H3 不支持参考视频，请断开视频参考或切换模型。")
     || (videoProvider === "MetaAI" && metaVideoReferenceIssue(assets))
@@ -7610,34 +7633,48 @@ function referenceAssetCounts(assets) {
   }, { image: 0, video: 0, audio: 0 });
 }
 
-function validateAllReferenceAssetDescriptors(assets, counts = referenceAssetCounts(assets)) {
+function currentShotReferenceLimits(videoSetting = shotVideoSetting()) {
+  return videoSetting?.provider === "Dreamina" ? dreaminaDirectVideoReferenceLimits(videoSetting.model) : null;
+}
+
+function validateAllReferenceAssetDescriptors(assets, counts = referenceAssetCounts(assets), referenceLimits = currentShotReferenceLimits()) {
+  const limits = resolveAllReferenceLimits(referenceLimits);
   if (!counts.image && !counts.video) return counts.audio
     ? "全能参考模式至少需要一张图片或一段视频，不能只上传音频。"
     : "全能参考模式至少需要一张图片或一段视频。";
-  if (counts.image > ALL_REFERENCE_MAX_IMAGES) return `全能参考图片最多 ${ALL_REFERENCE_MAX_IMAGES} 张，当前 ${counts.image} 张。`;
-  if (counts.video > ALL_REFERENCE_MAX_VIDEOS) return `全能参考视频最多 ${ALL_REFERENCE_MAX_VIDEOS} 段，当前 ${counts.video} 段。`;
-  if (counts.audio > ALL_REFERENCE_MAX_AUDIOS) return `全能参考音频最多 ${ALL_REFERENCE_MAX_AUDIOS} 段，当前 ${counts.audio} 段。`;
+  if (limits.maxVideos === 0 && counts.video > 0) return "所选模型不支持参考视频，请断开视频参考或切换模型。";
+  if (limits.maxAudios === 0 && counts.audio > 0) return "所选模型不支持参考音频，请移除参考音色或切换模型。";
+  if (counts.image > limits.maxImages) return `全能参考图片最多 ${limits.maxImages} 张，当前 ${counts.image} 张。`;
+  if (counts.video > limits.maxVideos) return `全能参考视频最多 ${limits.maxVideos} 段，当前 ${counts.video} 段。`;
+  if (counts.audio > limits.maxAudios) return `全能参考音频最多 ${limits.maxAudios} 段，当前 ${counts.audio} 段。`;
+  const totalCount = counts.image + counts.video + counts.audio;
+  if (totalCount > limits.maxTotal) return `全能参考混合参考素材总数最多 ${limits.maxTotal} 项，当前 ${totalCount} 项。`;
   const videos = assets.filter((asset) => asset.mediaType === "video");
   const audios = assets.filter((asset) => asset.mediaType === "audio");
-  const invalidDuration = [...videos, ...audios].find((asset) => (
-    asset.durationSeconds < ALL_REFERENCE_MEDIA_MIN_SECONDS
-    || asset.durationSeconds > ALL_REFERENCE_MEDIA_MAX_SECONDS
+  const invalidVideo = videos.find((asset) => (
+    asset.durationSeconds < limits.videoMinSeconds
+    || asset.durationSeconds > limits.videoMaxSeconds
   ));
-  if (invalidDuration) return `${invalidDuration.name} 时长必须在 ${ALL_REFERENCE_MEDIA_MIN_SECONDS}–${ALL_REFERENCE_MEDIA_MAX_SECONDS} 秒之间。`;
-  if (videos.some((asset) => asset.sizeBytes > ALL_REFERENCE_MAX_VIDEO_BYTES)) return "单段参考视频不得超过 50MB。";
+  if (invalidVideo) return `${invalidVideo.name} 时长必须在 ${limits.videoDisplayMinSeconds}–${limits.videoDisplayMaxSeconds} 秒之间。`;
+  const invalidAudio = audios.find((asset) => (
+    asset.durationSeconds < limits.audioMinSeconds
+    || asset.durationSeconds > limits.audioMaxSeconds
+  ));
+  if (invalidAudio) return `${invalidAudio.name} 时长必须在 ${limits.audioDisplayMinSeconds}–${limits.audioDisplayMaxSeconds} 秒之间。`;
+  if (videos.some((asset) => asset.sizeBytes > limits.videoMaxBytes)) return "单段参考视频不得超过 50MB。";
   // A lower bound only. The server measures the complete request after assembly.
   if (videos.length && assets.reduce((n, a) => n + (a.dataUrl?.startsWith("data:") ? a.dataUrl.length : 0), 0) >= ALL_REFERENCE_MAX_REQUEST_BYTES) {
     return "参考素材编码后已达 64MB 请求上限，请压缩视频或减少素材。";
   }
   const videoDuration = videos.reduce((sum, asset) => sum + Number(asset.durationSeconds || 0), 0);
   const audioDuration = audios.reduce((sum, asset) => sum + Number(asset.durationSeconds || 0), 0);
-  if (videoDuration > ALL_REFERENCE_MEDIA_TOTAL_SECONDS) return `参考视频总时长不得超过 ${ALL_REFERENCE_MEDIA_MAX_SECONDS} 秒，当前 ${videoDuration.toFixed(2)} 秒。`;
-  if (audioDuration > ALL_REFERENCE_MEDIA_TOTAL_SECONDS) return `参考音频总时长不得超过 ${ALL_REFERENCE_MEDIA_MAX_SECONDS} 秒，当前 ${audioDuration.toFixed(2)} 秒。`;
+  if (videoDuration > limits.videoTotalSeconds) return `参考视频总时长不得超过 ${limits.videoDisplayTotalSeconds} 秒，当前 ${videoDuration.toFixed(2)} 秒。`;
+  if (audioDuration > limits.audioTotalSeconds) return `参考音频总时长不得超过 ${limits.audioDisplayTotalSeconds} 秒，当前 ${audioDuration.toFixed(2)} 秒。`;
   return "";
 }
 
 async function readCanvasReferenceVideo(file) {
-  const metadata = await inspectReferenceVideo(file);
+  const metadata = await inspectReferenceVideo(file, currentShotReferenceLimits());
   return {...metadata, mediaType:"video", name:file.name, sizeBytes:file.size, source:"upload",
     dataUrl:await readFileAsDataUrl(file)};
 }
@@ -7658,8 +7695,9 @@ async function addShotVideoReferenceFiles(files, slot = null) {
   try {
     const added = [];
     const nodeVideos = [];
-    if (canvas && files.filter(file => referenceFileMediaType(file) === "video").length > ALL_REFERENCE_MAX_VIDEOS) {
-      throw new Error(`全能参考视频最多 ${ALL_REFERENCE_MAX_VIDEOS} 段。`);
+    const maxVideos = resolveAllReferenceLimits(currentShotReferenceLimits()).maxVideos;
+    if (canvas && files.filter(file => referenceFileMediaType(file) === "video").length > maxVideos) {
+      throw new Error(maxVideos === 0 ? "所选模型不支持参考视频，请切换模型后再添加。" : `全能参考视频最多 ${maxVideos} 段。`);
     }
     for (const file of files) {
       const mediaType = referenceFileMediaType(file);
@@ -8235,7 +8273,7 @@ async function generateShotVideo(shotId, promptOverride = "", options = {}) {
     const referenceValidation = await evaluateAllReferenceAssets(shotId, snap || state.shotVideoGeneration);
     throwIfSubmitCancelled();
     if (!referenceValidation.ok) throw new Error(referenceValidation.message);
-    const referenceAssets = await collectAllReferenceAssets(shotId, snap?.descriptors || null);
+    const referenceAssets = await collectAllReferenceAssets(shotId, snap?.descriptors || null, videoSetting);
     assertWorkspaceCurrent(workspaceEpoch);
     throwIfSubmitCancelled();
     if (billing || (storyboardCanvas && usesVideoQuote(videoSetting))) {
@@ -8334,9 +8372,9 @@ async function generateShotVideo(shotId, promptOverride = "", options = {}) {
   return true;
 }
 
-async function collectAllReferenceAssets(shotId, precomputedDescriptors = null) {
+async function collectAllReferenceAssets(shotId, precomputedDescriptors = null, videoSetting = shotVideoSetting()) {
   const descriptors = precomputedDescriptors || allReferenceAssetDescriptors(shotId);
-  const descriptorIssue = validateAllReferenceAssetDescriptors(descriptors);
+  const descriptorIssue = validateAllReferenceAssetDescriptors(descriptors, referenceAssetCounts(descriptors), currentShotReferenceLimits(videoSetting));
   if (descriptorIssue) throw new Error(descriptorIssue);
   const clientDescriptors = descriptors.filter((asset) => !asset.serverGenerated);
   const assets = await Promise.all(clientDescriptors.map(async (asset) => ({

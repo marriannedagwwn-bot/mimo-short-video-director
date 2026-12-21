@@ -2404,6 +2404,7 @@ function artifactRouteTaskDefinition({
   createMediaNamespace = false,
   resolveDependencies = null,
   modelSnapshot = null,
+  initialProgress = null,
   noticesForResult = null
 }) {
   const frozenModelSnapshot = modelSnapshot || modelSnapshotFor(rawInput, modelStages);
@@ -2424,7 +2425,8 @@ function artifactRouteTaskDefinition({
         inputDigest: frozenInputDigest,
         targetArtifactIds: [artifactId],
         ...(resolvedDependencies ? { frozenDependencies: resolvedDependencies } : { dependencyIds }),
-        modelSnapshot: frozenModelSnapshot
+        modelSnapshot: frozenModelSnapshot,
+        ...(initialProgress ? { progress: initialProgress } : {})
       };
     },
     execute: (trustedInput, context) => executeArtifactRouteTask({
@@ -2793,8 +2795,13 @@ async function runWithRequestAbort(request, response, operation) {
 
 // Bind the verified spec to the parsed request only. Never trust or persist a client-supplied catalogue.
 const directRequestSpecs = new WeakMap();
+let resolveStartupReady;
+const startupReady = new Promise((resolve) => {
+  resolveStartupReady = resolve;
+});
 const server = http.createServer(async (request, response) => {
   try {
+    await startupReady;
     const url = new URL(request.url, `http://${request.headers.host || "localhost"}`);
     if (url.pathname === "/api/canvas-account" || url.pathname.startsWith("/api/canvas-account/")) {
       if (!localLibTvRequest(request)) return json(response, 403, {error:"请在本机分镜画布管理账号。"});
@@ -3409,74 +3416,97 @@ const server = http.createServer(async (request, response) => {
 
 server.requestTimeout = config.serverRequestTimeoutMs;
 
-const reconciledTasks = await durableTaskManager.reconcileInterruptedTasks();
-try {
-  await resumeSubmittedDreaminaShotVideoTasks(reconciledTasks);
-} catch (error) {
-  console.warn("部分已提交的即梦视频任务未能自动续接轮询：", error?.message || error);
-}
-// Startup only: requests cannot be between create/import and attach while we
-// remove owned Runs orphaned by a previous process exit at that boundary.
-try {
-  await browserWorkspaceCleanup.reconcileOrphanedRuns({
-    hasWorkspaceRunReference: async ({ projectId, runId, workspaceId }) => {
-      let session;
-      try { session = await browserWorkspaceStore.read(workspaceId); }
-      catch (error) {
-        if (error.code === "BROWSER_WORKSPACE_NOT_FOUND") return false;
-        throw error;
-      }
-      return [session.run, ...session.pendingCleanup.map((item) => item.run)]
-        .some((run) => run?.projectId === projectId && run?.runId === runId);
-    }
-  });
-} catch {
-  console.warn("部分页面孤立数据暂未清理完成，下次启动将重试。");
-}
-async function sweepBrowserWorkspaces() {
-  for (const sweep of [() => browserWorkspaceStore.sweepExpired(), () => browserWorkspaceCleanup.sweepPending()]) {
-    try { await sweep(); }
-    catch { console.warn("页面工作数据暂未清理完成，将自动重试。"); }
+// 先独占绑定监听端口，再执行磁盘任务对账与孤立工作区清理：
+// 防止另一个终端误起的重复进程（如残留 node --watch）在 EADDRINUSE 退出前先把在跑任务标为 TASK_INTERRUPTED。
+await new Promise((resolve, reject) => {
+  const onError = (error) => {
+    server.off("listening", onListening);
+    reject(error);
+  };
+  const onListening = () => {
+    server.off("error", onError);
+    resolve();
+  };
+  server.once("error", onError);
+  server.once("listening", onListening);
+  server.listen(config.port);
+  if (!server.listening && server.listen?.mock) {
+    server.off("error", onError);
+    server.off("listening", onListening);
+    resolve();
   }
-}
-await sweepBrowserWorkspaces();
-let browserWorkspaceSweepRunning = false;
-const browserWorkspaceSweep = setInterval(async () => {
-  if (browserWorkspaceSweepRunning) return;
-  browserWorkspaceSweepRunning = true;
-  try { await sweepBrowserWorkspaces(); }
-  finally { browserWorkspaceSweepRunning = false; }
-}, 5_000);
-browserWorkspaceSweep.unref();
-server.on("close", () => clearInterval(browserWorkspaceSweep));
-server.on("close", () => { void systemProxy.close(); });
-
-server.listen(config.port, () => {
-  console.log(`AI 短视频导演：http://localhost:${config.port}`);
-  console.log(`Build identity：gitCommit=${buildIdentity.gitCommit} buildId=${buildIdentity.buildId}`);
-  console.log(`Production Lineage 状态目录：${config.workflowRuntime.productionStateDirectory}`);
-  // 只报来源，永远不打印密钥本身。
-  console.log(`签名密钥来源：Grounding ${groundingKeyEntry.source} / 全局角色边界 ${characterBoundaryKeyEntry.source}`);
-    console.log(`局部纠错 Debug 目录：${partialRepairDebugWriter.outputRoot}`);
-    if (fullModelOutputLogWriter.enabled) {
-      console.log(`Full Story 全量模型输出日志已开启：${fullModelOutputLogWriter.outputRoot}`);
-    }
-    if (animationModelOutputLogWriter.enabled) {
-      console.log(`Animation Plan 全量模型输出日志已开启：${animationModelOutputLogWriter.outputRoot}`);
-    }
-    if (stageModelOutputLogRoot) {
-      console.log(`工作流阶段全量模型输出日志已开启：${stageModelOutputLogRoot}`);
-    }
-  if (animationPromptCapture.enabled) {
-    console.log(`动画 AI Prompt 抓取已开启：${animationPromptCapture.outputRoot}`);
-  }
-  if (!config.workflowRuntime.characterBoundarySignatureRequired) {
-    console.log("全局角色边界签名：测试包模式（保留 sourceDigest / boundaryDigest 校验）");
-  }
-  console.log(`运行模式：${workflow.mode === "live" ? `${stageDefaults.analysis.provider} (${stageDefaults.analysis.model}) / 剧情 ${stageDefaults.fullStory.provider} ${stageDefaults.fullStory.model} / 动画 ${stageDefaults.animationPlan.provider} ${stageDefaults.animationPlan.model}` : "演示数据（配置 .env 后接入模型服务）"}`);
-  // Qwen、MiMo、Claude 与 Gemini 是流式，只判空闲、不设总时长；只有非流式的 DeepSeek 有总超时。
-  console.log(`生成请求超时：连续 ${Math.round(config.qwen.streamIdleTimeoutMs / 1000)} 秒无数据（Qwen）/ 连续 ${Math.round(config.mimo.streamIdleTimeoutMs / 1000)} 秒无数据（MiMo）/ 总时长 ${Math.round(config.deepseek.requestTimeoutMs / 60000)} 分钟（DeepSeek）/ 连续 ${Math.round(config.claude.streamIdleTimeoutMs / 1000)} 秒无数据（Claude）/ 连续 ${Math.round(config.gemini.streamIdleTimeoutMs / 1000)} 秒无数据（Gemini）`);
 });
+
+try {
+  const reconciledTasks = await durableTaskManager.reconcileInterruptedTasks();
+  try {
+    await resumeSubmittedDreaminaShotVideoTasks(reconciledTasks);
+  } catch (error) {
+    console.warn("部分已提交的即梦视频任务未能自动续接轮询：", error?.message || error);
+  }
+  // Startup only: requests await startupReady so none can slip between create/import and attach
+  // while we remove owned Runs orphaned by a previous process exit at that boundary.
+  try {
+    await browserWorkspaceCleanup.reconcileOrphanedRuns({
+      hasWorkspaceRunReference: async ({ projectId, runId, workspaceId }) => {
+        let session;
+        try { session = await browserWorkspaceStore.read(workspaceId); }
+        catch (error) {
+          if (error.code === "BROWSER_WORKSPACE_NOT_FOUND") return false;
+          throw error;
+        }
+        return [session.run, ...session.pendingCleanup.map((item) => item.run)]
+          .some((run) => run?.projectId === projectId && run?.runId === runId);
+      }
+    });
+  } catch {
+    console.warn("部分页面孤立数据暂未清理完成，下次启动将重试。");
+  }
+  async function sweepBrowserWorkspaces() {
+    for (const sweep of [() => browserWorkspaceStore.sweepExpired(), () => browserWorkspaceCleanup.sweepPending()]) {
+      try { await sweep(); }
+      catch { console.warn("页面工作数据暂未清理完成，将自动重试。"); }
+    }
+  }
+  await sweepBrowserWorkspaces();
+  let browserWorkspaceSweepRunning = false;
+  const browserWorkspaceSweep = setInterval(async () => {
+    if (browserWorkspaceSweepRunning) return;
+    browserWorkspaceSweepRunning = true;
+    try { await sweepBrowserWorkspaces(); }
+    finally { browserWorkspaceSweepRunning = false; }
+  }, 5_000);
+  browserWorkspaceSweep.unref();
+  server.on("close", () => clearInterval(browserWorkspaceSweep));
+  server.on("close", () => { void systemProxy.close(); });
+} finally {
+  resolveStartupReady();
+}
+
+console.log(`AI 短视频导演：http://localhost:${config.port}`);
+console.log(`Build identity：gitCommit=${buildIdentity.gitCommit} buildId=${buildIdentity.buildId}`);
+console.log(`Production Lineage 状态目录：${config.workflowRuntime.productionStateDirectory}`);
+// 只报来源，永远不打印密钥本身。
+console.log(`签名密钥来源：Grounding ${groundingKeyEntry.source} / 全局角色边界 ${characterBoundaryKeyEntry.source}`);
+console.log(`局部纠错 Debug 目录：${partialRepairDebugWriter.outputRoot}`);
+if (fullModelOutputLogWriter.enabled) {
+  console.log(`Full Story 全量模型输出日志已开启：${fullModelOutputLogWriter.outputRoot}`);
+}
+if (animationModelOutputLogWriter.enabled) {
+  console.log(`Animation Plan 全量模型输出日志已开启：${animationModelOutputLogWriter.outputRoot}`);
+}
+if (stageModelOutputLogRoot) {
+  console.log(`工作流阶段全量模型输出日志已开启：${stageModelOutputLogRoot}`);
+}
+if (animationPromptCapture.enabled) {
+  console.log(`动画 AI Prompt 抓取已开启：${animationPromptCapture.outputRoot}`);
+}
+if (!config.workflowRuntime.characterBoundarySignatureRequired) {
+  console.log("全局角色边界签名：测试包模式（保留 sourceDigest / boundaryDigest 校验）");
+}
+console.log(`运行模式：${workflow.mode === "live" ? `${stageDefaults.analysis.provider} (${stageDefaults.analysis.model}) / 剧情 ${stageDefaults.fullStory.provider} ${stageDefaults.fullStory.model} / 动画 ${stageDefaults.animationPlan.provider} ${stageDefaults.animationPlan.model}` : "演示数据（配置 .env 后接入模型服务）"}`);
+// Qwen、MiMo、Claude 与 Gemini 是流式，只判空闲、不设总时长；只有非流式的 DeepSeek 有总超时。
+console.log(`生成请求超时：连续 ${Math.round(config.qwen.streamIdleTimeoutMs / 1000)} 秒无数据（Qwen）/ 连续 ${Math.round(config.mimo.streamIdleTimeoutMs / 1000)} 秒无数据（MiMo）/ 总时长 ${Math.round(config.deepseek.requestTimeoutMs / 60000)} 分钟（DeepSeek）/ 连续 ${Math.round(config.claude.streamIdleTimeoutMs / 1000)} 秒无数据（Claude）/ 连续 ${Math.round(config.gemini.streamIdleTimeoutMs / 1000)} 秒无数据（Gemini）`);
 
 function buildStageDefaults(config, { mimoClient = null, qwenClient = null } = {}) {
   const provider = resolveDefaultLlmProvider(config);
@@ -4484,6 +4514,53 @@ async function adoptUpscaledShotVideo(body = {}) {
   };
 }
 
+function matchesFrozenPlanLineage(task, planLineage) {
+  return Boolean(
+    planLineage
+    && task?.frozenDependencies?.some(
+      (ref) => ref.artifactId === planLineage.artifactId
+        && ref.revision === planLineage.revision
+        && ref.contentDigest === planLineage.contentDigest
+    )
+  );
+}
+
+// 若上一次自动续接任务在首次心跳前就被中断（requestBytes <= 2 且 progress 为空，未发起任何新提交），
+// 仅在紧邻上一条同分镜依赖、同目标版本、同型号规格的 TASK_INTERRUPTED 即梦任务存在唯一回执时精确继承该回执。
+function resolveUniquelyInheritedDreaminaProgress(targetTask, sortedArtifactTasks, artifactId, planLineage) {
+  const modelName = targetTask?.modelSnapshot?.shotVideo?.model || "";
+  if (extractDreaminaVideoReceipts(targetTask?.progress, modelName).length > 0) {
+    return targetTask.progress;
+  }
+  const bytes = Number(targetTask?.requestBytes);
+  const progressKeys = Object.keys(targetTask?.progress || {});
+  if (!Number.isFinite(bytes) || bytes > 2 || progressKeys.length > 0) {
+    return targetTask?.progress || {};
+  }
+  const idx = sortedArtifactTasks.findIndex((t) => t?.taskId === targetTask?.taskId);
+  if (idx < 0) return targetTask?.progress || {};
+  const expectedRev = targetTask?.targetExpectedRevisions?.[artifactId] ?? null;
+  const expectedRes = targetTask?.modelSnapshot?.shotVideo?.resolution || "";
+  for (let i = idx + 1; i < sortedArtifactTasks.length; i += 1) {
+    const older = sortedArtifactTasks[i];
+    if (!older || older.kind !== "shotVideo") continue;
+    if (older.status !== "interrupted" || older.error?.code !== "TASK_INTERRUPTED") break;
+    if (older.modelSnapshot?.shotVideo?.provider !== "Dreamina") break;
+    if ((older.modelSnapshot?.shotVideo?.model || "") !== modelName) break;
+    if ((older.modelSnapshot?.shotVideo?.resolution || "") !== expectedRes) break;
+    if ((older.targetExpectedRevisions?.[artifactId] ?? null) !== expectedRev) break;
+    if (!matchesFrozenPlanLineage(older, planLineage)) break;
+    if (extractDreaminaVideoReceipts(older.progress, modelName).length > 0) {
+      return older.progress;
+    }
+    const olderBytes = Number(older.requestBytes);
+    if (!Number.isFinite(olderBytes) || olderBytes > 2 || Object.keys(older.progress || {}).length > 0) {
+      break;
+    }
+  }
+  return targetTask?.progress || {};
+}
+
 async function resumeSubmittedDreaminaShotVideoTasks(reconciled = []) {
   const reconciledList = Array.isArray(reconciled) ? reconciled : [];
   let account;
@@ -4530,29 +4607,35 @@ async function resumeSubmittedDreaminaShotVideoTasks(reconciled = []) {
   const resumed = [];
   for (const { projectId, runId, ids } of candidateRuns.values()) {
     if (!ids.size) continue;
+    const rawIndex = await durableTaskStore.readIndex(projectId, runId);
+    const allRunTasks = Object.values(rawIndex.tasks || {});
     for (const taskId of ids) {
       try {
-        const task = await durableTaskStore.getTask({ projectId, runId, taskId });
+        const task = rawIndex.tasks?.[taskId];
         if (!task || task.kind !== "shotVideo" || task.status !== "interrupted" || task.error?.code !== "TASK_INTERRUPTED") continue;
         if (task.modelSnapshot?.shotVideo?.provider !== "Dreamina") continue;
-        const modelName = task.modelSnapshot?.shotVideo?.model || "";
-        const receipts = extractDreaminaVideoReceipts(task.progress, modelName);
-        if (!receipts.length) continue;
         const artifactId = task.targetArtifactIds?.length === 1 ? String(task.targetArtifactIds[0] || "") : "";
         const match = /^shotVideo:([^:]+):(.+)$/u.exec(artifactId);
         if (!match) continue;
+        const sortedForArtifact = allRunTasks
+          .filter((t) => t?.kind === "shotVideo" && Array.isArray(t.targetArtifactIds) && t.targetArtifactIds.includes(artifactId))
+          .sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+        if (sortedForArtifact[0]?.taskId !== task.taskId) continue;
         const variantId = safeIdentifier(match[1], "variantId");
         const shotId = safeIdentifier(match[2], "shotId");
         const planArtifactId = `animationPlan:${variantId}`;
         const run = await productionStateStore.loadRun({ projectId, runId, includeContent: false });
         const planLineage = run?.latestArtifacts?.[planArtifactId]?.lineage || null;
         if (!planLineage || planLineage.status !== "current") continue;
-        const matchesFrozenPlan = task.frozenDependencies?.some(
-          ref => ref.artifactId === planLineage.artifactId
-            && ref.revision === planLineage.revision
-            && ref.contentDigest === planLineage.contentDigest
-        );
-        if (!matchesFrozenPlan) continue;
+        if (!matchesFrozenPlanLineage(task, planLineage)) continue;
+        const modelName = task.modelSnapshot?.shotVideo?.model || "";
+        const inheritedProgress = resolveUniquelyInheritedDreaminaProgress(task, sortedForArtifact, artifactId, planLineage);
+        const receipts = extractDreaminaVideoReceipts(inheritedProgress, modelName);
+        if (!receipts.length) continue;
+        const initialProgress = {
+          ...inheritedProgress,
+          progressStage: inheritedProgress?.progressStage || "generating"
+        };
         const definition = artifactRouteTaskDefinition({
           projectId,
           runId,
@@ -4563,6 +4646,7 @@ async function resumeSubmittedDreaminaShotVideoTasks(reconciled = []) {
           dependencyIds: [],
           modelStages: [],
           modelSnapshot: task.modelSnapshot,
+          initialProgress,
           rawInput: {
             resumedFromTaskId: task.taskId,
             variantId,
@@ -4577,7 +4661,7 @@ async function resumeSubmittedDreaminaShotVideoTasks(reconciled = []) {
             shotId,
             planLineage,
             modelName,
-            progress: task.progress,
+            progress: initialProgress,
             accountVersion: dreaminaVersion
           }),
           invoke: async (trusted) => {
@@ -4682,8 +4766,8 @@ async function recoverProviderShotVideoRoute(body, provider) {
   }, { required: true });
 
   const artifactId = shotVideoArtifactIdFor(variantId, shotId);
-  const tasks = await durableTaskStore.listTasks({ projectId, runId });
-  const candidateTasks = tasks
+  const rawIndex = await durableTaskStore.readIndex(projectId, runId);
+  const candidateTasks = Object.values(rawIndex.tasks || {})
     .filter((t) =>
       t?.kind === "shotVideo"
       && Array.isArray(t.targetArtifactIds)
@@ -4712,12 +4796,15 @@ async function recoverProviderShotVideoRoute(body, provider) {
     return path.join(productionMedia.videoOutputRoot, filename);
   };
   const modelName = targetTask.modelSnapshot.shotVideo.model;
+  const effectiveProgress = provider === "Dreamina"
+    ? resolveUniquelyInheritedDreaminaProgress(targetTask, candidateTasks, artifactId, planLineage)
+    : targetTask.progress;
   const originalRatio = provider === "Dreamina" ? targetTask.modelSnapshot.shotVideo.aspectRatio ?? productionMedia.planAspectRatio : productionMedia.planAspectRatio;
   try {
     const recovered = provider === "Lovart"
       ? await recoverLovartShotVideo({accountVersion:body.accountVersion, progress:targetTask.progress, model:modelName, outputPathForCandidate})
       : provider === "Dreamina"
-        ? await recoverDreaminaShotVideo({accountVersion:body.accountVersion, progress:targetTask.progress, model:modelName,
+        ? await recoverDreaminaShotVideo({accountVersion:body.accountVersion, progress:effectiveProgress, model:modelName,
           parameters:{aspectRatio:originalRatio,durationSeconds:shot?.durationSeconds,resolution:targetTask.modelSnapshot.shotVideo.resolution},
           outputPathForCandidate})
         : await recoverLibTvShotVideo({runId, projectId:targetTask.progress?.libTvProjectId, taskId:targetTask.taskId,

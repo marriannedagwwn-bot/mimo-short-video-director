@@ -447,17 +447,27 @@ export async function generateDreaminaDirectVideo(request, connection, batch = {
   const {model,prompt,inputArtifacts = [],parameters} = request;
   if (inputArtifacts.some(a => !["image","video","audio"].includes(a.mediaType))) throw new DreaminaError(unverifiedReference);
   const catalog = await generationCatalog(connection,prompt);
-  const {max_image_count,max_video_count,max_audio_count = 3,max_resource_count} = catalog.reference_resource_config;
+  const spec = directModelSpec(catalog,"video",model);
+  const rl = spec.referenceLimits;
+  const max_image_count = rl ? rl.maxImages : catalog.reference_resource_config.max_image_count;
+  const max_video_count = rl ? rl.maxVideos : catalog.reference_resource_config.max_video_count;
+  const max_audio_count = rl ? rl.maxAudios : (catalog.reference_resource_config.max_audio_count ?? 3);
+  const max_resource_count = rl ? rl.maxTotal : catalog.reference_resource_config.max_resource_count;
   const images = inputArtifacts.filter(a=>a.mediaType === "image").length;
   const videos = inputArtifacts.filter(a=>a.mediaType === "video").length;
   const audios = inputArtifacts.filter(a=>a.mediaType === "audio").length;
+  if (rl && rl.maxVideos === 0 && videos > 0) throw new DreaminaError("所选即梦模型不支持参考视频。");
+  if (rl && rl.maxAudios === 0 && audios > 0) throw new DreaminaError("所选即梦模型不支持参考音频。");
   if (images > max_image_count || videos > max_video_count || audios > max_audio_count || inputArtifacts.length > max_resource_count) {
     throw new DreaminaError(`即梦全能参考最多 ${max_image_count} 张图片、${max_video_count} 段视频、${max_audio_count} 段音频，共 ${max_resource_count} 项素材。`);
   }
-  const spec = directModelSpec(catalog,"video",model);
   const resolution = validateDirectVideo(spec,parameters);
   const materials = [];
   const totalReferences = inputArtifacts.length;
+  const maxVideoTotalMs = (rl ? rl.videoTotalSeconds : ALL_REFERENCE_MEDIA_TOTAL_SECONDS) * 1000;
+  const displayVideoTotalSec = rl ? rl.videoDisplayTotalSeconds : 15;
+  const maxAudioTotalMs = (rl ? rl.audioTotalSeconds : ALL_REFERENCE_MEDIA_TOTAL_SECONDS) * 1000;
+  const displayAudioTotalSec = rl ? rl.audioDisplayTotalSeconds : 15;
   let videoMs = 0;
   let audioMs = 0;
   for (const [i,artifact] of inputArtifacts.entries()) {
@@ -468,12 +478,18 @@ export async function generateDreaminaDirectVideo(request, connection, batch = {
     mediaType(bytes,kind,"参考素材");
     const uploaded = await uploadReference(connection,kind,bytes,artifact);
     if (kind === "video") {
+      if (rl && (uploaded.duration < rl.videoMinSeconds * 1000 || uploaded.duration > rl.videoMaxSeconds * 1000)) {
+        throw new DreaminaError(`即梦参考视频单段时长须在 ${rl.videoDisplayMinSeconds}–${rl.videoDisplayMaxSeconds} 秒之间。`);
+      }
       videoMs += uploaded.duration;
-      if (videoMs > ALL_REFERENCE_MEDIA_TOTAL_SECONDS * 1000) throw new DreaminaError("即梦参考视频总时长超过 15 秒。");
+      if (videoMs > maxVideoTotalMs) throw new DreaminaError(`即梦参考视频总时长超过 ${displayVideoTotalSec} 秒。`);
       materials.push(part({material_type:kind,video_info:{type:"video",id:randomUUID(),source_from:"upload",name:"",...uploaded}}));
     } else if (kind === "audio") {
+      if (rl && (uploaded.duration < rl.audioMinSeconds * 1000 || uploaded.duration > rl.audioMaxSeconds * 1000)) {
+        throw new DreaminaError(`即梦参考音频单段时长须在 ${rl.audioDisplayMinSeconds}–${rl.audioDisplayMaxSeconds} 秒之间。`);
+      }
       audioMs += uploaded.duration;
-      if (audioMs > ALL_REFERENCE_MEDIA_TOTAL_SECONDS * 1000) throw new DreaminaError("即梦参考音频总时长超过 15 秒。");
+      if (audioMs > maxAudioTotalMs) throw new DreaminaError(`即梦参考音频总时长超过 ${displayAudioTotalSec} 秒。`);
       const rawName = String(artifact.name || "").trim();
       const name = rawName ? path.parse(rawName).name.slice(0,80) : "";
       materials.push(part({material_type:kind,audio_info:{type:"audio",id:randomUUID(),source_from:"upload",vid:uploaded.vid,duration:uploaded.duration,name}}));

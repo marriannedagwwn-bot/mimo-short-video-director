@@ -159,7 +159,7 @@ import {
   lintDirectorV7Script
 } from "./director-v7-client.js";
 import { claudeThinkingOffProblem } from "./claude-client.js";
-import { normalizeGeminiThinkingLevel } from "../public/gemini-models.js";
+import { GEMINI_4_STAGE_DEFAULTS, normalizeGeminiThinkingLevel } from "../public/gemini-models.js";
 import {
   assertOnlyCandidateRevisionFieldsChanged,
   candidateBlockerDefect,
@@ -869,7 +869,7 @@ export class WorkflowService {
    * 故事规划助手 · 单轮对话（2026-11-29）：渐进对齐剧情决定并生成 0–3 张询问卡。
    * 规划状态由页面内存维护，原视频的临时副本由上传路由按请求清理。
    */
-  _resolveGeminiForHybrid() {
+  _resolveGeminiForHybrid(request = {}) {
     const geminiClient = this.clients.Gemini;
     if (!geminiClient) {
       throw new InputError(
@@ -878,9 +878,13 @@ export class WorkflowService {
     }
     const plannerSpec = geminiClient.config?.stages?.[STORY_PLANNER_STAGE] || {};
     const reviewSpec = geminiClient.config?.stages?.[STORY_PLANNER_REVIEW_STAGE] || plannerSpec;
-    const plannerModel = plannerSpec.model || geminiClient.config?.model || "gemini-4-argon";
-    const reviewModel = reviewSpec.model || plannerModel;
-    // 混合双脑 Stage-1 采用旗舰 gemini-4-argon + low 轻量思考（实测 ~11s vs medium 串行双轮 ~75s）
+    // 故事规划一栏选的是 DirectorV7 管线。其 Gemini 型号取自同一请求的剧情终审精修，
+    // 保留独立指定的规划型号，且绝不把非 Gemini 供应商的模型传给 Gemini。
+    const review = this.resolveStage(STORY_PLANNER_REVIEW_STAGE, request);
+    const selectedModel = review.provider === "Gemini" ? review.model : "";
+    const plannerModel = geminiClient.config?.hybridPlannerModel || selectedModel
+      || plannerSpec.model || geminiClient.config?.model || GEMINI_4_STAGE_DEFAULTS[STORY_PLANNER_STAGE].model;
+    const reviewModel = selectedModel || reviewSpec.model || plannerModel;
     return {
       client: geminiClient,
       model: plannerModel,
@@ -927,7 +931,7 @@ export class WorkflowService {
         const isHybrid = v7Settings.model === DIRECTOR_V7_HYBRID_MODEL;
         if (isHybrid && turn.media.length > 0) {
           // 附带图片或视频多模态素材时，交由 Gemini 原生多模态通道解析附件
-          const geminiSpec = this._resolveGeminiForHybrid();
+          const geminiSpec = this._resolveGeminiForHybrid(request);
           request = this._withGeminiHybridStageOverrides(request, geminiSpec);
           hybridActive = true;
         } else {
@@ -935,7 +939,7 @@ export class WorkflowService {
           let geminiStage1 = null;
           let turnClient = v7Settings.client;
           if (isHybrid) {
-            geminiStage1 = this._resolveGeminiForHybrid();
+            geminiStage1 = this._resolveGeminiForHybrid(request);
             turnClient = turnClient || new DirectorV7Client({});
           } else {
             this.assertStageClient(v7Settings, label);
@@ -1093,7 +1097,7 @@ export class WorkflowService {
       const v7Settings = this.resolveStage(STORY_PLANNER_STAGE, request);
       if (v7Settings.provider === DIRECTOR_V7_PROVIDER) {
         const isHybrid = v7Settings.model === DIRECTOR_V7_HYBRID_MODEL;
-        const geminiStage1 = isHybrid ? this._resolveGeminiForHybrid() : null;
+        const geminiStage1 = isHybrid ? this._resolveGeminiForHybrid(request) : null;
         if (!isHybrid) {
           this.assertStageClient(v7Settings, stageLabel(STORY_PLANNER_STAGE));
         }
@@ -1651,7 +1655,7 @@ export class WorkflowService {
         }
         this.assertStageClient(v7Settings, label);
         const isHybrid = v7Settings.model === DIRECTOR_V7_HYBRID_MODEL;
-        const geminiStage1 = isHybrid ? this._resolveGeminiForHybrid() : null;
+        const geminiStage1 = isHybrid ? this._resolveGeminiForHybrid(request) : null;
         if (draftInput.media.length > 0) {
           throw new InputError(`${label}已附带图片或视频参考，但云端 A100 V7 台本微调脑仅接收结构化蓝图与纯文本；请先在对话轮由 Gemini 4 吸收附件为策划决定后再生成成稿。`);
         }

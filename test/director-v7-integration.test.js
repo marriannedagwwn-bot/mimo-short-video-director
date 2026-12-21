@@ -1042,7 +1042,9 @@ test("Hybrid cross-stage prompts eliminate 2-3 person turn conflict, reconstruct
     assert.match(turnCall.systemPrompt, /2–4 名角色/u);
     assert.match(turnCall.systemPrompt, /喜剧欲望因果链/u);
     assert.match(turnCall.systemPrompt, /功能道具不超过 2 件/u);
-    assert.match(turnCall.systemPrompt, /严禁连续 18 秒以上/u);
+    assert.match(turnCall.systemPrompt, /严禁连续 15 秒以上/u);
+    assert.match(turnCall.systemPrompt, /0 秒直入对峙结果态/u);
+    assert.match(turnCall.systemPrompt, /严禁设计依赖多部件精密机械物理联动/u);
     assert.match(turnCall.systemPrompt, /严禁编造「高频率肌肉热身」/u);
     assert.doesNotMatch(turnCall.systemPrompt, /至少 4 名角色/u);
     assert.doesNotMatch(turnCall.systemPrompt, /自然选用最多 1 件原生小物件/u);
@@ -3180,29 +3182,46 @@ test("回放 plan-397a5a9344f74883 四大降质病灶：卸除内置引擎多槽
     assert.match(DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT, /优先让 creativeEdits 与 cuts 直接输出空数组 \[\] 原样放行/u);
     assert.match(DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT, /「宁砍勿圆」去凑数挂件/u);
     assert.match(DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT, /尾刀单点死磕、严禁双话题拼句/u);
+    assert.match(stage2GeminiCalls[0].systemPrompt, /0 秒直入结果态/u);
     assert.match(stage2GeminiCalls[0].systemPrompt, /零凑数小挂件/u);
     assert.match(stage2GeminiCalls[0].systemPrompt, /中段脱线暴击（反顺拐）/u);
     assert.match(stage2GeminiCalls[0].systemPrompt, /尾刀单点死磕（严禁双话题拼句）/u);
 
     const { buildStyleBibleDirectingGuide } = await import("../src/director-plan-style-bibles.js");
+    const { storyboardPromptWithLockedDialogue } = await import("../src/storyboard-prompts.js");
     const comedyGuides = buildStyleBibleDirectingGuide({
       presetId: "comedy-contrast-45ep",
       title: "45 集高反差轻喜剧圣经（盲评 9.1 分）"
     });
-    assert.match(comedyGuides.storyboardGuide, /横版舞台同轴跳切与满屏贴脸颜艺铁律/u);
-    assert.match(comedyGuides.storyboardGuide, /严禁使用真人电影式的斜向过肩前景遮挡构图/u);
-    assert.match(comedyGuides.storyboardGuide, /3–5 人同场.*横向一字排开或围桌正面敞开式舞台站位/u);
-    assert.match(comedyGuides.storyboardGuide, /优先从设备背面正对角色脸部拍/u);
-    assert.match(comedyGuides.storyboardGuide, /额头至下巴占满画框高度 75%–85% 的正面贴脸大头颜艺特写/u);
-    assert.match(comedyGuides.storyboardGuide, /背后灵景深站位/u);
-    assert.match(comedyGuides.storyboardGuide, /潜行偷窥与背地掏道具.*单镜平面左右分区一明一暗同框/u);
-    assert.match(comedyGuides.storyboardGuide, /物理动作闹剧省帧跳切/u);
-    assert.match(comedyGuides.storyboardGuide, /0 秒硬切他刚才坐的空椅子或空原地/u);
-    assert.match(comedyGuides.storyboardGuide, /被现实一句冷淡短句或物理声响 0 秒硬切打断/u);
-    assert.match(comedyGuides.storyboardGuide, /按题型分流的三种干脆收尾法/u);
+    assert.ok(comedyGuides.storyboardGuide.length <= 1400, `storyboardGuide slimmed (${comedyGuides.storyboardGuide.length})`);
+    assert.ok(comedyGuides.shotPromptGuide.length <= 950, `shotPromptGuide slimmed (${comedyGuides.shotPromptGuide.length})`);
+    assert.match(comedyGuides.storyboardGuide, /原剧本最高权威·横版舞台直拍铁律/u);
+    assert.match(comedyGuides.storyboardGuide, /近景与特写占全片 35%–45%/u);
+    assert.match(comedyGuides.storyboardGuide, /禁真人浅景深虚化过肩前景挡脸/u);
+    assert.match(comedyGuides.storyboardGuide, /1–5 人同场横向一字或围桌正面敞开/u);
+    assert.match(comedyGuides.storyboardGuide, /优先从设备背面拍角色脸部反应/u);
+    assert.match(comedyGuides.storyboardGuide, /占画框高度 75%–85% 的正面贴脸大头颜艺/u);
+    assert.match(comedyGuides.storyboardGuide, /背后灵抓包/u);
+    assert.match(comedyGuides.storyboardGuide, /省帧跳切/u);
+    assert.match(comedyGuides.storyboardGuide, /禁拆起中落或切无头双腿升天框/u);
+    assert.match(comedyGuides.storyboardGuide, /双手手掌全程死死向下压平紧贴盖面/u);
+    assert.match(comedyGuides.storyboardGuide, /脸庞与下巴沿水平方向依次向左转再向右转快速摇头三次/u);
     assert.match(comedyGuides.shotPromptGuide, /严禁用肉眼看不清的『瞳孔骤缩』代替卡通变形眼/u);
-    assert.match(comedyGuides.shotPromptGuide, /从设备背面正对角色脸部拍其表情反应/u);
-    assert.match(comedyGuides.shotPromptGuide, /物理闹剧省帧跳切后的落点空景\/空椅或惨状近景/u);
+    assert.match(comedyGuides.shotPromptGuide, /手机平板从背面拍脸防屏幕乱码/u);
+    assert.match(comedyGuides.shotPromptGuide, /严禁写左右摇晃或残影/u);
+
+    const comedyDesignPrompt = storyboardPromptWithLockedDialogue({
+      durationWindow: { min: 65, max: 90 },
+      targetDurationSeconds: 78,
+      targetAspectRatio: "16:9",
+      styleBible: { presetId: "comedy-contrast-45ep", title: "45 集高反差轻喜剧圣经（盲评 9.1 分）" }
+    });
+    assert.doesNotMatch(comedyDesignPrompt, /大动作拆成起、中、落三个镜头：例如蹬地起跳只拍脚/u);
+    assert.doesNotMatch(comedyDesignPrompt, /切到地板特写，一只脚蹬地起跳出画/u);
+    assert.doesNotMatch(comedyDesignPrompt, /先局部，后脸；先声音，后画面/u);
+    assert.match(comedyDesignPrompt, /防双道具分身铁律/u);
+    assert.match(comedyDesignPrompt, /占满画框高度的 55%–70%/u);
+    assert.match(comedyDesignPrompt, /对口型与颜艺\/转头错峰/u);
   } finally {
     library.db?.close();
     await fs.rm(tmpDir, { recursive: true, force: true });
@@ -3473,6 +3492,306 @@ test("createTurn、createDraft 散句补蓝图与终审标题核验均贯通 8 �
     });
     assert.match(polishPrompt, /核对并修正「悬空标题」/u);
     assert.match(polishPrompt, /漏拍隐情把柄/u);
+  } finally {
+    library.db?.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("回放 plan-285b4f5c929c4bb3《刃：枕头而已，压不坏》：观众视角藏底牌防首场漏剧透 + 拦截伪冷面替人兜底混关升级十倍顺杆爬回旋镖，同时放行明牌博弈合法反例", async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "v7-pillow-punchup-"));
+  const library = seedStarRailLibrary(tmpDir);
+  try {
+    library.save({
+      series: "星铁",
+      kind: "character",
+      subject: "流萤",
+      facet: "人设与OOC红线",
+      detail: "家中的温柔小辈姐姐（穿带发箍的浅色幽灵睡衣），真诚体贴，称呼刃为「阿刃」、星为「阿星」。"
+    });
+    const { findStyleBiblePreset } = await import("../src/director-plan-style-bibles.js");
+    const preset = findStyleBiblePreset("comedy-contrast-45ep");
+    assert.match(preset.content, /按题型控底牌/u);
+    assert.match(preset.content, /多元高能收口/u);
+    assert.doesNotMatch(preset.content, /泡芙|苦茶/u);
+
+    const spoilerSoftDraft = `**1　内　客厅沙发前　日　（0–22 秒）**
+
+客厅茶几上摆着一盘刚出炉的大泡芙，盘边空了一块。沙发软垫正中央放着一只蓬松方抱枕，缠着白绷带的圆滚滚黑猫芝麻酥端端正正卧在抱枕顶上，纹丝不动。
+穿白色小幽灵连帽睡衣的星光着小脚站在沙发前，两只小短手死死揪住抱枕一角使劲往外拽。
+
+> 星：芝麻酥，快起来呀！
+> 芝麻酥：喵～
+> 星：再坐下去要爆浆啦！
+
+刃双手抱胸从客厅走廊走过来，停在沙发侧面，冷脸沉声开口。
+
+> 刃：别拽它。
+
+**2　内　客厅沙发前　日　（22–48 秒）**
+
+星猛地转过身看向刃，小手指着凹成小坑的大抱枕告状。
+
+> 星：二舅，芝麻酥太重啦！底下要压扁啦！
+> 刃：没胖。枕头而已，压不坏。我掀开给你看。
+
+星连忙扑上前，两只小短手死死向下压平按紧抱枕的两个底角。
+
+> 星：别掀！压扁一点更软和！
+
+**3　内　客厅茶几与沙发间　日　（48–82 秒）**
+
+穿浅色发箍幽灵睡衣的流萤端着小茶盘从厨房门走出来，停在茶几旁数了数泡芙。
+
+> 流萤：阿星，少了一个大泡芙，你看见了吗？
+
+星两只小手背到身后，脖颈竖直、脸庞沿水平方向左右快速转头摇头。刃单手抄起芝麻酥抱进臂弯，另一只手一把抓起大抱枕猛地掀开。
+
+> 刃：看清楚，根本没压——
+
+沙发坐垫正中央贴着一只被压成圆薄饼的大泡芙。流萤惊讶地眨了眨眼，从茶几纸巾盒抽出一张干净纸巾递向刃。
+
+> 流萤：阿刃，想吃直接跟我说呀。藏抱枕底下，会被芝麻酥坐扁的。
+
+刃斜眼瞥了瞥角落里的星，面无表情捏起那块压成薄饼的扁泡芙一口咽了下去，冷着脸吐出四个字。
+
+> 刃：喜欢吃扁的。`;
+
+    const upgradedStoryText = `**1　内　客厅沙发前　日　（0–22 秒）**
+
+沙发软垫正中央放着一只深陷下去的蓬松方抱枕，缠着白绷带的圆滚滚黑猫芝麻酥端端正正卧在抱枕顶上，纹丝不动。
+穿白色小幽灵连帽睡衣的星光着小脚站在沙发前，两只小短手死死揪住抱枕一角使劲往外拽，小脸憋得通红。
+
+> 星：芝麻酥，快起来呀！
+> 芝麻酥：喵～
+> 星：再坐下去要压坏啦！
+
+刃双手抱胸从客厅走廊走过来，停在沙发侧面，冷脸沉声开口。
+
+> 刃：别拽它。
+
+**2　内　客厅沙发前　日　（22–48 秒）**
+
+星猛地转过身看向刃，小手指着凹成小坑的大抱枕急出奶音哭腔。
+
+> 星：二舅，芝麻酥太重啦！底下要扁啦！
+> 刃：没胖。枕头而已，压不坏。我掀开给你看。
+
+星瞬间变成 O_O 空白圆圈眼，连忙俯身趴上沙发沿，两只小短手死死向下压平按紧抱枕两个底角。
+
+> 星：别掀！压扁一点更软和！
+
+**3　内　客厅茶几与沙发间　日　（48–85 秒）**
+
+穿浅色发箍幽灵睡衣的流萤端着一盘刚出炉的大泡芙从厨房走出来放在茶几上，低头一数，疑惑看向星。
+
+> 流萤：阿星，少了一个大泡芙，你看见了吗？
+
+星立刻站直背起小手，脖颈竖直、脸庞沿水平方向左右快速转头摇头。刃只顾盯着抱枕较真，弯腰抄起芝麻酥夹进臂弯，一把掀开大抱枕。
+
+> 刃：看清楚，根本没压——
+
+沙发垫正中央赫然贴着一只压成圆薄饼的大泡芙，抱枕底面印着白奶油圆印。流萤恍然大悟地轻叹一口气，体贴递过纸巾。
+
+> 流萤：阿刃，想吃直接跟我说呀。
+
+刃瞥了一眼捂嘴缩在角落的星，面无表情捏起扁泡芙一口硬咽下去，冷脸死撑。
+
+> 刃：喜欢吃扁的。
+
+流萤眼睛一亮，双手拿起茶盘底对着盘里剩下五个完好的大泡芙啪地一下全按成薄饼，笑盈盈推到刃面前。
+
+> 流萤：那这盘我也帮阿刃全压好啦！
+
+刃单手抱着狂打呼噜的芝麻酥，盯着眼前一整盘奶油薄饼变成 O_O 空白圆圈眼，额角滑下一滴冷汗定格切黑。`;
+
+    const stage2Calls = [];
+    const polishCalls = [];
+    const mockGemini = {
+      config: {
+        model: "gemini-4-neon",
+        thinkingLevel: "low",
+        stages: {
+          storyPlanner: { model: "gemini-4-argon", thinkingLevel: "low" },
+          storyPlannerReview: { model: "gemini-4-argon", thinkingLevel: "low" }
+        }
+      },
+      async requestCompletion(opts) {
+        if (opts.responseMimeType === "text/plain") {
+          stage2Calls.push(opts);
+          return {
+            content: stage2Calls.length === 1 ? spoilerSoftDraft : VALID_HSR_SCREENPLAY,
+            finishReason: "stop",
+            usage: { promptTokens: 200, completionTokens: 350, totalTokens: 550 }
+          };
+        }
+        polishCalls.push(opts);
+        if (polishCalls.length === 1) {
+          return {
+            content: JSON.stringify({
+              storySoul: {
+                coreIntent: "冷面二舅刃为护短爱猫强掀抱枕自证压不坏，反替偷藏泡芙的星背锅嘴硬喜欢吃扁的，结果被真诚当真的流萤把整盘好泡芙全拍扁加倍投喂。",
+                signatureMoment: "流萤笑盈盈拿茶盘底把剩下五个完好大泡芙啪地全压成薄饼推到刃面前，刃抱猫变成 O_O 空白圆圈眼。"
+              },
+              creativeEdits: [
+                {
+                  beatLabel: "第 1 场 · 观众视角藏底牌",
+                  beforeAnchor: "客厅茶几上摆着一盘刚出炉的大泡芙，盘边空了一块。",
+                  diagnosis: "初稿第 1 秒拍出少一块泡芙且第 15 秒喊出要爆浆啦，过早泄底第 3 场掀抱枕悬念。",
+                  upgradePlan: "隐去第 1 场茶几泡芙盘与爆浆台词，只拍星死拽压着芝麻酥的深凹抱枕喊要压坏啦，留到第 3 场流萤端盘清点与刃掀枕头同秒揭底。",
+                  expectedEffect: "观众前 50 秒跟着刃一起疑惑星在死护什么，掀开抱枕瞬间笑点集中爆发。"
+                },
+                {
+                  beatLabel: "第 3 场 · 顺杆爬十倍反噬尾刀",
+                  beforeAnchor: "刃：喜欢吃扁的。",
+                  diagnosis: "初稿停在刃替外甥女吞下一块扁泡芙嘴硬一句混过关，属于无痛替人兜底的伪冷面温情软收尾。",
+                  upgradePlan: "让真诚温柔的流萤 100% 字面当真，当场拿茶盘底把盘里剩下五个好泡芙全压扁推给刃兑现。",
+                  expectedEffect: "把慈祥二舅护短小品拔高为死要面子招来整盘薄饼暴击的参考片爆款回旋镖。"
+                }
+              ],
+              cuts: [],
+              auditSummary: "隐藏首场泡芙剧透延迟至第三场同秒揭底，并顺着刃的嘴硬补齐流萤按扁整盘泡芙的十倍顺杆爬回旋镖。",
+              title: "刃：枕头而已，压不坏",
+              storyText: upgradedStoryText,
+              estimatedSeconds: 85,
+              suggestedFixedCharacter: "",
+              suggestedVertical: "",
+              dialogueLines: [
+                { speaker: "星", line: "芝麻酥，快起来呀！" },
+                { speaker: "芝麻酥", line: "喵～" },
+                { speaker: "星", line: "再坐下去要压坏啦！" },
+                { speaker: "刃", line: "别拽它。" },
+                { speaker: "星", line: "二舅，芝麻酥太重啦！底下要扁啦！" },
+                { speaker: "刃", line: "没胖。枕头而已，压不坏。我掀开给你看。" },
+                { speaker: "星", line: "别掀！压扁一点更软和！" },
+                { speaker: "流萤", line: "阿星，少了一个大泡芙，你看见了吗？" },
+                { speaker: "刃", line: "看清楚，根本没压——" },
+                { speaker: "流萤", line: "阿刃，想吃直接跟我说呀。" },
+                { speaker: "刃", line: "喜欢吃扁的。" },
+                { speaker: "流萤", line: "那这盘我也帮阿刃全压好啦！" }
+              ],
+              aiFilledDetails: ["延迟揭底泡芙", "流萤按扁整盘泡芙顺杆爬兑现"],
+              notes: ["终审升级完成"],
+              auditItems: [
+                { dimension: "首尾闭环与连续性", status: "passed", finding: "通过", action: "无须修改" },
+                { dimension: "外貌、物理设定与 OOC 红线", status: "passed", finding: "通过", action: "无须修改" },
+                { dimension: "去硬塞老梗与强行道具", status: "passed", finding: "通过", action: "无须修改" },
+                { dimension: "黄金开场与收尾节奏", status: "revised", finding: "首场漏泡芙底牌且结尾单句嘴硬混关", action: "藏底牌至第三场并追加流萤按扁整盘泡芙顺杆爬反噬" },
+                { dimension: "精简台词与视听翻译", status: "passed", finding: "通过", action: "无须修改" }
+              ]
+            }),
+            finishReason: "stop",
+            usage: { promptTokens: 400, completionTokens: 600, totalTokens: 1000 }
+          };
+        }
+        // 合法反例：明牌博弈且结尾已有实质代价落地的剧本应允许 creativeEdits: [] 原样 retained
+        return {
+          content: JSON.stringify({
+            storySoul: {
+              coreIntent: "高冷猫奴刃坚称堵门黑猫自己会挪，却被地砖两厘米擦痕与卡芙卡早六点半晨练排班温柔处刑。",
+              signatureMoment: "地砖正中央两厘米油亮猫形擦痕特写与刃冒冷汗死撑没胖。"
+            },
+            creativeEdits: [],
+            cuts: [],
+            auditSummary: "明牌堵门困局无首场暗藏剧透，结尾晨练排班代价明确，原样保留冷面狠劲。",
+            title: "银狼：点刀哥，管管你家门神",
+            storyText: VALID_HSR_SCREENPLAY,
+            estimatedSeconds: 82,
+            suggestedFixedCharacter: "",
+            suggestedVertical: "",
+            dialogueLines: [
+              { speaker: "星", line: "芝麻酥，让让～" },
+              { speaker: "银狼", line: "大懒虫，自己搬。" },
+              { speaker: "银狼", line: "地板滑。" },
+              { speaker: "刃", line: "乖。它自己会挪。" },
+              { speaker: "银狼", line: "点刀哥，它挪了个寂寞。" },
+              { speaker: "刃", line: "没胖。" },
+              { speaker: "卡芙卡", line: "宝贝，回去睡。阿刃，明早六点半带猫跑圈。" }
+            ],
+            aiFilledDetails: [],
+            notes: [],
+            auditItems: [
+              { dimension: "首尾闭环与连续性", status: "passed", finding: "通过", action: "无须修改" },
+              { dimension: "外貌、物理设定与 OOC 红线", status: "passed", finding: "通过", action: "无须修改" },
+              { dimension: "去硬塞老梗与强行道具", status: "passed", finding: "通过", action: "无须修改" },
+              { dimension: "黄金开场与收尾节奏", status: "passed", finding: "通过", action: "无须修改" },
+              { dimension: "精简台词与视听翻译", status: "passed", finding: "通过", action: "无须修改" }
+            ]
+          }),
+          finishReason: "stop",
+          usage: { promptTokens: 400, completionTokens: 300, totalTokens: 700 }
+        };
+      }
+    };
+
+    const localLoopbackV7 = new DirectorV7Client({
+      baseUrl: "http://127.0.0.1:8081/v1",
+      model: DIRECTOR_V7_HYBRID_MODEL,
+      loraModel: "qwen4-director-v7-lora",
+      localLifecycle: { canAutoManage: () => true, withLocalServer: async () => {} }
+    });
+    const workflow = new WorkflowService({
+      clients: { Gemini: mockGemini, DirectorV7: localLoopbackV7 },
+      directorPlanLibrary: library,
+      stageDefaults: {
+        storyPlanner: { provider: DIRECTOR_V7_PROVIDER, model: DIRECTOR_V7_HYBRID_MODEL, maxCompletionTokens: 16384 },
+        storyPlannerReview: { provider: "Gemini", model: "gemini-4-argon", maxCompletionTokens: 16384 }
+      }
+    });
+
+    const pillowPlanState = {
+      schemaVersion: "story_plan_state/1.0",
+      workingTitle: "刃：枕头而已，压不坏",
+      narrativeMode: "dramatic",
+      premise: "星偷藏泡芙进沙发抱枕下被芝麻酥坐住，刃护猫强掀抱枕替星背锅嘴硬喜欢吃扁的。",
+      openingPremises: [],
+      confirmed: [
+        { id: "D1", topic: "起手", statement: "星藏泡芙进抱枕下被芝麻酥坐住", source: "ai_topic" },
+        { id: "D2", topic: "收尾", statement: "刃吞下扁泡芙说喜欢吃扁的", source: "ai_topic" }
+      ],
+      delegated: [],
+      lockedDialogue: [],
+      openTopics: [],
+      beatPreview: [
+        { order: 1, label: "立钩", summary: "星死拽压着芝麻酥的抱枕", status: "confirmed", approxSeconds: 20 },
+        { order: 2, label: "护短", summary: "刃坚称压不坏要掀开", status: "confirmed", approxSeconds: 25 },
+        { order: 3, label: "掀底", summary: "流萤数泡芙时刃掀出扁泡芙", status: "confirmed", approxSeconds: 20 },
+        { order: 4, label: "收尾", summary: "刃吃掉扁泡芙嘴硬", status: "confirmed", approxSeconds: 18 }
+      ]
+    };
+
+    const upgradedRes = await workflow.createDirectorPlanDraft({
+      series: "星铁",
+      enableFinalReview: true,
+      creatorContext: { fixedCharacter: "星，Q版幼崽", vertical: "星铁日常轻喜剧", targetDurationSeconds: 82 },
+      planState: pillowPlanState
+    });
+
+    assert.match(stage2Calls[0].systemPrompt, /按题型控底牌（观众视角藏底牌仅限暗藏揭底戏）/u);
+    assert.match(stage2Calls[0].systemPrompt, /多元高能落点（破无痛兜底混关）/u);
+    assert.doesNotMatch(stage2Calls[0].systemPrompt, /泡芙|苦茶/u);
+    assert.match(polishCalls[0].systemPrompt, /砍首场剧透（观众视角藏底牌 · 仅针对暗藏揭底戏）/u);
+    assert.match(polishCalls[0].systemPrompt, /伪冷面温情小品收尾/u);
+    assert.match(polishCalls[0].systemPrompt, /6 种合法形态/u);
+    assert.doesNotMatch(polishCalls[0].systemPrompt, /泡芙|苦茶/u);
+    assert.match(polishCalls[0].prompt, /伪冷面温情兜底混关/u);
+    assert.match(polishCalls[0].prompt, /第 1 场必说的字面禁令载体词/u);
+    assert.equal(upgradedRes.draft.finalReview.reviewOutcome, "revised");
+    assert.doesNotMatch(upgradedRes.draft.storyText.split("**2")[0], /泡芙|爆浆/u);
+    assert.match(upgradedRes.draft.storyText, /那这盘我也帮阿刃全压好啦/u);
+
+    const counterRes = await workflow.createDirectorPlanDraft({
+      series: "星铁",
+      enableFinalReview: true,
+      creatorContext: { fixedCharacter: "星，Q版幼崽", vertical: "星铁日常轻喜剧", targetDurationSeconds: 82 },
+      planState: {
+        ...pillowPlanState,
+        workingTitle: "银狼：点刀哥，管管你家门神",
+        premise: "芝麻酥堵住推拉门，只有刃抱得动，挪走又爬回，卡芙卡排早六点半晨练。"
+      }
+    });
+    assert.equal(counterRes.draft.finalReview.reviewOutcome, "retained");
+    assert.deepEqual(counterRes.draft.finalReview.creativeEdits, []);
   } finally {
     library.db?.close();
     await fs.rm(tmpDir, { recursive: true, force: true });

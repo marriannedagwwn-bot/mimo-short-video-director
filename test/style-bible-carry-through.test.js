@@ -170,11 +170,13 @@ test("granulated 3D pet/character spatial blocking and cel-shaded mouth-crumb an
     assert.match(sp, /嘴唇边缘与下巴毛发保持纯黑\/原肤色干爽洁净/u, provider);
 
     const doctor = shotPromptFinalReviewPrompt(
-      { shot: { shotId: "A02", beats: [] }, target: { provider } },
-      "画面中央蹲着芝麻酥，嘴角一圈醒目白色奶粉胡子。"
+      { shot: { shotId: "A02", beats: [] }, styleBible: bible, target: { provider } },
+      "星双手轮流把金属桶盖拍得啪啪响，小脑袋左右摇晃成残影。"
     );
     assert.match(doctor, /严查地面宠物\/幼崽与坐姿角色的三维站位是否讲碎/u, provider);
     assert.match(doctor, /防赛璐璐视频画成怪异流口水白沫/u, provider);
+    assert.match(doctor, /拦截「摇头否认被扩写成脑袋左右摇晃与残影白烟」/u, provider);
+    assert.match(doctor, /shotPromptGuide/u, provider);
   }
 });
 
@@ -229,4 +231,41 @@ test("左侧粘贴外部剧本默认不带圣经，手动勾选轻喜剧分镜�
   await app.handleStorySourceStyleBibleToggle();
   await app.runWorkflow();
   assert.deepEqual(submissions[2], normalizeStorySource(replay.storySource));
+});
+
+test("comedy styleBible enforces empty-scene anti-duplicate-prop layout, 55-70% intimate chibi framing, and lip-sync expression stagger", () => {
+  const comedySb = storyboardPrompt({ ...base, fullStory: replay.fullStory, styleBible: bible });
+  assert.match(comedySb, /【防双道具分身铁律】/u);
+  assert.match(comedySb, /严禁把本集剧情中会被角色开合、搬动、塞入、坐压、打翻、变形或手持互动的核心可变道具/u);
+  assert.match(comedySb, /占满画框高度的 55%–70%/u);
+  assert.match(comedySb, /对口型与颜艺\/转头错峰/u);
+
+  const comedyShot = shotPrompt({
+    shot: { shotId: "A01", durationSeconds: 8, beats: [] },
+    visualDesign: {},
+    characterReferences: [{ name: "云璃" }],
+    targetAspectRatio: "16:9",
+    visualStyle: "动画",
+    backgroundMusicMode: "none",
+    target: { provider: "Seedance", model: "dreamina_seedance_46_flash" },
+    styleBible: bible
+  });
+  assert.match(comedyShot, /占画面高度 55%–70%/u);
+  assert.match(comedyShot, /对口型与颜艺\/摇头错峰/u);
+
+  const comedyReview = shotPromptFinalReviewPrompt(
+    {
+      shot: { shotId: "A01", durationSeconds: 8, beats: [] },
+      visualDesign: {},
+      characterReferences: [{ name: "云璃" }],
+      targetAspectRatio: "16:9",
+      visualStyle: "动画",
+      backgroundMusicMode: "none",
+      target: { provider: "Seedance", model: "dreamina_seedance_46_flash" },
+      styleBible: bible
+    },
+    "固定中近景，云璃双手死死向下压平紧贴盖面。"
+  );
+  assert.match(comedyReview, /对口型与颜艺\/转头错峰/u);
+  assert.match(comedyReview, /占画面高度 55%–70%/u);
 });

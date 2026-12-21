@@ -36,3 +36,28 @@ export const ALL_REFERENCE_MAX_REQUEST_BYTES = 64 * 1024 * 1024;
 
 // MiniMax H3 在分项上限之外还有一个混合素材总数上限；Seedance 不施加该约束。
 export const MINIMAX_H3_MAX_TOTAL_ASSETS = 12;
+
+export function resolveAllReferenceLimits(overrides = null, { maxTotal = Number.POSITIVE_INFINITY } = {}) {
+  const r = overrides && typeof overrides === "object" ? overrides : null;
+  const videoMaxBytes = Math.min(r?.videoMaxBytes ?? ALL_REFERENCE_MAX_VIDEO_BYTES, ALL_REFERENCE_MAX_VIDEO_BYTES);
+  return {
+    maxImages: r?.maxImages ?? ALL_REFERENCE_MAX_IMAGES,
+    maxVideos: r?.maxVideos ?? ALL_REFERENCE_MAX_VIDEOS,
+    maxAudios: r?.maxAudios ?? ALL_REFERENCE_MAX_AUDIOS,
+    maxTotal: r?.maxTotal ?? maxTotal,
+    videoMinSeconds: r?.videoMinSeconds ?? ALL_REFERENCE_MEDIA_MIN_SECONDS,
+    videoDisplayMinSeconds: r?.videoDisplayMinSeconds ?? ALL_REFERENCE_MEDIA_MIN_SECONDS,
+    videoMaxSeconds: r?.videoMaxSeconds ?? ALL_REFERENCE_MEDIA_MAX_SECONDS,
+    videoDisplayMaxSeconds: r?.videoDisplayMaxSeconds ?? ALL_REFERENCE_MEDIA_MAX_SECONDS,
+    videoTotalSeconds: r?.videoTotalSeconds ?? ALL_REFERENCE_MEDIA_TOTAL_SECONDS,
+    videoDisplayTotalSeconds: r?.videoDisplayTotalSeconds ?? ALL_REFERENCE_MEDIA_MAX_SECONDS,
+    videoMaxBytes,
+    audioMinSeconds: r?.audioMinSeconds ?? ALL_REFERENCE_MEDIA_MIN_SECONDS,
+    audioDisplayMinSeconds: r?.audioDisplayMinSeconds ?? ALL_REFERENCE_MEDIA_MIN_SECONDS,
+    audioMaxSeconds: r?.audioMaxSeconds ?? ALL_REFERENCE_MEDIA_MAX_SECONDS,
+    audioDisplayMaxSeconds: r?.audioDisplayMaxSeconds ?? ALL_REFERENCE_MEDIA_MAX_SECONDS,
+    audioTotalSeconds: r?.audioTotalSeconds ?? ALL_REFERENCE_MEDIA_TOTAL_SECONDS,
+    audioDisplayTotalSeconds: r?.audioDisplayTotalSeconds ?? ALL_REFERENCE_MEDIA_MAX_SECONDS,
+    audioMaxBytes: r?.audioMaxBytes ?? Number.POSITIVE_INFINITY
+  };
+}

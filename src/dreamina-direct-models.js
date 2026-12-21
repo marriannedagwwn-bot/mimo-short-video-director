@@ -1,4 +1,11 @@
-import { ALL_REFERENCE_MAX_AUDIOS, ALL_REFERENCE_MAX_IMAGES, ALL_REFERENCE_MAX_VIDEOS } from "../public/all-reference-limits.js";
+import {
+  ALL_REFERENCE_MAX_AUDIOS,
+  ALL_REFERENCE_MAX_IMAGES,
+  ALL_REFERENCE_MAX_VIDEO_BYTES,
+  ALL_REFERENCE_MAX_VIDEOS,
+  ALL_REFERENCE_MEDIA_MAX_SECONDS,
+  ALL_REFERENCE_MEDIA_MIN_SECONDS
+} from "../public/all-reference-limits.js";
 import { DreaminaError, readDreaminaCatalogRows } from "./dreamina-http.js";
 
 // get_agent_config snapshot (2026-12-18, sample 07). Pixel pairs are the
@@ -132,8 +139,58 @@ function videoSpec(row) {
   }
   if (!Array.isArray(frames) || !frames.length || !frames.every(positive)) throw new DreaminaError("即梦视频缺少有效帧数。");
   const allowedDurations = [...new Set(frames.map(n=>n/fps))].sort((a,b)=>a-b);
+  const perModelLimits = unifiedReferenceLimits(unified);
   return {resolutions,defaultResolution,ratios,fps,allowedDurations,
-    minDuration:allowedDurations[0],maxDuration:allowedDurations.at(-1)};
+    minDuration:allowedDurations[0],maxDuration:allowedDurations.at(-1),
+    ...(perModelLimits ? {referenceLimits:perModelLimits} : {})};
+}
+
+function unifiedReferenceLimits(unified) {
+  if (!Array.isArray(unified?.supported_materials)) return undefined;
+  const byType = new Map();
+  for (const item of unified.supported_materials) {
+    if (Number.isSafeInteger(item?.material_type) && item?.limit && typeof item.limit === "object") {
+      byType.set(item.material_type, item.limit);
+    }
+  }
+  const countOf = (limit, fallback) => (Number.isSafeInteger(limit?.max_count) && limit.max_count >= 0 ? limit.max_count : fallback);
+  const posNum = v => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined);
+  const withTail = v => (Number.isInteger(v) ? v + 0.05 : v);
+  const img = byType.get(1);
+  const vid = byType.get(2);
+  const aud = byType.get(3);
+  const maxImages = img ? countOf(img, ALL_REFERENCE_MAX_IMAGES) : 0;
+  const maxVideos = vid ? countOf(vid, ALL_REFERENCE_MAX_VIDEOS) : 0;
+  const maxAudios = aud ? countOf(aud, ALL_REFERENCE_MAX_AUDIOS) : 0;
+  const maxTotal = Number.isSafeInteger(unified.max_total_count) && unified.max_total_count > 0
+    ? unified.max_total_count
+    : maxImages + maxVideos + maxAudios;
+  const vidMin = posNum(vid?.min_duration) ?? ALL_REFERENCE_MEDIA_MIN_SECONDS;
+  const vidMaxRaw = posNum(vid?.max_duration) ?? ALL_REFERENCE_MEDIA_MAX_SECONDS;
+  const vidTotalRaw = posNum(unified.max_total_video_duration) ?? vidMaxRaw;
+  const audMin = posNum(aud?.min_duration) ?? ALL_REFERENCE_MEDIA_MIN_SECONDS;
+  const audMaxRaw = posNum(aud?.max_duration) ?? ALL_REFERENCE_MEDIA_MAX_SECONDS;
+  const audTotalRaw = posNum(unified.max_total_audio_duration) ?? audMaxRaw;
+  return {
+    maxImages,
+    maxVideos,
+    maxAudios,
+    maxTotal,
+    videoMinSeconds: vidMin,
+    videoDisplayMinSeconds: Math.ceil(vidMin),
+    videoMaxSeconds: withTail(vidMaxRaw),
+    videoDisplayMaxSeconds: Math.floor(vidMaxRaw),
+    videoTotalSeconds: withTail(vidTotalRaw),
+    videoDisplayTotalSeconds: Math.floor(vidTotalRaw),
+    videoMaxBytes: posNum(vid?.max_file_size) ? posNum(vid.max_file_size) * 1024 * 1024 : ALL_REFERENCE_MAX_VIDEO_BYTES,
+    audioMinSeconds: audMin,
+    audioDisplayMinSeconds: Math.ceil(audMin),
+    audioMaxSeconds: withTail(audMaxRaw),
+    audioDisplayMaxSeconds: Math.floor(audMaxRaw),
+    audioTotalSeconds: withTail(audTotalRaw),
+    audioDisplayTotalSeconds: Math.floor(audTotalRaw),
+    ...(posNum(aud?.max_file_size) ? { audioMaxBytes: posNum(aud.max_file_size) * 1024 * 1024 } : {})
+  };
 }
 
 function referenceLimits(config) {
