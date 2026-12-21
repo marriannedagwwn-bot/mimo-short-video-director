@@ -3797,3 +3797,392 @@ test("回放 plan-285b4f5c929c4bb3《刃：枕头而已，压不坏》：观众�
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("回放 plan-60acf5b93c774407《哥伦比娅：砸碎就不是一个了》：0.5分精修三项通用规则（寡言呆萌角色去逻辑解说化 + 物理受阻二次笨拙硬磕 + 标题藏半手不泄中段底牌）零剧情锚定闭环，且不误伤健谈角色合法反例", async () => {
+  const { findStyleBiblePreset } = await import("../src/director-plan-style-bibles.js");
+  const {
+    DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT,
+    directorPlanDraftPrompt,
+    directorPlanDraftPolishPrompt
+  } = await import("../src/director-plan-prompts.js");
+
+  const comedyBible = findStyleBiblePreset("comedy-contrast-45ep");
+  assert.ok(comedyBible);
+  assert.match(comedyBible.content, /物理受阻必演二次硬磕/u);
+  assert.match(comedyBible.content, /去规则解说化/u);
+  assert.match(comedyBible.content, /严禁把第 2–4 场钻空子解法或反转底牌句直接搬上标题泄底/u);
+  assert.doesNotMatch(comedyBible.content, /泡芙|苦茶|面包|木槌|勺柄/u);
+
+  const genericDraftPrompt = directorPlanDraftPrompt({
+    creatorContext: { fixedCharacter: "哥伦比娅", vertical: "二次元Q版轻喜剧", constraints: "", aspectRatio: "16:9" },
+    planState: { narrativeMode: "dramatic", confirmed: [], openingPremises: [], lockedDialogue: [] }
+  });
+  assert.match(genericDraftPrompt, /物理受阻二次硬磕/u);
+  assert.match(genericDraftPrompt, /寡言角色去解说化/u);
+  assert.match(genericDraftPrompt, /标题咬死真包袱且藏半手不泄底/u);
+  assert.doesNotMatch(genericDraftPrompt, /泡芙|苦茶|面包|木槌|勺柄/u);
+  assert.doesNotMatch(DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT, /泡芙|苦茶|面包|木槌|勺柄/u);
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "v7-columbina-polish-"));
+  const dbPath = path.join(tmpDir, "library.sqlite");
+  const library = new DirectorPlanLibrary(dbPath, randomBytes(32));
+  library.addSeries("原神");
+  try {
+    library.save({
+      series: "原神",
+      kind: "character",
+      subject: "哥伦比娅",
+      facet: "人设与OOC红线",
+      detail: "空灵软萌吃货、极其惜字如金、天然呆字面执行者；台词控制在 10 字以内短句或单字微应答，绝不长篇解释自己的逻辑。",
+      aliases: ["小鸽子"],
+      terms: ["哥伦比娅"],
+      alwaysInclude: true
+    });
+    library.save({
+      series: "原神",
+      kind: "character",
+      subject: "爱诺",
+      facet: "人设与OOC红线",
+      detail: "元气发明家手痒熊孩子，语速明快外放，爱拍胸脯保证却常在火力或机关细节翻车。",
+      aliases: [],
+      terms: ["爱诺"],
+      alwaysInclude: true
+    });
+    library.save({
+      series: "原神",
+      kind: "character",
+      subject: "菈乌玛",
+      facet: "人设与OOC红线",
+      detail: "温柔操心监护人，说话轻声细语，从不粗暴吼骂体罚，总用温和微笑顺水推舟收束闹剧。",
+      aliases: [],
+      terms: ["菈乌玛"],
+      alwaysInclude: true
+    });
+
+    const stage2Calls = [];
+    const polishCalls = [];
+    const initialBreadScript = `**1　内　厨房　日　（0–20 秒）**
+
+厨房木餐桌中央摆着一颗脸盆大的深褐色巨型圆面包。哥伦比娅坐在餐椅上双手环抱面包底部，头顶浮现白色云朵回忆气泡，迷你Q版菈乌玛竖起一根食指叮嘱。
+
+> 菈乌玛：饭前，只能吃一个面包哦。
+
+白色云朵气泡消散。爱诺在餐桌右侧叉腰拍胸口。
+
+> 爱诺：放心！没切开，绝对是一个！
+
+> 哥伦比娅：没连着。是一个。
+
+**2　内　厨房　日　（20–47 秒）**
+
+哥伦比娅低头一口咬在巨型面包侧皮上，发出清脆的「咚」一声闷响，默默松嘴退后半寸。
+
+> 爱诺：怕烤不熟，爱诺开了三倍大火……
+
+> 哥伦比娅：咬不动。
+
+爱诺拉开橱柜抽屉抱出一把大木槌举到桌边比划。
+
+> 爱诺：没事！爱诺帮你一锤砸开吃！
+
+哥伦比娅双手死死向下压紧巨型面包顶部护在臂弯下，轻轻摇头。
+
+> 哥伦比娅：砸碎，就不是一个了。
+
+**3　内　厨房　日　（47–78 秒）**
+
+菈乌玛端着熟果篮推门进来，目光落在巨型面包上停住。哥伦比娅双手托着完整硬壳圆面包仰脸看向门边。
+
+> 哥伦比娅：你说，只能吃一个。
+
+菈乌玛沉默两秒，露出温和微笑转身退到门槛处回望两人。
+
+> 菈乌玛：吃完这一个，我们再开晚饭。
+
+爱诺捂住肚子垮下肩膀，哥伦比娅把额头抵在硬邦邦的面包壳上。
+
+> 爱诺：爱诺现在去拿木槌还来得及吗……
+
+> 哥伦比娅：不准砸碎。`;
+
+    const talkativeValidScript = `**1　内　工坊餐厅　日　（0–22 秒）**
+
+工坊木桌上摆着一只严丝合缝的黄铜糖果罐，爱诺双手抓着罐盖用力拧了一下没拧动，当即跳上椅子把罐子夹在膝盖间憋红脸连拧两圈，手一滑仰面坐回椅垫上。
+
+> 爱诺：奇了怪了！我明明没上死锁呀！
+
+菈乌玛端着水壶走过桌边，低头看了一眼罐身上的卡扣。
+
+> 菈乌玛：饭前糖果罐会自动锁住哦。
+
+**2　内　工坊餐厅　日　（22–52 秒）**
+
+爱诺眼珠一转，转身抓起桌上的长柄木勺塞进罐盖边缘，先单手往下压到勺柄微弯，又不甘心整个人挂在勺把上悬空晃了两下脚丫，黄铜罐纹丝不动。
+
+> 爱诺：只要我把盖子撬松半毫米，就不算拆锁对不对！
+
+哥伦比娅坐在桌对面捧着茶杯，指尖轻轻点了点罐底贴着的字条。
+
+> 哥伦比娅：反了。
+
+**3　内　工坊餐厅　日　（52–78 秒）**
+
+菈乌玛微笑着走过来，顺手把罐盖往顺时针方向轻轻一推，盖子啪嗒一声弹开——原来爱诺刚才是往上锁方向死拧了三圈，把里面的蜜糖块全震碎成了糖粉。
+
+> 菈乌玛：既然变成冲水糖粉了，今晚就泡苦荞茶喝吧。
+
+爱诺趴在桌沿望着一罐碎粉僵住，哥伦比娅端起空杯递到罐边。
+
+> 爱诺：我刚才那三圈白使劲啦！`;
+
+    const mockGemini = {
+      async requestCompletion(opts) {
+        if (opts.responseMimeType === "text/plain") {
+          stage2Calls.push(opts);
+          const isCounter = /黄铜糖果罐/u.test(opts.prompt);
+          return {
+            content: isCounter ? talkativeValidScript : initialBreadScript,
+            finishReason: "stop",
+            usage: { promptTokens: 320, completionTokens: 260, totalTokens: 580 }
+          };
+        }
+        polishCalls.push(opts);
+        const isCounter = /黄铜糖果罐/u.test(opts.prompt);
+        if (isCounter) {
+          return {
+            content: JSON.stringify({
+              storySoul: {
+                coreIntent: "爱诺嘴上拍胸脯懂机关，身体却不信邪连拧带挂把糖果罐反锁得更死，在温柔家长随手一推下降维破功。",
+                signatureMoment: "爱诺整个人挂在木勺柄上悬空晃脚丫，黄铜糖果罐纹丝不动。"
+              },
+              creativeEdits: [],
+              cuts: [],
+              auditSummary: "初稿标题锚定首场钩子未泄底，物理受阻已有两拍笨拙硬磕，活泼角色爱诺台词鲜活、哥伦比娅仅两字冷面点题，原样放行。",
+              title: "爱诺：我明明没上死锁呀",
+              storyText: talkativeValidScript,
+              estimatedSeconds: 78,
+              suggestedFixedCharacter: "",
+              suggestedVertical: "",
+              dialogueLines: [
+                { speaker: "爱诺", line: "奇了怪了！我明明没上死锁呀！" },
+                { speaker: "菈乌玛", line: "饭前糖果罐会自动锁住哦。" },
+                { speaker: "爱诺", line: "只要我把盖子撬松半毫米，就不算拆锁对不对！" },
+                { speaker: "哥伦比娅", line: "反了。" },
+                { speaker: "菈乌玛", line: "既然变成冲水糖粉了，今晚就泡苦荞茶喝吧。" },
+                { speaker: "爱诺", line: "我刚才那三圈白使劲啦！" }
+              ],
+              aiFilledDetails: [],
+              notes: [],
+              auditItems: [
+                { dimension: "首尾闭环与连续性", status: "passed", finding: "通过", action: "无须修改" },
+                { dimension: "外貌、物理设定与 OOC 红线", status: "passed", finding: "通过", action: "无须修改" },
+                { dimension: "去硬塞老梗与强行道具", status: "passed", finding: "通过", action: "无须修改" },
+                { dimension: "黄金开场与收尾节奏", status: "passed", finding: "通过", action: "无须修改" },
+                { dimension: "精简台词与视听翻译", status: "passed", finding: "通过", action: "无须修改" }
+              ]
+            }),
+            finishReason: "stop",
+            usage: { promptTokens: 360, completionTokens: 280, totalTokens: 640 }
+          };
+        }
+
+        const polishedBreadScript = `**1　内　厨房　日　（0–20 秒）**
+
+厨房木餐桌中央摆着一颗脸盆大的深褐色巨型圆面包。哥伦比娅坐在餐椅上双手环抱面包底部，头顶浮现白色云朵回忆气泡，迷你Q版菈乌玛竖起一根食指叮嘱。
+
+> 菈乌玛：饭前，只能吃一个面包哦。
+
+白色云朵气泡消散。爱诺在餐桌右侧叉腰拍胸口。
+
+> 爱诺：放心！没切开，绝对是一个！
+
+> 哥伦比娅：是一个。
+
+**2　内　厨房　日　（20–48 秒）**
+
+哥伦比娅低头一口咬在巨型面包侧皮上，发出清脆的「咚」一声闷响，牙齿滑开退后半寸；她眨了下眼不信邪，双手抱紧面包底座歪过脑袋换个凸角再使劲一啃，整张小脸抵着硬壳滑弹开，面包皮连白印都没留下。
+
+> 爱诺：怕烤不熟，我开了三倍大火……
+
+> 哥伦比娅：咬不动。
+
+爱诺拉开橱柜抽屉抱出一把大木槌举到桌边比划。
+
+> 爱诺：没事！我帮你一锤砸开吃！
+
+哥伦比娅双手死死向下压紧巨型面包顶部护在臂弯下，头顶浮现一只白色云朵气泡——气泡里迷你木槌落下，一颗圆面包啪地碎成四五块带叉号的小块。她轻轻摇头。
+
+> 哥伦比娅：会变多。
+
+> 爱诺：啊？砸开就不算一个啦？
+
+> 哥伦比娅：嗯。
+
+**3　内　厨房　日　（48–78 秒）**
+
+菈乌玛端着熟果篮推门进来，目光落在巨型面包上停住。哥伦比娅双手托着完整硬壳圆面包仰脸看向门边。
+
+> 哥伦比娅：你说，只能吃一个。
+
+菈乌玛沉默两秒，露出温和微笑转身退到门槛处回望两人。
+
+> 菈乌玛：吃完这一个，我们再开晚饭。
+
+爱诺捂住肚子垮下肩膀，哥伦比娅把额头抵在硬邦邦的面包壳上。
+
+> 爱诺：我现在去拿木槌还来得及吗……
+
+> 哥伦比娅：不准砸。`;
+
+        return {
+          content: JSON.stringify({
+            storySoul: {
+              coreIntent: "哥伦比娅为了多吃钻「饭前只能吃一个」的字面空子烤出巨无霸面包，却在咬不动甚至开不了晚饭时比家长还死心眼地守护这「一个」不能变多。",
+              signatureMoment: "哥伦比娅双手捧着啃不动的脸盆大硬壳圆面包，把额头抵在硬壳上平静吐出「不准砸」。"
+            },
+            creativeEdits: [
+              {
+                beatLabel: "第 2 场 · 啃硬壳补足不信邪二次笨拙硬磕",
+                beforeAnchor: "哥伦比娅低头一口咬在巨型面包侧皮上，发出清脆的「咚」一声闷响，默默松嘴退后半寸。",
+                diagnosis: "初稿面对物理受阻只咬了 1 下就立刻停嘴报咬不动，缺少不信邪换角度二次硬磕的肉体喜剧过程。",
+                upgradePlan: "补足第一口咚声滑开后，哥伦比娅眨眼不信邪、双手抱紧底座歪头换凸角使劲再啃第二下却整张小脸滑弹开的两拍动作递进。",
+                expectedEffect: "巨型铁壳的物理绝望感与呆萌执念一眼看穿，笑点更扎实。"
+              },
+              {
+                beatLabel: "第 1–2 场 · 寡言呆萌角色去规则解说化并理顺搭档自称",
+                beforeAnchor: "> 哥伦比娅：砸碎，就不是一个了。",
+                diagnosis: "哥伦比娅人设极其惜字如金，替观众说出「砸碎，就不是一个了」显得像规则解说员，且爱诺连续每句机械复读名字自称。",
+                upgradePlan: "将哥伦比娅的推理句削成头顶迷你碎块打叉气泡配三字冷面断语「会变多。」，由嘴快的爱诺追问点破逻辑，并把爱诺连续自称自然改为「我」。",
+                expectedEffect: "哥伦比娅呆萌惜字如金的神韵拉满，两人一冷一热语感更像活人对话。"
+              }
+            ],
+            cuts: [],
+            auditSummary: "修正中段泄底标题为首场规矩钩子，补足啃硬壳二次笨拙硬磕，并将哥伦比娅的漏洞推理句削成迷你气泡加三字断语。",
+            title: "哥伦比娅：饭前，只能吃一个",
+            storyText: polishedBreadScript,
+            estimatedSeconds: 78,
+            suggestedFixedCharacter: "",
+            suggestedVertical: "",
+            dialogueLines: [
+              { speaker: "菈乌玛", line: "饭前，只能吃一个面包哦。" },
+              { speaker: "爱诺", line: "放心！没切开，绝对是一个！" },
+              { speaker: "哥伦比娅", line: "是一个。" },
+              { speaker: "爱诺", line: "怕烤不熟，我开了三倍大火……" },
+              { speaker: "哥伦比娅", line: "咬不动。" },
+              { speaker: "爱诺", line: "没事！我帮你一锤砸开吃！" },
+              { speaker: "哥伦比娅", line: "会变多。" },
+              { speaker: "爱诺", line: "啊？砸开就不算一个啦？" },
+              { speaker: "哥伦比娅", line: "嗯。" },
+              { speaker: "哥伦比娅", line: "你说，只能吃一个。" },
+              { speaker: "菈乌玛", line: "吃完这一个，我们再开晚饭。" },
+              { speaker: "爱诺", line: "我现在去拿木槌还来得及吗……" },
+              { speaker: "哥伦比娅", line: "不准砸。" }
+            ],
+            aiFilledDetails: [],
+            notes: [],
+            auditItems: [
+              { dimension: "首尾闭环与连续性", status: "passed", finding: "通过", action: "无须修改" },
+              { dimension: "外貌、物理设定与 OOC 红线", status: "revised", finding: "消除寡言角色逻辑解说句与连续机械第三人称自称", action: "哥伦比娅改为3字断语配气泡，爱诺自然用我" },
+              { dimension: "去硬塞老梗与强行道具", status: "passed", finding: "通过", action: "无须修改" },
+              { dimension: "黄金开场与收尾节奏", status: "revised", finding: "补足物理受阻二次硬磕并修正中段泄底标题", action: "标题改为首场规矩钩子，第2场补二次换角啃硬壳" },
+              { dimension: "精简台词与视听翻译", status: "passed", finding: "通过", action: "无须修改" }
+            ]
+          }),
+          finishReason: "stop",
+          usage: { promptTokens: 420, completionTokens: 350, totalTokens: 770 }
+        };
+      }
+    };
+
+    const localLoopbackV7 = new DirectorV7Client({
+      baseUrl: "http://127.0.0.1:8081/v1",
+      model: DIRECTOR_V7_HYBRID_MODEL,
+      loraModel: "qwen4-director-v7-lora",
+      localLifecycle: { canAutoManage: () => true, withLocalServer: async () => {} }
+    });
+    const workflow = new WorkflowService({
+      clients: { Gemini: mockGemini, DirectorV7: localLoopbackV7 },
+      directorPlanLibrary: library,
+      stageDefaults: {
+        storyPlanner: { provider: DIRECTOR_V7_PROVIDER, model: DIRECTOR_V7_HYBRID_MODEL, maxCompletionTokens: 16384 },
+        storyPlannerReview: { provider: "Gemini", model: "gemini-4-argon", maxCompletionTokens: 16384 }
+      }
+    });
+
+    const breadPlanState = {
+      schemaVersion: "story_plan_state/1.0",
+      workingTitle: "哥伦比娅：砸碎就不是一个了",
+      narrativeMode: "dramatic",
+      premise: "菈乌玛规定饭前只能吃一个麦香面包，哥伦比娅与爱诺烤了脸盆大独个硬壳巨型面包，反被自己的字面规矩焊死。",
+      openingPremises: [],
+      confirmed: [
+        { id: "D1", topic: "核心主角", statement: "哥伦比娅×爱诺×菈乌玛，字面卡Bug烤巨无霸独个面包反噬", source: "author" }
+      ],
+      delegated: [],
+      lockedDialogue: [],
+      openTopics: [],
+      beatPreview: [
+        { order: 1, label: "起手困局", summary: "哥伦比娅抱脸盆大巨无霸圆面包核对饭前只能吃一个的家规", status: "confirmed", approxSeconds: 20 },
+        { order: 2, label: "加码错位", summary: "三倍大火烤成硬壳咬不动，爱诺拿木槌想砸开被哥伦比娅护住拒绝", status: "confirmed", approxSeconds: 27 },
+        { order: 3, label: "局面失控", summary: "菈乌玛推门看见巨型面包停住脚步", status: "confirmed", approxSeconds: 15 },
+        { order: 4, label: "反转定格", summary: "菈乌玛温柔准许吃完这一个再开晚饭，哥伦比娅抵着硬壳不准砸", status: "confirmed", approxSeconds: 16 }
+      ]
+    };
+
+    const polishPromptSample = directorPlanDraftPolishPrompt({
+      creatorContext: { fixedCharacter: "哥伦比娅", vertical: "原神日常轻喜剧", targetDurationSeconds: 78 },
+      planState: breadPlanState,
+      initialDraft: {
+        title: "哥伦比娅：砸碎就不是一个了",
+        storyText: initialBreadScript,
+        estimatedSeconds: 78,
+        dialogueLines: []
+      }
+    });
+    assert.match(polishPromptSample, /核对并修正「悬空标题」与「中段包袱泄底标题」/u);
+    assert.match(polishPromptSample, /物理受阻「试 1 下就嘴说放弃」/u);
+    assert.match(polishPromptSample, /寡言呆萌角色越界讲推理句/u);
+
+    const upgradedBread = await workflow.createDirectorPlanDraft({
+      series: "原神",
+      enableFinalReview: true,
+      creatorContext: { fixedCharacter: "哥伦比娅", vertical: "原神日常轻喜剧", targetDurationSeconds: 78 },
+      planState: breadPlanState
+    });
+
+    assert.match(stage2Calls[0].systemPrompt, /物理受阻必演二次笨拙硬磕/u);
+    assert.match(stage2Calls[0].systemPrompt, /寡言\/呆萌角色去逻辑解说化/u);
+    assert.doesNotMatch(stage2Calls[0].systemPrompt, /泡芙|苦茶|面包|木槌|勺柄/u);
+    assert.doesNotMatch(polishCalls[0].systemPrompt, /泡芙|苦茶|面包|木槌|勺柄/u);
+
+    assert.equal(upgradedBread.draft.title, "哥伦比娅：饭前，只能吃一个");
+    assert.doesNotMatch(upgradedBread.draft.title, /砸碎/u);
+    assert.equal(upgradedBread.draft.finalReview.reviewOutcome, "revised");
+    assert.doesNotMatch(upgradedBread.draft.storyText, /砸碎，就不是一个了/u);
+    assert.match(upgradedBread.draft.storyText, /换个凸角再使劲一啃/u);
+    assert.match(upgradedBread.draft.storyText, /> 哥伦比娅：会变多。/u);
+
+    // 合法反例：原本健谈活泼的爱诺说条件句不被误伤、首场钩子标题不误改、已有两拍硬磕原样放行
+    const validCounter = await workflow.createDirectorPlanDraft({
+      series: "原神",
+      enableFinalReview: true,
+      creatorContext: { fixedCharacter: "爱诺", vertical: "原神日常轻喜剧", targetDurationSeconds: 78 },
+      planState: {
+        ...breadPlanState,
+        workingTitle: "爱诺：我明明没上死锁呀",
+        premise: "爱诺硬拧自动上锁的黄铜糖果罐反锁三圈把糖震成粉，菈乌玛顺手推开拿去泡苦荞茶。",
+        beatPreview: [
+          { order: 1, label: "立钩", summary: "爱诺拧不开黄铜糖果罐跳上椅子夹膝连拧两圈滑坐", status: "confirmed", approxSeconds: 22 },
+          { order: 2, label: "加码", summary: "爱诺拿长柄木勺压弯又挂上去悬空晃脚，哥伦比娅冷面指字条说反了", status: "confirmed", approxSeconds: 30 },
+          { order: 3, label: "收口", summary: "菈乌玛顺手推开盖子发现糖震碎成粉改泡苦荞茶", status: "confirmed", approxSeconds: 26 }
+        ]
+      }
+    });
+    assert.equal(validCounter.draft.finalReview.reviewOutcome, "retained");
+    assert.deepEqual(validCounter.draft.finalReview.creativeEdits, []);
+    assert.match(validCounter.draft.storyText, /只要我把盖子撬松半毫米，就不算拆锁对不对/u);
+  } finally {
+    library.db?.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
