@@ -6,6 +6,8 @@ import { SseStreamDegenerateError, SseStreamIncompleteError, readSseCompletion }
 import { QWEN_OUTPUT_TOKEN_CEILING, growOutputTokenLimit } from "./output-token-ceilings.js";
 import { createStreamIdleTimer, resolveStreamIdleTimeoutMs } from "./stream-idle-timeout.js";
 import { resolveThinkingOverride } from "./thinking-override.js";
+import { DASHSCOPE_MINIMAX_M4 } from "../public/qwen-models.js";
+import { extractProviderErrorSignal, isDashScopeProductInactive } from "./provider-error-codes.js";
 
 export class QwenClient {
   constructor(config) {
@@ -92,6 +94,9 @@ export class QwenClient {
         && error instanceof ModelResponseError
         && ([400, 413, 415, 422].includes(error.status) || isRecoverableVideoJsonError(error));
       if (!canFallback) throw error;
+      // 换成抽帧也无法开通模型，保留首次请求的供应商回执。
+      if ((model || this.config.model) === DASHSCOPE_MINIMAX_M4 && error.status === 400
+        && isDashScopeProductInactive(extractProviderErrorSignal(error.raw))) throw error;
       const result = await this.requestJson({
         prompt,
         frames,
@@ -330,28 +335,29 @@ function notifyResolvedMediaMode(callback, mode) {
   if (typeof callback === "function") callback(mode);
 }
 
-// 网关按模型拒绝 temperature 的清单。与 provider-error-codes.js 同规格：只登记供应商
-// 实测返回的事实，不猜测、不按模型名前缀推断——kimi-k2.7-code 就正常接受 temperature，
-// 所以「kimi 系列都不支持」是错的。
+// 只登记供应商文档或实测确认不能设置 temperature 的完整型号。
 // 来源：2026-08-30 对 baseUrl/chat/completions 的实测响应
 //   kimi-k3 -> HTTP 400 "Parameter 'temperature'=0.3 is not supported for kimi-k3 model."
-// 只影响 temperature；同一模型的 top_p、response_format、max_tokens 均正常。
+// kimi-k3 只影响 temperature；同一模型的 top_p、response_format、max_tokens 均正常。
+// 百炼 M4 的 temperature 和 top_p 均固定：https://help.aliyun.com/zh/model-studio/minimax-api-by-minimax
 // 不在清单里的模型一律照常发送 temperature，供应商拒绝就如实抛错，不静默重试、不降级。
-const MODELS_REJECTING_TEMPERATURE = new Set(["kimi-k3"]);
+const MODELS_REJECTING_TEMPERATURE = new Set(["kimi-k3", DASHSCOPE_MINIMAX_M4]);
 
 export function modelAcceptsTemperature(model) {
   return !MODELS_REJECTING_TEMPERATURE.has(String(model || "").trim());
 }
 
 export function buildQwenRequestBody(config, { prompt, frames = [], video = null, useVideo = false }, overrides = {}) {
-  const visualContent = buildQwenVisualContent(config, { frames, video, useVideo });
-  const userContent = visualContent.length ? [...visualContent, { type: "text", text: prompt }] : prompt;
   const model = overrides.model || config.model;
+  const isM4 = model === DASHSCOPE_MINIMAX_M4;
+  const limit = overrides.maxCompletionTokens ?? config.maxCompletionTokens ?? 12288;
+  const visualContent = buildQwenVisualContent(config, { frames, video, useVideo, isM4 });
+  const userContent = visualContent.length ? [...visualContent, { type: "text", text: prompt }] : prompt;
   const body = {
     model,
-    max_tokens: overrides.maxCompletionTokens ?? config.maxCompletionTokens ?? 12288,
+    ...(isM4 ? { max_completion_tokens: limit } : { max_tokens: limit }),
     ...(modelAcceptsTemperature(model) ? { temperature: 0.3 } : {}),
-    top_p: 0.95,
+    ...(!isM4 ? { top_p: 0.95 } : {}),
     // 流式传输。非流式长请求会在约 306 秒被上游掐断（2026-09-05 实测：kimi-k3 与
     // qwen3.8-max-0902 各两次，306503/306696/306704/306861ms，跨模型同一个数字，
     // 四次全部零字节输出），而成功调用最慢 234 秒——余量只剩 72 秒。悬崖在传输层，
@@ -371,20 +377,20 @@ export function buildQwenRequestBody(config, { prompt, frames = [], video = null
   };
   // 单次请求可以覆盖全局思考开关（src/thinking-override.js，只有导演助手会传）；不传照旧。
   const thinkingOverride = resolveThinkingOverride(overrides.thinking);
-  if (isZhipuGlm53Model(model)) {
-    // GLM 5.3/5.3-Flash cannot disable thinking and defaults to max reasoning.
-    // This client only performs JSON workflow calls, so low reasoning preserves
-    // enough of the output budget for the final answer.
+  if (isZhipuGlm53Model(model) || isM4) {
     // 调用方明确要求关闭时如实报错，不静默照开：静默照开等于让调用方以为关掉了。
     // 用带码的 ModelResponseError 而不是 TypeError：后者在协调器里会被当成网络故障重试。
     if (thinkingOverride === "disabled") {
       throw new ModelResponseError(`${model} 不能关闭思考，请换一个能关闭思考的模型。`, "", 0, {
-        provider: "Zhipu",
+        provider: qwenCompatibleProviderName(model),
         code: "MODEL_THINKING_UNSUPPORTED"
       });
     }
-    body.enable_thinking = true;
-    body.reasoning_effort = "low";
+    // M4 始终思考，使用百炼默认深度，不传千问专用开关。GLM 继续用 low 给正文留出预算。
+    if (!isM4) {
+      body.enable_thinking = true;
+      body.reasoning_effort = "low";
+    }
   } else if (thinkingOverride) {
     body.enable_thinking = thinkingOverride === "enabled";
   } else if (typeof config.enableThinking === "boolean") {
@@ -392,7 +398,12 @@ export function buildQwenRequestBody(config, { prompt, frames = [], video = null
   }
   // Zhipu GLM 5.3 does not support OpenAI structured output. The workflow still
   // enforces strict JSON locally after the completion is returned.
-  if (config.jsonMode && !isZhipuGlm53Model(model)) body.response_format = { type: "json_object" };
+  if (config.jsonMode && !isZhipuGlm53Model(model)) {
+    body.response_format = { type: "json_object" };
+    if (isM4 && !/json/iu.test(body.messages[0].content) && !/json/iu.test(prompt)) {
+      body.messages[0].content += "\n请只输出一个 JSON 对象。";
+    }
+  }
   return body;
 }
 
@@ -404,8 +415,9 @@ export function isZhipuGlm53Model(model = "") {
   return /^ZHIPU\/GLM-5\.3(?:-Flash)?$/iu.test(String(model).trim());
 }
 
-function buildQwenVisualContent(config, { frames = [], video = null, useVideo = false } = {}) {
-  const options = qwenVisionOptions(config);
+function buildQwenVisualContent(config, { frames, video, useVideo, isM4 }) {
+  // M4 支持 video_url 的 fps 和逐张 image_url，不传千问专用的像素参数。
+  const options = isM4 ? { fps: config.videoFps ?? 2 } : qwenVisionOptions(config);
   if (useVideo && video?.dataUrl) {
     return [{
       type: "video_url",
@@ -413,14 +425,14 @@ function buildQwenVisualContent(config, { frames = [], video = null, useVideo = 
       ...options
     }];
   }
-  if (frames.some((frame) => frame?.label)) {
+  if (isM4 || frames.some((frame) => frame?.label)) {
     return frames.flatMap((frame) => {
       const url = frame?.dataUrl;
       if (!url) return [];
       const imageBlock = {
         type: "image_url",
         image_url: { url },
-        ...qwenImageOptions(config)
+        ...(isM4 ? {} : qwenImageOptions(config))
       };
       return frame?.label ? [{ type: "text", text: String(frame.label) }, imageBlock] : [imageBlock];
     });

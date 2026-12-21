@@ -377,6 +377,7 @@ Plan 不含 `videoPrompt`。用户点某一镜的生成按钮时才创建 `shotV
 - Claude（Anthropic，`src/claude-client.js`，环境变量只读 `CLAUDE_API_*`）不能设为全局 `DEFAULT_LLM_PROVIDER`，上述四个基础多模态取证阶段同样三道关拒绝；但在「主题变体」（`referenceRewrite`，默认 `claude-opus-5-5` + `effort: "xhigh"` 读接触表）和「故事规划」（`storyPlanner` 作者附图/视频抽帧）中支持通过 `frames` 发送图片。请求走官方 SDK Messages API（流式、只判空闲、SDK 不重试），结构化输出 `claudeResponseSchema` 用于分镜审阅/终审复查与主题变体。`stop_reason` 的 `max_tokens` / `model_context_window_exceeded` 按截断处理，`refusal` 按内容审核拦截处理且不重试。详见 `docs/claude-provider-2026-10-19.md`。
 - DirectorV7（`DIRECTOR_V7_BASE_URL`，`src/director-v7-client.js`）专供 `storyPlanner` 与 `storyPlannerReview` 阶段，支持混合双脑 `qwen4-director-v7-gemini4-hybrid`（Gemini 4 编剧 + 云端 A100 V7 LoRA 台本）与纯 A100 双脑 `qwen4-director-v7-dual-brain`。详见 `docs/qwen4-director-v7-integration-2026-12-12.md`。
 - 当前实现通过小米 OpenAI 兼容 `/chat/completions` 接口连接 MiMo；Qwen 通过阿里云百炼 OpenAI 兼容 `/chat/completions` 接收文本、图片或视频。全部真实服务均未配置时使用明确标注的演示模式。
+- 百炼北京区的 [`MiniMax/MiniMax-M4`](https://help.aliyun.com/zh/model-studio/minimax-api-by-minimax) 沿用 Qwen 路由、阶段预算和用量记录。思考与正文共用 `max_completion_tokens`，保留平台默认思考深度，省略 `temperature`、`top_p` 和 `enable_thinking`。JSON 模式下若提示词未提及 JSON，仅给 M4 的系统消息补充格式要求。视频用 `video_url` 和 `fps`，抽帧用逐张 `image_url`。模型列表可见不代表已开通，收到[百炼未开通回执](https://help.aliyun.com/zh/model-studio/error-code)时保留原文及请求号，M4 不再改用抽帧重发。
 
 ## 4. 当前边界
 

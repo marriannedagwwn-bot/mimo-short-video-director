@@ -148,6 +148,7 @@ import {
   directorPlanTurnModelSchema
 } from "./contracts/director-plan-model-schema.js";
 import { isZhipuGlm53Model } from "./qwen-client.js";
+import { DASHSCOPE_MINIMAX_M4 } from "../public/qwen-models.js";
 import {
   DirectorV7Client,
   DIRECTOR_V7_HYBRID_MODEL,
@@ -686,8 +687,8 @@ export class WorkflowService {
     }
     const settings = this.resolveStage(DIRECTOR_AGENT_STAGE, input);
     this.assertStageClient(settings, "导演助手");
-    // GLM-5.3 关不掉思考：在调用之前就说清楚，不让客户端在协调器里报一个看不懂的错。
-    if (settings.provider === "Qwen" && isZhipuGlm53Model(settings.model)) {
+    // 百炼的 GLM-5.3 和 MiniMax-M4 都不能关闭思考。
+    if (settings.provider === "Qwen" && (isZhipuGlm53Model(settings.model) || settings.model === DASHSCOPE_MINIMAX_M4)) {
       throw new InputError(`导演助手每次都要关闭思考，${settings.model} 不能关闭思考；请在模型设置里给「导演助手」换一个模型。`);
     }
     // Claude 同理：Opus 5.5、Fable 5.1 关不掉思考，没登记的型号不猜（src/claude-client.js）。

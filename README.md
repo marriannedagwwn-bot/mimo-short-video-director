@@ -80,6 +80,8 @@ DirectorV7 极速混合模式下，在「模型设置 → 剧情终审精修」�
 
 「模型设置」按制作环节选择供应商和型号。「设为默认模型」保存常用配置。解析、完整剧情、故事规划、剧本终审、分镜审阅、单镜提示词及其终审可以分别选模型。媒体节点的选项随任务类型和供应商能力变化。
 
+使用 **MiniMax M4** 时，用 API Key 所属账号在[百炼北京区模型广场](https://bailian.console.aliyun.com/cn-beijing/model/market)搜索 MiniMax，在「MiniMax 文本模型」卡片点击「立即开通」。生效后，在模型设置中选择 Qwen → `MiniMax/MiniMax-M4`。该型号支持文本、图片和视频理解，始终开启思考，无法用于要求关闭思考的导演助手。[百炼模型说明与计费](https://help.aliyun.com/zh/model-studio/minimax-api-by-minimax)
+
 | 环节 | 已接入的选项 | 配置位置或说明 |
 | --- | --- | --- |
 | 剧情、分析与分镜 | MiMo、Qwen、Gemini、DeepSeek、Claude，故事规划另支持 DirectorV7（Qwen4 双脑微调服务），具体阶段按模态筛选 | MiMo 用 `MIMO_BASE_URL`、`MIMO_API_KEY`；Qwen 用 `QWEN_BASE_URL` 和 `QWEN_API_KEY` 或 `DASHSCOPE_API_KEY`；双脑导演服务用 `DIRECTOR_V7_BASE_URL`（及可选 `DIRECTOR_V7_API_KEY`）；其余分别使用 `GEMINI_API_KEY`、`DEEPSEEK_API_KEY`、`CLAUDE_API_KEY`。[配置读取逻辑](src/config.js) · [双脑导演接入](docs/qwen4-director-v7-integration-2026-12-12.md) |

@@ -165,10 +165,13 @@ test("内容审核拦截不重试，只调用一次", async () => {
   assert.equal(requests.length, 1);
 });
 
-test("千问的 GLM-5.3 关不掉思考：在调用之前说清楚，不发请求", async () => {
-  const { workflow, requests } = liveWorkflow([], { provider: "Qwen", model: "ZHIPU/GLM-5.3" });
-  await assert.rejects(() => workflow.createDirectorAgentTurn(turnInput()), (error) => error instanceof InputError && /不能关闭思考/u.test(error.message));
-  assert.equal(requests.length, 0);
+test("百炼的 GLM-5.3 和 MiniMax-M4 不能关闭思考，导演助手在调用之前报错", async () => {
+  for (const model of ["ZHIPU/GLM-5.3", "MiniMax/MiniMax-M4"]) {
+    const { workflow, requests } = liveWorkflow([], { provider: "Qwen", model });
+    await assert.rejects(() => workflow.createDirectorAgentTurn(turnInput()), (error) => error instanceof InputError
+      && /不能关闭思考/u.test(error.message) && error.message.includes(model));
+    assert.equal(requests.length, 0);
+  }
 });
 
 test("Claude 的 Opus 5.5 / Fable 5.1 关不掉思考：同样在调用之前说清楚；Sonnet 5.5 能关，照常调用", async () => {

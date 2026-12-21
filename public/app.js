@@ -131,6 +131,7 @@ import {
 import { GEMINI_OMNI_VIDEO_MODELS, geminiOmniReferenceIssue } from "./gemini-omni-video.js";
 import { VEO_VIDEO_MODELS, veoDurationConstraintIssue, veoReferenceIssue } from "./veo-video.js";
 import { LOCAL_H3_VIDEO_MODELS, localH3ModelPreset } from "./local-h3-models.js";
+import { DASHSCOPE_MINIMAX_M4 } from "./qwen-models.js";
 import { missingShotCharacterReferenceNames, shotRelatedCharacterReferences } from "./shot-reference-images.js";
 import { fullStoryShapeWarnings } from "./full-story-shape-metrics.js";
 import {
@@ -537,8 +538,8 @@ const SHOT_VIDEO_PROVIDER_EYEBROWS = {
 };
 const MODEL_OPTION_CATALOG = {
   Qwen: {
-    media: ["qwen3.7-plus", "qwen-vl-max-latest", "qwen-vl-plus-latest", "qwen-omni-turbo-latest"],
-    text: ["qwen3.7-max", "qwen3.7-plus", "qwen-max-latest", "qwen-plus-latest", "qwen-turbo-latest"]
+    media: ["qwen3.7-plus", "qwen-vl-max-latest", "qwen-vl-plus-latest", "qwen-omni-turbo-latest", DASHSCOPE_MINIMAX_M4],
+    text: ["qwen3.7-max", "qwen3.7-plus", "qwen-max-latest", "qwen-plus-latest", "qwen-turbo-latest", DASHSCOPE_MINIMAX_M4]
   },
   MiMo: {
     // Official Chat Completions IDs; all three V2.6 models accept image/video input.
@@ -10084,6 +10085,7 @@ function modelSeriesLabel(provider, model) {
     return /-(?:asr|tts)(?:-|$)/iu.test(id) ? `MiMo V${match[1]} 语音` : `MiMo V${match[1]}`;
   }
   if (provider === "Qwen") {
+    if (id === DASHSCOPE_MINIMAX_M4) return "MiniMax";
     if ((match = id.match(/^qwen(\d+(?:\.\d+)?)-/iu))) return `Qwen ${match[1]}`;
     if (/^qwen-vl-/iu.test(id)) return "Qwen VL";
     if (/^qwen-omni-/iu.test(id)) return "Qwen Omni";
@@ -10759,6 +10761,7 @@ function modelAllowedForStage(model, provider, stageKey) {
   if (provider === "LocalFlux") return model === LOCAL_FLUX_MODEL;
   if (provider === "DirectorV7") return modelCatalogFor(provider, stageKey).includes(model);
   if (stageKey === "shotVideo") return modelCatalogFor(provider, stageKey).includes(model);
+  if (provider === "Qwen" && model === DASHSCOPE_MINIMAX_M4) return stageKey !== "directorAgent" && stageKey !== "imageGeneration";
   if (provider !== "Qwen" || !MEDIA_INPUT_MODEL_STAGES.has(stageKey)) return true;
   return !isKnownQwenTextOnlyModel(model) && /(?:plus|vl|omni)/iu.test(model);
 }

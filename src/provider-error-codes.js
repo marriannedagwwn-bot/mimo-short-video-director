@@ -335,6 +335,12 @@ export function extractProviderErrorSignal(payload) {
   };
 }
 
+// 百炼错误码表（2026-12-22）和兼容接口实测的外层码不同，单凭 InvalidParameter 无法判断。
+export function isDashScopeProductInactive({ code, message }) {
+  return (code === "InvalidParameter" || code === "invalid_parameter_error")
+    && /^The product is not activated(?:[.,]|$)/iu.test(message);
+}
+
 /**
  * 把供应商错误翻译成可执行提示。匹配不到返回 null——调用方必须回退到原文。
  */
@@ -345,6 +351,10 @@ export function describeProviderError({ provider, httpStatus = 0, payload = null
   const signal = extractProviderErrorSignal(payload);
   const status = normalizeStatus(httpStatus) || normalizeStatus(signal.httpStatus);
   const codeTable = PROVIDER_CODE_TABLES[providerName] || {};
+  if (providerName === "Qwen" && status === 400 && isDashScopeProductInactive(signal)) {
+    return build(providerName, signal.code, status, entry("百炼模型服务未开通",
+      "请用当前 API Key 所属账号，在对应地域的百炼模型广场找到该模型，点击「立即开通」，待生效后重试。"), signal, "code");
+  }
 
   // 优先用供应商自己的码：它比 HTTP 状态码精确得多
   // （429 既可能是限流也可能是欠费，只有业务码分得清）。
