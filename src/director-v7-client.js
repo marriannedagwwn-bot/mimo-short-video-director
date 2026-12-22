@@ -2478,10 +2478,6 @@ function buildBlueprintFromPlanState(planState = {}) {
   const extraConfirmedLines = confirmedList
     .filter((c) => !AUTO_MIRRORED_TOPIC_CONFIRMED_RE.test(String(c?.topic || "").trim()))
     .map((c) => `- 【${c.topic}】${c.statement}`);
-  const punchUpItem = confirmedList.find((c) => String(c?.topic || "").trim() === "总编导加狠一刀");
-  if (punchUpItem?.statement) {
-    extraConfirmedLines.push(`- 【喜剧加狠一刀】${punchUpItem.statement}`);
-  }
   const delegatedLines = (planState.delegated || []).map((d) => `- 【导演自主发挥 · ${d.topic}】${d.scope}`);
   const lockedLines = (planState.lockedDialogue || []).map((l) => `- 「${l}」（必须一字不改写入角色台词）`);
 
@@ -2645,7 +2641,18 @@ export class DirectorV7Client {
 
   async checkHealth() {
     const baseUrl = String(this.config.baseUrl || "").trim().replace(/\/$/u, "");
-    if (!baseUrl) return { reachable: false, modelAvailable: false, status: 0, modelIds: [] };
+    if (!baseUrl) {
+      if (this.config.geminiCloudEnabled) {
+        return {
+          reachable: true,
+          modelAvailable: true,
+          status: 200,
+          cloudOnly: true,
+          modelIds: [DIRECTOR_V7_HYBRID_MODEL]
+        };
+      }
+      return { reachable: false, modelAvailable: false, status: 0, modelIds: [] };
+    }
     const endpoint = `${baseUrl}/models`;
     try {
       const response = await fetch(endpoint, {
@@ -2680,6 +2687,15 @@ export class DirectorV7Client {
           status: 200,
           onDemand: true,
           running: false,
+          modelIds: [DIRECTOR_V7_HYBRID_MODEL]
+        };
+      }
+      if (this.config.geminiCloudEnabled && isLocalQuantLoopbackUrl(baseUrl)) {
+        return {
+          reachable: true,
+          modelAvailable: true,
+          status: 200,
+          cloudOnly: true,
           modelIds: [DIRECTOR_V7_HYBRID_MODEL]
         };
       }
@@ -3566,7 +3582,8 @@ export class DirectorV7Client {
       || (
         this.config.stage2Backend !== "lora"
         && (
-          Boolean(this.localLifecycle?.canAutoManage?.(this.config.baseUrl))
+          !String(this.config.baseUrl || "").trim()
+          || Boolean(this.localLifecycle?.canAutoManage?.(this.config.baseUrl))
           || isLocalQuantLoopbackUrl(this.config.baseUrl)
         )
       )

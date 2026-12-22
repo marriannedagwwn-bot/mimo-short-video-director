@@ -69,7 +69,7 @@ export const DIRECTOR_PLAN_TOPICS_LIMITS = Object.freeze({
   directionChars: 400,
   minCount: 2,
   maxCount: 8,
-  defaultCount: 6,
+  defaultCount: 2,
   maxExcludeTitles: 24,
   titleChars: 60
 });
@@ -82,7 +82,7 @@ const PLAN_STATE_KEYS = [
 ];
 const TURN_INPUT_KEYS = ["creatorContext", "planState", "history", "userInput", "media", "modelOverrides"];
 const DRAFT_INPUT_KEYS = ["creatorContext", "planState", "draftFormat", "existingDraft", "revisionInstruction", "media", "modelOverrides", "enableFinalReview"];
-const TOPICS_INPUT_KEYS = ["creatorContext", "direction", "count", "excludeTitles", "modelOverrides", "enableTopicReview"];
+const TOPICS_INPUT_KEYS = ["creatorContext", "direction", "count", "excludeTitles", "modelOverrides"];
 const QUESTION_ANSWER_KEYS = ["questionId", "header", "question", "choiceType", "selectedOptionId", "selectedLabel", "text"];
 const ASPECT_RATIOS = new Set(["", "16:9", "9:16"]);
 
@@ -307,19 +307,11 @@ export function normalizeDirectorPlanTopicsInput(input) {
     DIRECTOR_PLAN_TOPICS_LIMITS.maxExcludeTitles,
     DIRECTOR_PLAN_LIMITS.titleChars
   );
-  let enableTopicReview = true;
-  if (raw.enableTopicReview !== undefined && raw.enableTopicReview !== null) {
-    if (typeof raw.enableTopicReview !== "boolean") {
-      throw new DirectorPlanInputError("enableTopicReview 必须是布尔值");
-    }
-    enableTopicReview = raw.enableTopicReview;
-  }
   return {
     creatorContext,
     direction,
     count,
-    excludeTitles,
-    enableTopicReview
+    excludeTitles
   };
 }
 
@@ -406,7 +398,6 @@ export function buildPlanStateFromTopic(topic, { lockConfirmed = true } = {}) {
   const visualPeakMoment = truncateText(String(topic.visualPeakMoment || "").trim(), DIRECTOR_PLAN_LIMITS.statementChars);
   const delayedColdGag = truncateText(String(topic.delayedColdGag || "").trim(), DIRECTOR_PLAN_LIMITS.statementChars);
   const codaPunch = truncateText(String(topic.codaPunch || "").trim(), DIRECTOR_PLAN_LIMITS.statementChars);
-  const punchUp = truncateText(String(topic.review?.punchUp || "").trim(), DIRECTOR_PLAN_LIMITS.statementChars);
 
   const confirmed = [];
   if (tagline) confirmed.push({ id: `D${confirmed.length + 1}`, topic: "核心选题", statement: tagline, source: "ai_topic" });
@@ -419,7 +410,6 @@ export function buildPlanStateFromTopic(topic, { lockConfirmed = true } = {}) {
     if (visualPeakMoment) confirmed.push({ id: `D${confirmed.length + 1}`, topic: "Q版画面爆点", statement: visualPeakMoment, source: "ai_topic" });
     if (delayedColdGag) confirmed.push({ id: `D${confirmed.length + 1}`, topic: "慢半拍冷碎梗", statement: delayedColdGag, source: "ai_topic" });
     if (codaPunch) confirmed.push({ id: `D${confirmed.length + 1}`, topic: "尾声二次暴击", statement: codaPunch, source: "ai_topic" });
-    if (punchUp) confirmed.push({ id: `D${confirmed.length + 1}`, topic: "总编导加狠一刀", statement: punchUp, source: "ai_topic" });
   }
 
   const state = createEmptyDirectorPlanState();

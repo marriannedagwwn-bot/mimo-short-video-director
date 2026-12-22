@@ -24,7 +24,7 @@ DEFAULT_LLM_PROVIDER=Gemini
 GEMINI_API_KEY=替换为自己的密钥
 ```
 
-DirectorV7 极速混合模式下，在「模型设置 → 剧情终审精修」选择 Gemini 型号，选题、共创和蓝图生成会跟随该型号。需要单独指定规划型号时，可设置 `GEMINI_STORY_PLANNER_MODEL`。终审使用其他供应商时，规划沿用 Gemini 自己的阶段配置。
+配置的默认供应商为 Gemini 时，故事规划（`storyPlanner`）开箱自动启用 `DirectorV7` 极速混合直出模式（`qwen4-director-v7-gemini4-hybrid`，一次直出 2 个精炼选题，无需额外部署本地微调推理服务）。在「模型设置 → 剧情终审精修」选择 Gemini 型号，选题、共创和蓝图生成会跟随该型号。需要单独指定规划型号时，可设置 `GEMINI_STORY_PLANNER_MODEL`。终审使用其他供应商时，规划沿用 Gemini 自己的阶段配置。
 
 使用视频导出或本地视频 CLI 时，还需在服务进程的搜索路径中提供 `ffmpeg` 和 `ffprobe`。参考片转写另需下文列出的本地工具。
 

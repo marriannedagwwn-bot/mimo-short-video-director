@@ -12719,7 +12719,7 @@ async function addDirectorPlanFiles(files) {
         const kind = classifyDirectorPlanMediaFile(file);
         if (!kind) throw new Error("请选择 JPG、PNG、WebP、GIF 图片或 MP4、WebM、MOV 视频。");
         const slot = directorPlan.allocateMediaSlot(kind);
-        directorPlan.stageMedia(await prepareDirectorPlanMediaFile(file, slot, effectiveStageSetting("storyPlanner").provider));
+        directorPlan.stageMedia(await prepareDirectorPlanMediaFile(file, slot, storyPlannerMediaProvider()));
       } catch (error) {
         errors.push(`${file.name || "附件"} · ${error.message}`);
       }
@@ -13162,8 +13162,7 @@ async function bringLeftStoryToDirectorPlan() {
 }
 
 async function requestDirectorPlanTopics({ direction = "", count, more = false } = {}) {
-  const plannerSetting = effectiveStageSetting("storyPlanner");
-  const resolvedCount = count ?? (plannerSetting?.provider === "DirectorV7" ? 2 : DIRECTOR_PLAN_TOPICS_LIMITS.defaultCount);
+  const resolvedCount = count ?? DIRECTOR_PLAN_TOPICS_LIMITS.defaultCount;
   if (!directorAgentStarted || directorPlanReadingFiles || planLibraryUi.busy || directorPlan.pendingKind) return null;
   const workspaceEpoch = browserWorkspace.epoch;
   const creatorContext = directorPlanCreatorContext();
@@ -13176,7 +13175,6 @@ async function requestDirectorPlanTopics({ direction = "", count, more = false }
     if (!browserWorkspace.isCurrent(workspaceEpoch)) return null;
     directorPlan.finishTopics({
       topics: response.result.topics,
-      topicReview: response.result.topicReview || null,
       styleBible: response.result.styleBible || null,
       librarySummary: response.result.librarySummary || null,
       usage: response.usage
@@ -13293,8 +13291,20 @@ async function extractDirectorPlanEngineFromMedia(media) {
   }
 }
 
+function storyPlannerMediaProvider() {
+  const setting = effectiveStageSetting("storyPlanner");
+  if (
+    setting.provider === "DirectorV7"
+    && setting.model === "qwen4-director-v7-gemini4-hybrid"
+    && (state.providers?.Gemini?.configured !== false)
+  ) {
+    return "Gemini";
+  }
+  return setting.provider;
+}
+
 async function extractDirectorPlanEngineFromFile(file) {
-  const provider = effectiveStageSetting("storyPlanner").provider;
+  const provider = storyPlannerMediaProvider();
   const kind = classifyDirectorPlanMediaFile(file);
   if (kind !== "video") throw new Error("请选择 MP4、WebM 或 MOV 参考视频文件。");
   const prepared = await prepareDirectorPlanMediaFile(file, { id: "vid-engine-extract", label: "视频 1", kind: "video" }, provider);
@@ -13335,7 +13345,7 @@ async function requestDirectorPlanEndpoint(route, body) {
     series: planLibraryUi.series,
     ...(libraryControl ? { libraryControl } : {})
   });
-  const provider = effectiveStageSetting("storyPlanner").provider;
+  const provider = storyPlannerMediaProvider();
   const abortController = new AbortController();
   directorPlanAbortController = abortController;
   try {

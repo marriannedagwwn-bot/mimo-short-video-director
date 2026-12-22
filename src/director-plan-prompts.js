@@ -5,8 +5,6 @@ import { storyDurationWindow } from "../public/story-duration.js";
 import { STORY_SOURCE_TEXT_MAX_CHARS } from "../public/story-entry.js";
 import { PURE_COMEDY_STANDARD, buildTopicsDiversityBrief, comedyEnginesPromptSection } from "./director-plan-comedy-engines.js";
 import {
-  buildComedyPrototypesPromptSection,
-  buildCrossCastTuningPromptSection,
   buildPolishBenchmarkTuningSection,
   selectCrossCastTuningScripts
 } from "./director-plan-comedy-prototypes.js";
@@ -509,22 +507,18 @@ ${PURE_COMEDY_STANDARD}
 export function directorPlanTopicsPrompt({
   creatorContext,
   direction = "",
-  count = 6,
+  count = 2,
   excludeTitles = [],
   hasStyleBible = false,
   hasStoryEngines = false,
   diversityBrief = "",
   recentTopics = [],
-  ensembleNames = [],
-  tuningScripts = [],
-  comedyPrototypes = []
+  ensembleNames = []
 }) {
   const fixedName = extractFixedCharacterName(creatorContext.fixedCharacter);
   const uniqueEnsemble = [...new Set((Array.isArray(ensembleNames) ? ensembleNames : []).map((n) => String(n || "").trim()).filter(Boolean))];
   const fixedExplicitInDirection = Boolean(fixedName && String(direction || "").includes(fixedName));
   const ensembleFlexible = uniqueEnsemble.length >= 3 && !fixedExplicitInDirection;
-  const hasPrototypes = Array.isArray(comedyPrototypes) && comedyPrototypes.length > 0;
-  const hasEngineBinding = hasStoryEngines || hasPrototypes;
   const { target, window } = durationSpec(creatorContext.targetDurationSeconds);
   const durationLine = target && window
     ? `- 目标时长：约 ${target} 秒（建议 estimatedSeconds 落在 ${window.min}–${window.max} 秒）`
@@ -565,12 +559,7 @@ export function directorPlanTopicsPrompt({
       ? `- 已识别固定主角名（每条 cast 须包含）：「${fixedName}」`
       : "";
 
-  const tuningBlock = buildCrossCastTuningPromptSection(tuningScripts);
-  const prototypesBlock = buildComedyPrototypesPromptSection(comedyPrototypes);
-  const fallbackEnginesBlock = hasEngineBinding ? "" : comedyEnginesPromptSection({ role: "topics" });
-  const realCastRule = hasPrototypes
-    ? "\n## 人物与写戏基准\n- 严格遵守下方【本系列人物资料】里每个人的年龄、穿搭、家庭称呼、说话字数与性格底色，全部发生在这一家人的真实日常里。\n- 每条把具体生活场景、物件、过程升级与 2–3 句原汁原味的角色台词写活，自然带出 1 处 Q 版夸张脑补/视觉奇观（visualPeakMoment）、1 句慢半拍冷碎梗（delayedColdGag）和 10–15 秒二次暴击尾声（codaPunch）。\n"
-    : "";
+  const fallbackEnginesBlock = hasStoryEngines ? "" : comedyEnginesPromptSection({ role: "topics" });
 
   return `${DIRECTOR_PLAN_TOPICS_MARKER}。
 
@@ -585,7 +574,7 @@ ${durationLine}
 
 ## 作者本轮指定方向
 ${direction ? `<<<\n${direction}\n>>>` : "（无指定方向，直接按人物反差自由构思最抓人的日常处境喜剧）"}
-${excludeBlock}${recentBlock}${resolvedDiversity}${realCastRule}${tuningBlock}${prototypesBlock}${fallbackEnginesBlock}
+${excludeBlock}${recentBlock}${resolvedDiversity}${fallbackEnginesBlock}
 ## 输出 JSON（恰好 **${count}** 条，全篇大白话）
 {
   "topics": [
@@ -602,7 +591,7 @@ ${excludeBlock}${recentBlock}${resolvedDiversity}${realCastRule}${tuningBlock}${
       "codaPunch": "主线爆完后顺手补上的 10–15 秒二次暴击尾声",
       "cast": ["角色1", "角色2"],
       "estimatedSeconds": 95,
-      "narrativeMode": "dramatic"${hasEngineBinding ? ',\n      "engineId": "使用的引擎或原型 id（未用写空串）",\n      "engineName": "使用的引擎或原型名称（未用写空串）"' : ""}
+      "narrativeMode": "dramatic"${hasStoryEngines ? ',\n      "engineId": "使用的引擎 id（未用写空串）",\n      "engineName": "使用的引擎名称（未用写空串）"' : ""}
     }
   ]
 }`;

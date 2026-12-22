@@ -29,7 +29,7 @@ import { QwenClient } from "./src/qwen-client.js";
 import { GeminiClient, GEMINI_FILE_API_MAX_BYTES, GEMINI_INLINE_VIDEO_BYTES } from "./src/gemini-client.js";
 import { DeepSeekClient } from "./src/deepseek-client.js";
 import { ClaudeClient } from "./src/claude-client.js";
-import { DirectorV7Client, DIRECTOR_V7_PROVIDER } from "./src/director-v7-client.js";
+import { DirectorV7Client, DIRECTOR_V7_HYBRID_MODEL, DIRECTOR_V7_PROVIDER } from "./src/director-v7-client.js";
 import { JimengImageClient, JimengImageConfigError, JimengImageProviderError, buildCharacterReferenceImagePrompt } from "./src/jimeng-client.js";
 import {createLocalFluxClient} from "./src/local-flux-image.js";
 import { GeminiImageClient, GeminiImageConfigError, GeminiImageProviderError } from "./src/gemini-image-client.js";
@@ -3570,7 +3570,10 @@ const server = http.createServer(async (request, response) => {
       await directorPlanSessions.use(request.headers["x-director-plan-session"], async session => {
         if (request.method === "DELETE") return session.release(ref);
         await withDirectorPlanUpload(request, async (body, originals) => {
-          if (originals.size !== 1 || workflow.resolveStage("storyPlanner", body).provider !== "Gemini") {
+          const plannerStage = workflow.resolveStage("storyPlanner", body);
+          const allowsGeminiVideo = plannerStage.provider === "Gemini"
+            || (plannerStage.provider === DIRECTOR_V7_PROVIDER && plannerStage.model === DIRECTOR_V7_HYBRID_MODEL && Boolean(clients.Gemini));
+          if (originals.size !== 1 || !allowsGeminiVideo) {
             throw new InputError("请选择 Gemini 并逐个添加故事规划视频");
           }
           await session.upload(ref, originals.values().next().value);
@@ -3738,7 +3741,7 @@ function buildStageDefaults(config, { mimoClient = null, qwenClient = null } = {
   const provider = resolveDefaultLlmProvider(config);
   // 按阶段换成别家时，上限取那一家自己的阶段配置，不沿用默认供应商这一档（src/stage-token-caps.js）。
   // 同一张阶段表给每家各算一次，只取上限；模型名等其余字段仍只用默认供应商那份。
-  return withDirectorAgentDefault(withReferenceRewriteDefault(withProviderTokenCaps(stageDefaultsFor(provider, config), {
+  return withStoryPlannerDefault(withDirectorAgentDefault(withReferenceRewriteDefault(withProviderTokenCaps(stageDefaultsFor(provider, config), {
     Qwen: stageDefaultsFor("Qwen", config),
     MiMo: stageDefaultsFor("MiMo", config),
     DeepSeek: stageDefaultsFor("DeepSeek", config),
@@ -3748,7 +3751,7 @@ function buildStageDefaults(config, { mimoClient = null, qwenClient = null } = {
       storyPlanner: { maxCompletionTokens: config.directorV7.maxCompletionTokens },
       storyPlannerReview: { maxCompletionTokens: config.directorV7.maxCompletionTokens }
     }
-  }), provider, config), provider, config);
+  }), provider, config), provider, config), provider, config);
 }
 
 function stageDefaultsFor(provider, config) {
@@ -3865,6 +3868,26 @@ function withReferenceRewriteDefault(defaults, defaultProvider = "", config = {}
       model: REFERENCE_REWRITE_DEFAULT_SETTING.model,
       effort: REFERENCE_REWRITE_DEFAULT_SETTING.effort,
       maxCompletionTokens: capByProvider[REFERENCE_REWRITE_DEFAULT_SETTING.provider] ?? current.maxCompletionTokens
+    }
+  };
+}
+
+// 故事规划（storyPlanner）开箱默认：配置 Gemini 时默认启用 DirectorV7 极速混合直出管线（一次直出 2 条选题，无 6 进 2 盲评）。
+function withStoryPlannerDefault(defaults, defaultProvider = "", config = {}) {
+  if (defaultProvider !== "Gemini" || !config.gemini?.enabled || !config.directorV7?.enabled) {
+    return defaults;
+  }
+  const current = defaults.storyPlanner || {};
+  const capByProvider = current.maxCompletionTokensByProvider || {};
+  const model = config.directorV7.model || DIRECTOR_V7_HYBRID_MODEL;
+  const { thinkingLevel: _ignored, ...rest } = current;
+  return {
+    ...defaults,
+    storyPlanner: {
+      ...rest,
+      provider: DIRECTOR_V7_PROVIDER,
+      model,
+      maxCompletionTokens: capByProvider[DIRECTOR_V7_PROVIDER] ?? config.directorV7.maxCompletionTokens ?? current.maxCompletionTokens
     }
   };
 }

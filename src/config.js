@@ -297,17 +297,26 @@ export function getConfig() {
       streamIdleTimeoutMs: claudeStreamIdleTimeoutMs,
       enabled: Boolean(claudeBaseUrl && claudeApiKey)
     },
-    directorV7: {
-      baseUrl: directorV7BaseUrl,
-      apiKey: directorV7ApiKey,
-      model: process.env.DIRECTOR_V7_MODEL?.trim()
-        || (process.env.GEMINI_API_KEY?.trim() ? "qwen4-director-v7-gemini4-hybrid" : "qwen4-director-v7-dual-brain"),
-      baseModel: directorV7BaseModel,
-      loraModel: directorV7LoraModel,
-      maxCompletionTokens: directorV7MaxCompletionTokens,
-      streamIdleTimeoutMs: directorV7StreamIdleTimeoutMs,
-      enabled: Boolean(directorV7BaseUrl)
-    },
+    directorV7: (() => {
+      const directorV7Model = process.env.DIRECTOR_V7_MODEL?.trim()
+        || (process.env.GEMINI_API_KEY?.trim() ? "qwen4-director-v7-gemini4-hybrid" : "qwen4-director-v7-dual-brain");
+      const geminiCloudEnabled = Boolean(
+        process.env.GEMINI_API_KEY?.trim()
+        && directorV7Model === "qwen4-director-v7-gemini4-hybrid"
+        && process.env.DIRECTOR_V7_STAGE2_BACKEND?.trim() !== "lora"
+      );
+      return {
+        baseUrl: directorV7BaseUrl,
+        apiKey: directorV7ApiKey,
+        model: directorV7Model,
+        baseModel: directorV7BaseModel,
+        loraModel: directorV7LoraModel,
+        maxCompletionTokens: directorV7MaxCompletionTokens,
+        streamIdleTimeoutMs: directorV7StreamIdleTimeoutMs,
+        geminiCloudEnabled,
+        enabled: Boolean(directorV7BaseUrl || geminiCloudEnabled)
+      };
+    })(),
     // 参考片仿写（2026-10-24）用到的本机工具。都不设就是「这一步不可用」，页面写明缺什么；
     // 不回退到不去配乐的转写，也不让 whisper 自己去下载模型（src/reference-rewrite-tools.js）。
     referenceRewrite: {

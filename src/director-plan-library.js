@@ -1034,7 +1034,7 @@ export class DirectorPlanLibrary {
       prompt: prompt + styleBiblePrompt + memePrompt(memeCandidates, indexIds)
     };
   }
-  topicsContext(series, { disableMemes = false, pinnedMemeIds = [], disableStyleBible = false, disableStoryEngines = false, onlyPinnedMemes = false, usePrototypeMode = false, count = 6, random = Math.random } = {}) {
+  topicsContext(series, { disableMemes = false, pinnedMemeIds = [], disableStyleBible = false, disableStoryEngines = false, onlyPinnedMemes = false, count = 2, random = Math.random } = {}) {
     const catalog = this.current(series);
     const activeRows = catalog.filter(row => !row.deleted);
     const characters = activeRows.filter(row => row.kind === "character");
@@ -1116,7 +1116,7 @@ export class DirectorPlanLibrary {
         .map(name => String(name || "").trim())
         .filter(Boolean)
     )];
-    const topicsStyleGuide = activeStyleBible && !usePrototypeMode
+    const topicsStyleGuide = activeStyleBible
       ? buildStyleBibleTopicsGuide(activeStyleBible, { characterNames: seriesCharacterNames })
       : "";
 
@@ -1145,7 +1145,7 @@ export class DirectorPlanLibrary {
     const activeCustomEngines = disableStoryEngines
       ? []
       : this.storyEngines(series, { includeArchived: false }).filter((eng) => !eng.isSeed);
-    const selectedEngines = disableStoryEngines || (usePrototypeMode && activeCustomEngines.length === 0)
+    const selectedEngines = disableStoryEngines
       ? []
       : this.selectStoryEnginesForTopics(series, { count, random, characterNames: seriesCharacterNames });
     if (selectedEngines.length) {

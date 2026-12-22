@@ -95,17 +95,6 @@ import {
   mockDirectorPlanEngineExtract
 } from "./director-plan-story-engines.js";
 import { buildTopicsDiversityBrief } from "./director-plan-comedy-engines.js";
-import {
-  DIRECTOR_PLAN_TOPICS_CRITIC_SCHEMA_NAME,
-  DIRECTOR_PLAN_TOPICS_CRITIC_SYSTEM_PROMPT,
-  directorPlanTopicsCriticModelSchema,
-  directorPlanTopicsCriticPrompt,
-  directorPlanTopicsCriticRetryPrompt,
-  ensureDirectorPlanTopicsCriticContract,
-  mergeTopicsWithCriticReview,
-  pickComedyPrototypes,
-  selectCrossCastTuningScripts
-} from "./director-plan-comedy-prototypes.js";
 import { authorTexts, planSeries, libraryInstructions, librarySuggestionsSchema, normalizeLibraryControl, validateSuggestions } from "./director-plan-library.js";
 import { DirectorPlanInputError, inferTurnDecisionSource, normalizeDirectorPlanMedia, turnAllowsModifyingExistingConfirmed } from "../public/director-plan-state.js";
 import {
@@ -772,7 +761,19 @@ export class WorkflowService {
         })
       };
     }
-    const settings = this.resolveStage(stage, input);
+    let effectiveInput = input;
+    let settings = this.resolveStage(stage, effectiveInput);
+    let hybridRouted = false;
+    if (
+      stage === STORY_PLANNER_STAGE
+      && settings.provider === DIRECTOR_V7_PROVIDER
+      && settings.model === DIRECTOR_V7_HYBRID_MODEL
+    ) {
+      const geminiSpec = this._resolveGeminiForHybrid(effectiveInput);
+      effectiveInput = this._withGeminiHybridStageOverrides(effectiveInput, geminiSpec);
+      settings = this.resolveStage(stage, effectiveInput);
+      hybridRouted = true;
+    }
     const label = stageLabel(stage);
     this.assertStageClient(settings, label);
     const effectiveThinkingLevel = (
@@ -854,15 +855,19 @@ export class WorkflowService {
     } catch (error) {
       throw candidateReviewPipelineFailure(error, rejections);
     }
+    const meta = promiseCheckMetadata({
+      provider: settings.provider || "",
+      model: settings.model || "",
+      providerCalls,
+      rejections,
+      stageKey: stage
+    });
+    if (hybridRouted && meta?.[stage]) {
+      meta[stage].hybridMode = DIRECTOR_V7_HYBRID_MODEL;
+    }
     return {
       data: result,
-      metadata: promiseCheckMetadata({
-        provider: settings.provider || "",
-        model: settings.model || "",
-        providerCalls,
-        rejections,
-        stageKey: stage
-      })
+      metadata: meta
     };
   }
 
@@ -1087,8 +1092,7 @@ export class WorkflowService {
 
   /**
    * 故事规划助手 · AI 批量构思选题：
-   * 默认采用「真实角色资料卡 + 跨班底原片调频 + 经典喜剧原型池」生成 6 条，
-   * 并在实时模式下自动执行 6 进 2 毒舌盲评（毙四留二 + 加狠一刀）。
+   * 默认走 DirectorV7 极速混合直出管线（一次直出 2 条精炼五段式喜剧方案，无 6 进 2 盲评淘汰）。
    */
   async createDirectorPlanTopics(input) {
     const { series, libraryControl, ...request } = input || {};
@@ -1124,7 +1128,7 @@ export class WorkflowService {
           this.directorPlanLibrary.recordTopicHistory(libraryBundle.series, data.topics, { source: "topic" });
           if (typeof this.directorPlanLibrary.recordStoryEngineUse === "function") {
             const usedEngines = (data.topics || [])
-              .filter((t) => t?.engineId && !String(t.engineId).startsWith("proto-"))
+              .filter((t) => t?.engineId)
               .map((t) => ({ engineId: t.engineId, episodeTitle: t.title || "" }));
             if (usedEngines.length) {
               this.directorPlanLibrary.recordStoryEngineUse(libraryBundle.series, usedEngines);
@@ -1139,7 +1143,6 @@ export class WorkflowService {
         };
       }
     }
-    const usePrototypeMode = !control.disableStoryEngines;
     let topicsCtx = null;
     let seriesName = "";
     if (series !== undefined) {
@@ -1148,7 +1151,6 @@ export class WorkflowService {
         topicsCtx = this.directorPlanLibrary.topicsContext(seriesName, {
           ...control,
           onlyPinnedMemes: true,
-          usePrototypeMode,
           count: topicsInput.count
         });
       }
@@ -1158,18 +1160,6 @@ export class WorkflowService {
     const storyEngines = topicsCtx?.storyEngines || [];
     const hasStoryEngines = storyEngines.length > 0;
     const ensembleNames = topicsCtx?.characterNames || [];
-
-    // 无用户自定义引擎且未禁用引擎时，使用 30 条 2 句话外部经典喜剧原型池 + 2 篇跨班底调频样片
-    const activePrototypes = usePrototypeMode && !hasStoryEngines
-      ? pickComedyPrototypes({ count: topicsInput.count })
-      : [];
-    const tuningScripts = usePrototypeMode && !hasStoryEngines
-      ? selectCrossCastTuningScripts({
-        characterNames: ensembleNames,
-        fixedCharacter: topicsInput.creatorContext.fixedCharacter
-      })
-      : [];
-    const validEngineCandidates = hasStoryEngines ? storyEngines : activePrototypes;
 
     const diversityBrief = buildTopicsDiversityBrief({
       count: topicsInput.count,
@@ -1195,9 +1185,7 @@ export class WorkflowService {
       hasStoryEngines,
       diversityBrief,
       recentTopics,
-      ensembleNames,
-      tuningScripts,
-      comedyPrototypes: activePrototypes
+      ensembleNames
     }) + (nonV7MotifCooldown ? `\n\n${nonV7MotifCooldown}` : "") + (topicsCtx?.prompt || "");
     const { data, metadata } = await this._runStoryPlannerJson({
       input: request,
@@ -1212,7 +1200,7 @@ export class WorkflowService {
         const checked = ensureDirectorPlanTopicsContract(candidate, {
           excludeTitles: mergedExcludeTitles,
           expectedCount: topicsInput.count,
-          validEngines: validEngineCandidates
+          validEngines: storyEngines
         });
         if (recentTopics.length) {
           const collected = [];
@@ -1242,92 +1230,11 @@ export class WorkflowService {
       mockResult: () => mockDirectorPlanTopics(topicsInput)
     });
 
-    let finalTopics = data.topics;
-    let finalMetadata = metadata;
-    let topicReview = null;
-
-    // 实时模式且一次规划 >= 4 条、未显式关闭盲评时，自动执行「毒舌盲评 · 优中选二 + 加狠一刀」
-    const shouldRunCritic = this.hasLiveClient
-      && topicsInput.enableTopicReview !== false
-      && finalTopics.length >= 4;
-    if (shouldRunCritic) {
-      const keepCount = 2;
-      const reviewStage = this._resolveStoryPlannerReviewStage(request);
-      const draftedHistoryLines = recentTopics
-        .filter((item) => item?.source === "draft" && item.title)
-        .map((item) => `- ${item.title}${item.tagline ? `：${String(item.tagline).slice(0, 90)}` : ""}`);
-      const topicIds = finalTopics.map((item) => item.id);
-      try {
-        const { data: criticData, metadata: criticMeta } = await this._runStoryPlannerJson({
-          input: request,
-          stage: reviewStage,
-          systemPrompt: DIRECTOR_PLAN_TOPICS_CRITIC_SYSTEM_PROMPT,
-          prompt: directorPlanTopicsCriticPrompt({
-            topics: finalTopics,
-            characterProfilesPrompt: topicsCtx?.characterProfilesPrompt || "",
-            draftedHistoryLines,
-            keepCount
-          }),
-          retryPromptBuilder: directorPlanTopicsCriticRetryPrompt,
-          responseSchema: {
-            name: DIRECTOR_PLAN_TOPICS_CRITIC_SCHEMA_NAME,
-            schema: directorPlanTopicsCriticModelSchema()
-          },
-          validate: (candidate) => ensureDirectorPlanTopicsCriticContract(candidate, { topicIds, keepCount }),
-          mockResult: () => null
-        });
-        if (criticData) {
-          finalTopics = mergeTopicsWithCriticReview(finalTopics, criticData);
-          topicReview = {
-            enabled: true,
-            keepCount: criticData.topRecommendations.length,
-            totalCount: finalTopics.length,
-            topIds: criticData.topRecommendations.map((r) => r.id)
-          };
-          const step1Stage = metadata?.[STORY_PLANNER_STAGE] || {};
-          const step2Stage = criticMeta?.[reviewStage] || {};
-          finalMetadata = {
-            [STORY_PLANNER_STAGE]: {
-              provider: step1Stage.provider || step2Stage.provider || "",
-              model: step1Stage.model || step2Stage.model || "",
-              providerCalls: (step1Stage.providerCalls || 0) + (step2Stage.providerCalls || 0),
-              rejections: [...(step1Stage.rejections || []), ...(step2Stage.rejections || [])],
-              steps: [
-                {
-                  step: "topics",
-                  provider: step1Stage.provider || "",
-                  model: step1Stage.model || "",
-                  providerCalls: step1Stage.providerCalls || 0,
-                  rejections: step1Stage.rejections || []
-                },
-                {
-                  step: "topicReview",
-                  provider: step2Stage.provider || "",
-                  model: step2Stage.model || "",
-                  providerCalls: step2Stage.providerCalls || 0,
-                  rejections: step2Stage.rejections || []
-                }
-              ]
-            },
-            ...(reviewStage !== STORY_PLANNER_STAGE ? { [STORY_PLANNER_REVIEW_STAGE]: step2Stage } : {})
-          };
-        }
-      } catch (error) {
-        if (error?.name === "AbortError" || error?.code === "CLIENT_REQUEST_ABORTED") {
-          throw error;
-        }
-        topicReview = {
-          enabled: false,
-          fallbackReason: error?.message || "盲评暂不可用，已直接返回本批全部候选"
-        };
-      }
-    }
-
     if (seriesName && this.directorPlanLibrary && this.hasLiveClient) {
-      this.directorPlanLibrary.recordTopicHistory(seriesName, finalTopics, { source: "topic" });
+      this.directorPlanLibrary.recordTopicHistory(seriesName, data.topics, { source: "topic" });
       if (hasStoryEngines) {
-        const usedEngines = finalTopics
-          .filter((item) => item.engineId && !String(item.engineId).startsWith("proto-"))
+        const usedEngines = data.topics
+          .filter((item) => item.engineId)
           .map((item) => ({ engineId: item.engineId, episodeTitle: item.title }));
         if (usedEngines.length) {
           this.directorPlanLibrary.recordStoryEngineUse(seriesName, usedEngines);
@@ -1335,13 +1242,11 @@ export class WorkflowService {
       }
     }
     return {
-      topics: finalTopics,
-      ...(topicReview ? { topicReview } : {}),
+      topics: data.topics,
       ...(topicsCtx?.styleBible ? { styleBible: topicsCtx.styleBible } : {}),
       ...(hasStoryEngines ? { storyEngineCandidateCount: storyEngines.length } : {}),
-      ...(activePrototypes.length ? { comedyPrototypeCount: activePrototypes.length } : {}),
       ...(topicsCtx?.counts ? { librarySummary: topicsCtx.counts } : {}),
-      metadata: finalMetadata
+      metadata
     };
   }
 
@@ -1400,7 +1305,12 @@ export class WorkflowService {
       ? this.directorPlanLibrary.memeResearchContext(seriesName)
       : null;
     const resolved = this.hasLiveClient ? this.resolveStage(STORY_PLANNER_STAGE, request) : null;
-    const webSearchEnabled = Boolean(this.hasLiveClient && resolved?.provider === "Gemini");
+    const isHybridGemini = Boolean(
+      resolved?.provider === DIRECTOR_V7_PROVIDER
+      && resolved?.model === DIRECTOR_V7_HYBRID_MODEL
+      && this.clients.Gemini
+    );
+    const webSearchEnabled = Boolean(this.hasLiveClient && (resolved?.provider === "Gemini" || isHybridGemini));
     const collectedQueries = new Set();
     const collectedSources = new Map();
     const onGrounding = (info) => {

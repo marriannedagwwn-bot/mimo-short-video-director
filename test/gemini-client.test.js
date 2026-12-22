@@ -502,10 +502,13 @@ test("Server /api/health wires DEFAULT_LLM_PROVIDER=Gemini to the planned Gemini
   assert.equal(health.animationProvider, "Gemini");
   assert.equal(health.providers.Gemini.defaultModel, "gemini-4-neon");
   for (const [stage, spec] of Object.entries(GEMINI_4_STAGE_DEFAULTS)) {
+    if (stage === "storyPlanner") continue;
     assert.equal(health.modelStages[stage].provider, "Gemini", stage);
     assert.equal(health.modelStages[stage].model, spec.model, stage);
     assert.equal(health.modelStages[stage].thinkingLevel, spec.thinkingLevel, stage);
   }
+  assert.equal(health.modelStages.storyPlanner.provider, "DirectorV7");
+  assert.equal(health.modelStages.storyPlanner.model, "qwen4-director-v7-gemini4-hybrid");
   assert.equal(health.modelStages.directorAgent.provider, "MiMo");
 });
 

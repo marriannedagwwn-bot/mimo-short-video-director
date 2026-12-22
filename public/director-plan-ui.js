@@ -48,12 +48,12 @@ export function renderDirectorPlanMessages(el, controller, { scrollToEnd = false
     el.innerHTML = `<div class="dp-empty">
       <p class="dp-empty-eyebrow">PROGRESSIVE STORY PLANNER</p>
       <h3>让 AI 先帮你想好选题，<em>挑中直接出完整剧本</em>。</h3>
-      <p>已承接主页固定角色与画风设定。你可以直接让 AI 带着《风格圣经》与系列资料库一次想 4 个选题，也可以自己抛个念头逐步聊成型。</p>
+      <p>已承接主页固定角色与画风设定。你可以直接让 AI 带着《风格圣经》与系列资料库一次直出 2 个精炼选题，也可以自己抛个念头逐步聊成型。</p>
       ${bibleBanner}
       <div class="dp-starter-list">
         <button type="button" class="dp-starter-card is-accent" data-dp-suggest-topics>
           <span class="dp-starter-tag is-accent">推荐 · 一键出题</span>
-          <span class="dp-starter-text">AI 帮我想 6 个轻脑洞梗籽（5 秒扫完，挑中细聊或直接出剧本）</span>
+          <span class="dp-starter-text">AI 帮我想 2 个轻脑洞梗籽（5 秒扫完，挑中细聊或直接出剧本）</span>
           <span class="dp-starter-arrow" aria-hidden="true">→</span>
         </button>
         <button type="button" class="dp-starter-card" data-dp-starter="${escapeHtml(starterA)}">
@@ -157,9 +157,6 @@ function stripTopicBeatPrefix(text) {
 function renderSingleTopicCard(msg, topic, busy = false, adoptedTopicRef = null) {
   const picked = msg.pickedTopicId === topic.id;
   const isActiveAdopted = Boolean(adoptedTopicRef && adoptedTopicRef.messageId === msg.id && adoptedTopicRef.topicId === topic.id);
-  const review = topic.review || null;
-  const isTop2 = review?.verdict === "KEEP_TOP2";
-  const isKilled = review?.verdict === "KILL";
   const modeLabel = topic.narrativeMode === "slice_of_life" ? "生活片段" : "剧情冲突";
   const timeline = computeTopicTimelineRanges(topic.estimatedSeconds || 55);
   const [r1, r2, r3, r4] = timeline.beats;
@@ -177,29 +174,15 @@ function renderSingleTopicCard(msg, topic, busy = false, adoptedTopicRef = null)
     : `<li><b>起手（${r1.range}）：</b>${escapeHtml(stripTopicBeatPrefix(topic.openingHook))}</li>
       <li><b>中段升级（${r2.start}–${r3.end} 秒）：</b>${escapeHtml(stripTopicBeatPrefix(topic.coreConflict))}</li>
       <li><b>狠收尾（${r4.range}）：</b>${escapeHtml(stripTopicBeatPrefix(topic.endingTwist))}</li>${extraItems}`;
-  const reviewBadge = isTop2
-    ? `<span class="dp-topic-pill is-top2">⭐ 盲评 Top 2 · ${escapeHtml(String(review.totalScore))}/25 分</span>`
-    : isKilled
-      ? `<span class="dp-topic-pill is-killed">盲评淘汰 · ${escapeHtml(String(review.totalScore))}/25 分</span>`
-      : "";
-  const reviewBlock = review
-    ? `<div class="dp-topic-review${isTop2 ? " is-top2" : " is-killed"}">
-        <p class="dp-topic-critique"><b>${isTop2 ? "总编导点评" : "淘汰原因"}：</b>${escapeHtml(review.critique || "")}</p>
-        ${isTop2 && review.punchUp ? `<p class="dp-topic-punchup"><b>🔥 加狠一刀（直出剧本自动带入）：</b>${escapeHtml(review.punchUp)}</p>` : ""}
-      </div>`
-    : "";
   const cardClass = [
     "dp-topic-card",
-    picked ? "is-picked" : "",
-    isTop2 ? "is-top2" : "",
-    isKilled ? "is-killed" : ""
+    picked ? "is-picked" : ""
   ].filter(Boolean).join(" ");
   return `<article class="${cardClass}">
     <div class="dp-topic-head">
       <span class="dp-topic-num">${escapeHtml(topic.id)}</span>
       <strong>${escapeHtml(topic.title)}</strong>
       <div class="dp-topic-pills">
-        ${reviewBadge}
         <span class="dp-topic-pill">${modeLabel}</span>
         <span class="dp-topic-pill">约 ${timeline.total} 秒</span>
         ${topic.engineName ? `<span class="dp-topic-pill is-engine" title="喜剧原型/引擎：${escapeHtml(topic.engineName)}">原型：${escapeHtml(topic.engineName)}</span>` : ""}
@@ -211,7 +194,6 @@ function renderSingleTopicCard(msg, topic, busy = false, adoptedTopicRef = null)
     <ul class="dp-topic-beats">
       ${beatsHtml}
     </ul>
-    ${reviewBlock}
     <div class="dp-topic-actions">
       <button type="button" class="outline-button" data-dp-pick-topic-plan="${escapeHtml(msg.id)}:${escapeHtml(topic.id)}"${busy ? " disabled" : ""}>${isActiveAdopted ? "继续共创" : "选这个，接着细聊"}</button>
       <button type="button" class="primary-button dp-topic-draft-btn" data-dp-pick-topic-draft="${escapeHtml(msg.id)}:${escapeHtml(topic.id)}"${busy ? " disabled" : ""}>${isActiveAdopted ? "按最新策划出稿 →" : "选这个，直接出完整剧本 →"}</button>
@@ -221,23 +203,8 @@ function renderSingleTopicCard(msg, topic, busy = false, adoptedTopicRef = null)
 
 function topicsCardHtml(msg, busy = false, adoptedTopicRef = null) {
   const list = Array.isArray(msg.topics) ? msg.topics : [];
-  const topList = list.filter((t) => t?.review?.verdict === "KEEP_TOP2");
-  const killedList = list.filter((t) => t?.review?.verdict === "KILL");
-  let bodyHtml = "";
-  if (topList.length && killedList.length) {
-    const pickedKilled = killedList.some((t) => t.id === msg.pickedTopicId);
-    const topCards = topList.map((topic) => renderSingleTopicCard(msg, topic, busy, adoptedTopicRef)).join("");
-    const killedCards = killedList.map((topic) => renderSingleTopicCard(msg, topic, busy, adoptedTopicRef)).join("");
-    bodyHtml = `<div class="dp-topics-list">${topCards}</div>
-      <details class="dp-topics-killed"${pickedKilled ? " open" : ""}>
-        <summary>查看被盲评淘汰的 ${killedList.length} 条候选（含毙稿理由，可随时反选）</summary>
-        <div class="dp-topics-list">${killedCards}</div>
-      </details>`;
-  } else {
-    const cards = list.map((topic) => renderSingleTopicCard(msg, topic, busy, adoptedTopicRef)).join("");
-    bodyHtml = `<div class="dp-topics-list">${cards}</div>`;
-  }
-  return `${bodyHtml}<div class="dp-topics-footer"><button type="button" class="outline-button dp-more-topics-btn" data-dp-more-topics${busy ? " disabled" : ""}>换一批选题</button></div>`;
+  const cards = list.map((topic) => renderSingleTopicCard(msg, topic, busy, adoptedTopicRef)).join("");
+  return `<div class="dp-topics-list">${cards}</div><div class="dp-topics-footer"><button type="button" class="outline-button dp-more-topics-btn" data-dp-more-topics${busy ? " disabled" : ""}>换一批选题</button></div>`;
 }
 
 function questionCardHtml(msg, activeQuestions) {

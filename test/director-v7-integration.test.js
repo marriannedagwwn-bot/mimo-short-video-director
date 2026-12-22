@@ -758,7 +758,6 @@ test("Hybrid mode (qwen4-director-v7-gemini4-hybrid) routes Stage-1 to Cloud Gem
     const topicsRes = await workflow.createDirectorPlanTopics({
       series: "星铁",
       count: 2,
-      enableTopicReview: false,
       creatorContext: { fixedCharacter: "银狼，星核猎手黑客少女", vertical: "群像喜剧" }
     });
     assert.equal(topicsRes.topics.length, 2);
@@ -1023,7 +1022,6 @@ test("Hybrid cross-stage prompts eliminate 2-3 person turn conflict, reconstruct
     const topicsRes = await workflow.createDirectorPlanTopics({
       series: "星铁",
       count: 2,
-      enableTopicReview: false,
       creatorContext: { fixedCharacter: "", vertical: "" }
     });
     const pickedCard = topicsRes.topics[0];
@@ -1623,7 +1621,6 @@ test("replays 2026-12-15 Stage-1 topic repetition & full-body petrification fail
     const topicsRes = await workflow.createDirectorPlanTopics({
       series: "原神",
       count: 2,
-      enableTopicReview: false,
       creatorContext: { fixedCharacter: "哥伦比娅", vertical: "原神群像轻喜剧" }
     });
 
@@ -1778,7 +1775,6 @@ test("replays 2026-12-16 Stage-1 skeleton/rubric meta-tag leakage sample across 
     const topicsRes = await workflow.createDirectorPlanTopics({
       series: "原神",
       count: 2,
-      enableTopicReview: false,
       creatorContext: { fixedCharacter: "", vertical: "原神群像轻喜剧" }
     });
 
@@ -2173,7 +2169,6 @@ test("replays 2026-12-16 single-victim Silver Wolf / Sandrone streak samples and
     const topicsRes = await workflow.createDirectorPlanTopics({
       series: "星铁",
       count: 2,
-      enableTopicReview: false,
       creatorContext: { fixedCharacter: "", vertical: "星铁日常轻喜剧" }
     });
     assert.equal(topicCallCount, 2, "Should reject 3rd consecutive Silver Wolf lead on call 1 and rotate on call 2");
@@ -2501,7 +2496,6 @@ test("P1 回归：36 引擎贯通 V7 选题→记账→多轮共创，前提校�
     const topicsRes = await workflow.createDirectorPlanTopics({
       series: "星铁",
       count: 2,
-      enableTopicReview: false,
       creatorContext: { fixedCharacter: "", vertical: "星铁日常轻喜剧" }
     });
     const chosenEngine = pickedEnginesFromPrompt[0];
@@ -2876,7 +2870,6 @@ test("V4 魔丸本体灵魂接入回归：跨班底引擎净选防本班底旧�
     await workflow.createDirectorPlanTopics({
       series: "星铁",
       count: 2,
-      enableTopicReview: false,
       creatorContext: { fixedCharacter: "", vertical: "星铁日常轻喜剧" }
     });
     assert.equal(captured.length, 1);
