@@ -22,19 +22,23 @@ export function clipboardFiles(data) {
   return files.map(file => {
     const kind = resolveNodeDropMime(file, NODE_DROP_SPECS.text) ? "text" : "video";
     const result = validateNodeDropFiles([file], kind);
-    if (!result.ok || result.files[0].type.startsWith("audio/")) {
-      throw Error(kind === "text" ? result.error : "画布支持粘贴 PNG、JPG、WebP 图片，MP4、MOV、WebM 视频和 TXT、MD 文字。");
+    if (!result.ok) {
+      throw Error(kind === "text" ? result.error : "画布支持粘贴 PNG、JPG、WebP 图片，MP4、MOV、WebM 视频，MP3、WAV、M4A、OGG、FLAC 音频和 TXT、MD 文字。");
     }
     if (!file.size) throw Error(`${file.name} 是空文件。`);
     return result.files[0];
   });
 }
 
-export async function readPastedMaterials(files, {readImage, readVideo}) {
+export async function readPastedMaterials(files, {readImage, readVideo, readAudio}) {
   const assets = [];
   for (const file of files) {
     if (file.type.startsWith("image/")) assets.push(await readImage(file));
     else if (file.type.startsWith("video/")) assets.push(await readVideo(file));
+    else if (file.type.startsWith("audio/")) {
+      if (typeof readAudio !== "function") throw Error("当前画布未启用参考音频读取。");
+      assets.push(await readAudio(file));
+    }
     else {
       const text = (await file.text()).replace(/\r\n?/g, "\n");
       if (!text.trim()) throw Error(`${file.name} 没有可粘贴的文字。`);

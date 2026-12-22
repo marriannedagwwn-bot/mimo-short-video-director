@@ -1,4 +1,5 @@
 import { mountReferencePlayer } from "./canvas-reference-video.js";
+import { mountReferenceAudioPlayer } from "./canvas-reference-audio.js";
 import { playShotPreview, shotPlayerControls } from "./storyboard-video-player.js";
 import { openImageHistory, setNodeImage } from "./material-history.js";
 import { promptImageRole } from "./shot-prompt-images.js";
@@ -9,10 +10,11 @@ import { canvasBackground } from "./storyboard-canvas-navigation.js";
 import { dockNodeEditor } from "./storyboard-canvas-navigation.js";
 import { createWireRenderer, materialWirePath } from "./storyboard-canvas-wires.js";
 import { mountWireCut } from "./storyboard-wire-cut.js";
+import { normalizeImageReferenceMode } from "./canvas-shot-image-prompt.js";
 
 // Project canvas inputs. The signed storyboard remains the source for reference slots.
 export function shotNodeInputs(nodes, shotId) {
-  const text = [], images = [], videos = [], omitted = [];
+  const text = [], images = [], videos = [], audios = [], omitted = [];
   for (const node of nodes?.values() || []) {
     const nativeSlot = node.home === shotId && node.slot;
     if (node.removed || !node.targets.has(shotId)) {
@@ -27,6 +29,19 @@ export function shotNodeInputs(nodes, shotId) {
       videos.push({ ...node.asset, id: node.id });
       continue;
     }
+    if (node.type === "referenceAudio") {
+      if (node.asset?.dataUrl) {
+        const note = String(node.text || "").trim();
+        const rd = node.replacesDialogue?.shotId === shotId ? node.replacesDialogue : null;
+        audios.push({
+          ...node.asset,
+          id: node.id,
+          ...(note ? { audioNote: note } : {}),
+          ...(rd ? { replacesDialogue: { speaker: rd.speaker, text: rd.text } } : {})
+        });
+      }
+      continue;
+    }
     // A slot's original image already enters its own shot through the Plan.
     const asset = node.asset || (!nativeSlot && node.slotImage ? {
       name: node.label, dataUrl: node.slotImage, source: "upload", mediaType: "image"
@@ -38,7 +53,7 @@ export function shotNodeInputs(nodes, shotId) {
         ...(nativeSlot ? {slotType: node.slot.type, slotName: node.slot.name} : {}) });
     }
   }
-  return {text, images, videos, omitted};
+  return {text, images, videos, audios, omitted};
 }
 
 export function composedShotPrompt(base, nodes, shotId) {
@@ -52,8 +67,10 @@ export function materialNodesForShot(nodes, shot, refs) {
     const id = JSON.stringify([home, key, slot?.name]);
     let node = nodes.get(id);
     if (!node) {
-      node = {id, home, type, label, slot, text:"", targets:new Set([home])};
+      node = {id, home, type, label, slot, text:"", targets:new Set([home]), imageTargets:new Set()};
       nodes.set(id,node);
+    } else {
+      node.imageTargets ||= new Set();
     }
     if (slot) {
       node.slot = slot;
@@ -184,11 +201,15 @@ export function nodeSkeleton(label) {
   return '<span class="sc-node-skeleton"><i aria-hidden="true"></i><i aria-hidden="true"></i><small>' + label + '</small></span>';
 }
 function materialIcon(type) {
-  const path = type === "text" ? "M4 5h16M4 10h16M4 15h16M4 20h9" : "M3 4h18v16H3zM4 18l5-6 4 4 3-5 4 6M15 8h1";
+  const path = type === "text"
+    ? "M4 5h16M4 10h16M4 15h16M4 20h9"
+    : type === "referenceAudio"
+      ? "M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm12-2a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"
+      : "M3 4h18v16H3zM4 18l5-6 4 4 3-5 4 6M15 8h1";
   return '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="'+path+'"/></svg>';
 }
 
-export function mountMaterialNodes({root, plan, view, position, columnBounds, sourceOrigin, references, settingsChanged, escape: e, selectShot, resizeLane, layoutChanged, redrawGraph, mediaResized, selectionChanged, bindReferencePlayback, inputsChanged, slotsAutoFilled, locked = () => false, shotLocked: isShotLocked, nodeLocked: isNodeLocked, readImage, readText, basePrompt, imageTools}) {
+export function mountMaterialNodes({root, plan, view, position, columnBounds, sourceOrigin, references, settingsChanged, escape: e, selectShot, resizeLane, layoutChanged, redrawGraph, mediaResized, selectionChanged, bindReferencePlayback, inputsChanged, slotsAutoFilled, locked = () => false, shotLocked: isShotLocked, nodeLocked: isNodeLocked, readImage, readAudio, readText, basePrompt, imageTools}) {
   const shotBounds = id => (typeof columnBounds === "function" ? columnBounds(id) : position(id));
   const nodes = view.nodes ||= new Map();
   const viewport = root.querySelector(".sc-viewport"), layer = root.querySelector(".sc-materials");
@@ -198,12 +219,164 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
   const shot = () => plan.shotPlan.find(s => s.shotId === view.shotId);
   const shotLocked = id => Boolean(id && (typeof isShotLocked === "function" ? isShotLocked(id) : locked(id)));
   const nodeLocked = n => Boolean(n && (typeof isNodeLocked === "function" ? isNodeLocked(n) : locked(n)));
-  let visible = [], connecting, newPosition, menuShot, linkNew, pickingFor, ignorePortClick, disposed = false;
-  let closeHistory, inlineVideo, releaseReferencePlayer;
+  let visible = [], connecting, newPosition, menuShot, linkNew, pickingFor, pickingImageFor, ignorePortClick, disposed = false;
+  let closeHistory, inlineVideo, releaseReferencePlayer, releaseEditorAudioPlayer;
   let editingImageLinks = false;
   const placed = new Map(), groups = new Map(), slotCounts = new Map();
-  const nodeName = n => n.type === "referenceVideo" ? "参考视频" : n.type === "text" ? "文字节点" : ({panorama:"720° 全景图",view:"全景视角",continuity:"上一镜尾帧"})[promptImageRole(n)] || "图片节点";
-  const imageOf = n => n.type === "referenceVideo" ? n.asset.poster.dataUrl : n.asset?.dataUrl || n.slotImage;
+  const nodeName = n => n.type === "referenceVideo" ? "参考视频" : n.type === "referenceAudio" ? "音频节点" : n.type === "text" ? "文字节点" : ({panorama:"720° 全景图",view:"全景视角",continuity:"上一镜尾帧"})[promptImageRole(n)] || "图片节点";
+  const imageOf = n => n.type === "referenceVideo" ? n.asset.poster.dataUrl : n.type === "referenceAudio" ? "" : n.asset?.dataUrl || n.slotImage;
+  function incomingImageSource(target) {
+    if (!target || target.removed || target.type !== "image") return null;
+    for (const peer of nodes.values()) {
+      if (peer.removed || peer.type !== "image" || peer.id === target.id) continue;
+      if (peer.imageTargets?.has(target.id)) return peer;
+    }
+    return null;
+  }
+  function createsImageCycle(source, target) {
+    if (!source || !target || source.id === target.id) return true;
+    const seen = new Set([target.id]);
+    let cursor = source;
+    while (cursor) {
+      if (seen.has(cursor.id)) return true;
+      seen.add(cursor.id);
+      cursor = incomingImageSource(cursor);
+    }
+    return false;
+  }
+  function downstreamImageBusy(n) {
+    if (!n || n.type !== "image" || !n.imageTargets?.size) return false;
+    for (const targetId of n.imageTargets) {
+      const target = nodes.get(targetId);
+      if (target && !target.removed && activity(target)) return true;
+    }
+    return false;
+  }
+  const nodeMutationLocked = n => nodeLocked(n) || downstreamImageBusy(n);
+  function resolveSubject(n) {
+    if (n.slot) return n.slot;
+    const choices = imageTools.choices || [];
+    const hasShot = plan.shotPlan.some(s => s.shotId === n.home);
+    const shotSubject = hasShot ? { type: "镜头", shotId: n.home, name: n.home } : null;
+    if (n.choice === "shot" && shotSubject) return shotSubject;
+    if (typeof n.choice === "number" && choices[n.choice]) return choices[n.choice];
+    if (n.choice === undefined && imageTools.supportsShotSubject && shotSubject) return shotSubject;
+    return choices[0] || shotSubject || null;
+  }
+  function resolveImageReference(n, subject = resolveSubject(n)) {
+    const upstream = incomingImageSource(n);
+    if (upstream) {
+      const url = imageOf(upstream) || "";
+      return {
+        hasUpstream: true,
+        upstreamNode: upstream,
+        upstreamMissingImage: !url,
+        hasReference: true,
+        imageUrl: url,
+        imageName: upstream.asset?.name || materialTitle(upstream),
+        referenceMode: normalizeImageReferenceMode(n.imageReferenceMode || "style")
+      };
+    }
+    const ownUrl = subject?.type === "角色" ? (imageOf(n) || "") : "";
+    return {
+      hasUpstream: false,
+      upstreamNode: null,
+      upstreamMissingImage: false,
+      hasReference: Boolean(ownUrl),
+      imageUrl: ownUrl,
+      imageName: n.asset?.name || n.label,
+      referenceMode: n.imageReferenceMode === "style" || n.imageReferenceMode === "content"
+        ? n.imageReferenceMode
+        : "content"
+    };
+  }
+  function buildAutoImagePrompt(n, { count, hasReference, referenceMode } = {}) {
+    const subject = resolveSubject(n);
+    if (!subject || typeof imageTools.prompt !== "function") return "";
+    const effectiveCount = count ?? imageParameters(n).count;
+    const refInfo = resolveImageReference(n, subject);
+    const useRef = hasReference !== undefined ? hasReference : refInfo.hasReference;
+    const mode = referenceMode || refInfo.referenceMode;
+    return imageTools.prompt(subject, useRef ? (refInfo.imageUrl || "reference") : "", effectiveCount, mode, n) || "";
+  }
+  function isUnmodifiedAutoPrompt(n) {
+    if (n.imagePrompt === undefined || n.imagePrompt === null) return true;
+    const trimmed = String(n.imagePrompt).trim();
+    if (!trimmed) return true;
+    if (n.autoAdaptedPrompt && trimmed === String(n.autoAdaptedPrompt).trim()) return true;
+    const count = imageParameters(n).count;
+    for (const hasReference of [false, true]) {
+      for (const referenceMode of ["style", "content"]) {
+        const candidate = buildAutoImagePrompt(n, { count, hasReference, referenceMode }).trim();
+        if (candidate && candidate === trimmed) return true;
+      }
+    }
+    return false;
+  }
+  function syncAutoPromptOnReferenceChange(n) {
+    if (!n || n.type !== "image") return;
+    if (isUnmodifiedAutoPrompt(n)) {
+      delete n.imagePrompt;
+      delete n.autoAdaptedPrompt;
+    }
+  }
+  function adaptSignature(target, subject, refInfo, count) {
+    if (!refInfo?.hasUpstream || !refInfo.imageUrl || !subject) return "";
+    return JSON.stringify([
+      subject.type,
+      subject.shotId || subject.name || "",
+      refInfo.upstreamNode?.id || "",
+      refInfo.imageUrl.length,
+      refInfo.imageUrl.slice(0, 48),
+      refInfo.imageUrl.slice(-32),
+      refInfo.referenceMode,
+      count
+    ]);
+  }
+  async function adaptPromptToReference(target, { force = false } = {}) {
+    if (typeof imageTools.adaptPrompt !== "function" || disposed || !target || target.removed || target.type !== "image") return;
+    if (!nodes.has(target.id) || nodeMutationLocked(target) || activity(target)) return;
+    if (!force && !isUnmodifiedAutoPrompt(target)) return;
+    const subject = resolveSubject(target);
+    if (!subject) return;
+    const refInfo = resolveImageReference(target, subject);
+    if (!refInfo.hasUpstream || !refInfo.imageUrl || !refInfo.upstreamNode) return;
+    const count = imageParameters(target).count;
+    const sig = adaptSignature(target, subject, refInfo, count);
+    if (!force && target._adaptedSignature === sig && target.imagePrompt) return;
+    const token = (target._adaptToken = (target._adaptToken || 0) + 1);
+    target.busy = "正在按参考图融合提示词";
+    target.error = "";
+    render();
+    if (active() === target) editor();
+    try {
+      const adapted = await imageTools.adaptPrompt(target, {
+        subject,
+        sourceNode: refInfo.upstreamNode,
+        imageUrl: refInfo.imageUrl,
+        referenceMode: refInfo.referenceMode,
+        count
+      });
+      if (!disposed && nodes.has(target.id) && target._adaptToken === token && typeof adapted === "string" && adapted.trim()) {
+        target.imagePrompt = adapted.trim();
+        target.autoAdaptedPrompt = target.imagePrompt;
+        target._adaptedSignature = sig;
+        settingsChanged();
+      }
+    } catch (err) {
+      if (!disposed && nodes.has(target.id) && target._adaptToken === token) {
+        target.error = err?.message || "按参考图改写提示词失败，已保留基础模板，可直接编辑后生成。";
+      }
+    } finally {
+      if (target._adaptToken === token) {
+        target.busy = false;
+        if (!disposed) {
+          render();
+          if (active() === target) editor();
+        }
+      }
+    }
+  }
   function syncReplacedSlot(n) {
     const { updated, skipped } = syncMatchingSlotNodes(nodes, n, {
       canUpdate: peer => !nodeLocked(peer) && !activity(peer)
@@ -294,10 +467,26 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
         lines.push({key:JSON.stringify([n.id,id]), flowing, order, cuttable:true, className:"sc-material-line",
           d:materialWirePath(b.x+b.width,b.y+b.height/2,p.x,p.y+p.height/2)});
       }
+      if (n.type === "image" && n.imageTargets?.size) {
+        for (const targetId of n.imageTargets) {
+          const targetNode = nodes.get(targetId);
+          if (!targetNode || targetNode.removed || targetNode.type !== "image") continue;
+          const tb = box(targetNode);
+          const flowing = !view.deselected && (view.materialId === n.id || view.materialId === targetId);
+          const order = targetOrder.get(targetId) || 0;
+          targetOrder.set(targetId, order + 1);
+          lines.push({key:JSON.stringify([n.id,targetId,"image"]), flowing, order, cuttable:true,
+            className:"sc-material-line sc-image-ref-line",
+            d:materialWirePath(b.x+b.width,b.y+b.height/2,tb.x,tb.y+tb.height/2)});
+        }
+      }
     }
     if (connecting?.inlet) {
       const p=position(connecting.inlet);
       lines.push({key:"preview", className:"sc-wire-active", d:materialWirePath(connecting.x,connecting.y,p.x,p.y+p.height/2)});
+    } else if (connecting?.imageInlet) {
+      const tb=box(connecting.imageInlet);
+      lines.push({key:"preview", className:"sc-wire-active", d:materialWirePath(connecting.x,connecting.y,tb.x,tb.y+tb.height/2)});
     } else if (connecting) {
       const b = box(connecting.node);
       lines.push({key:"preview", className:"sc-wire-active", d:materialWirePath(b.x+b.width,b.y+b.height/2,connecting.x,connecting.y)});
@@ -324,23 +513,43 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
     const slotKey = n.type === "image" ? slotBindingKey(n.slot?.type, n.slot?.name) : "";
     const replaceLabel = slotKey && (slotCounts.get(slotKey) || 0) > 1 ? "替换素材（同步同名节点）" : "替换素材";
     const replaceButton = n.type === "image" && url
-      ? `<button type="button" class="sc-replace-image sc-image-swap" data-material-replace="${e(n.id)}" aria-label="${replaceLabel}"${nodeLocked(n) || loading ? " disabled" : ""}>
+      ? `<button type="button" class="sc-replace-image sc-image-swap" data-material-replace="${e(n.id)}" aria-label="${replaceLabel}"${nodeMutationLocked(n) || loading ? " disabled" : ""}>
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m7 4-4 4h18M17 20l4-4H3"/></svg>
         </button><button type="button" class="sc-replace-image sc-image-clock" data-material-history="${e(n.id)}" aria-label="节点历史" aria-haspopup="dialog" aria-expanded="false">
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4v5h5M3.5 9a9 9 0 1 1 .2 7M12 7v5l3.5 2.5"/></svg>
         </button>` : "";
+    const replaceAudioButton = n.type === "referenceAudio" && n.asset?.dataUrl
+      ? `<button type="button" class="sc-replace-image sc-image-swap" data-material-replace-audio="${e(n.id)}" aria-label="替换音频"${nodeMutationLocked(n) || loading ? " disabled" : ""}>
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m7 4-4 4h18M17 20l4-4H3"/></svg>
+        </button>` : "";
     const viewButton = url && promptImageRole(n) === "panorama" && !loading
       ? `<button type="button" class="sc-panorama-pick" data-pick-panorama="${e(n.id)}">选取视角</button>` : "";
+    const imageInPort = n.type === "image"
+      ? `<button type="button" class="sc-port sc-in sc-image-in" data-image-input="${e(n.id)}" aria-label="给${e(materialTitle(n))}连接参考图片" title="拖入其他图片节点作为生图参考，或点击选择"></button>`
+      : "";
     const video = n.type === "referenceVideo";
+    const audio = n.type === "referenceAudio";
+    const hasAudio = audio && Boolean(n.asset?.dataUrl);
     const playingCard = video && !view.deselected && view.materialId === n.id;
-    const roleBadge = video ? n.asset.durationSeconds.toFixed(1) + "s" : n.slot?.type || (n.type === "text" ? "提示词" : ({ panorama: "全景", view: "视角", continuity: "衔接" })[promptImageRole(n)] || "图片");
-    const markup = '<button type="button" class="sc-material-card" data-material="'+e(n.id)+'" data-mat-type="'+e(n.type)+'" aria-busy="'+Boolean(loading)+'" aria-pressed="'+(view.materialId === n.id)+'"><span class="sc-material-label"><i aria-hidden="true">'+(video?'▶':n.type === 'text'?'≡':'▧')+'</i>'+nodeName(n)+'<small>'+e(n.slot?.type || n.home)+'</small></span>'+
+    const roleBadge = video
+      ? n.asset.durationSeconds.toFixed(1) + "s"
+      : audio
+        ? (hasAudio && Number(n.asset.durationSeconds) > 0 ? Number(n.asset.durationSeconds).toFixed(1) + "s" : "待上传")
+        : n.slot?.type || (n.type === "text" ? "提示词" : ({ panorama: "全景", view: "视角", continuity: "衔接" })[promptImageRole(n)] || "图片");
+    const outTitle = n.type === "image" ? "拖到镜头或另一图片节点，或点选管理连接" : "拖到镜头，或点选连接";
+    const audioSummary = audio
+      ? (n.replacesDialogue?.text
+        ? `替换 ${n.replacesDialogue.speaker}：「${n.replacesDialogue.text}」`
+        : (n.text?.trim() || (hasAudio ? "已就绪 · 点击试听或设置位置" : "点击上传或拖入音频")))
+      : "";
+    const markup = imageInPort + '<button type="button" class="sc-material-card" data-material="'+e(n.id)+'" data-mat-type="'+e(n.type)+'" aria-busy="'+Boolean(loading)+'" aria-pressed="'+(view.materialId === n.id)+'"><span class="sc-material-label"><i aria-hidden="true">'+(video?'▶':audio?'♪':n.type === 'text'?'≡':'▧')+'</i>'+nodeName(n)+'<small>'+e(n.slot?.type || n.home)+'</small></span>'+
       (playingCard ? '<video playsinline preload="metadata" draggable="false"></video><span role="status" data-ref-playback-error></span>' :
         video ? `<img draggable="false" alt="${e(n.label)}" src="${e(url)}"><span class="sc-ref-play" aria-hidden="true">▶</span>` :
+        audio ? `<span class="sc-audio-card-body${hasAudio ? " is-ready" : ""}">${materialIcon("referenceAudio")}<span class="sc-audio-card-waves" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><small class="sc-audio-card-note">${e(audioSummary)}</small></span>` :
         n.type === 'image' && url ? '<img draggable="false" alt="'+e(n.label)+'" src="'+e(url)+'">' :
         n.type === 'text' && n.text ? '<span class="sc-text-excerpt">'+e(n.text)+'</span>' :
         '<span class="sc-material-placeholder" aria-hidden="true">'+materialIcon(n.type)+'</span>')+
-      '<strong><span class="sc-mat-name">'+e(materialTitle(n))+'</span><em class="sc-mat-kind">'+e(roleBadge)+'</em></strong>'+(loading ? nodeSkeleton(loading) : '')+'</button>'+(playingCard ? shotPlayerControls() : '')+replaceButton+viewButton+'<button type="button" class="sc-port sc-out" data-output="'+e(n.id)+'" aria-label="连接'+e(n.label)+'到镜头" title="拖到镜头，或点选连接"></button>';
+      '<strong><span class="sc-mat-name">'+e(materialTitle(n))+'</span><em class="sc-mat-kind">'+e(roleBadge)+'</em></strong>'+(loading ? nodeSkeleton(loading) : '')+'</button>'+(playingCard ? shotPlayerControls() : '')+replaceButton+replaceAudioButton+viewButton+'<button type="button" class="sc-port sc-out" data-output="'+e(n.id)+'" aria-label="连接'+e(n.label)+'" title="'+outTitle+'"></button>';
     if (el._markup !== markup) { el.innerHTML = markup; el._markup = markup; }
     el.classList.toggle("sc-selected",view.materialId === n.id);
   }
@@ -382,10 +591,12 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
       if (video) bindReferencePlayback(frame, video, box(selected));
     }
     const n = active(), text = panel.querySelector("[data-material-text]");
-    if (n && !panel.hidden && (panel.dataset.activity !== activity(n) || panel.dataset.locked !== String(nodeLocked(n)))) editor();
+    if (n && !panel.hidden && (panel.dataset.activity !== activity(n) || panel.dataset.locked !== String(nodeMutationLocked(n)))) editor();
     else if(n && text && text.value !== n.text) text.value=n.text;
   }
   function close(selectVideo = false) {
+    releaseEditorAudioPlayer?.();
+    releaseEditorAudioPlayer = null;
     const changed = Boolean(view.materialId) || Boolean(view.deselected) !== !selectVideo;
     view.materialId = null;
     view.deselected = !selectVideo;
@@ -404,31 +615,81 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
     editingImageLinks = n.type === "image" && showLinks;
     view.materialId = n.id; view.deselected = false; hideMenu(); selectionChanged(changed);
     render(); editor();
+    if (n.type === "image" && !showLinks && n.imagePrompt == null) {
+      void adaptPromptToReference(n);
+    }
     const target = focus && panel.querySelector("textarea");
     (target || viewport).focus({preventScroll:true});
   }
   function imageParameters(node,load) {
-    return canvasDreaminaImageParameters(imageTools.parameters(node,load),node.imageParameters);
+    const refInfo = resolveImageReference(node);
+    return canvasDreaminaImageParameters(imageTools.parameters(node,load,{
+      subject: resolveSubject(node),
+      hasReferenceImage: refInfo.hasReference
+    }),node.imageParameters);
   }
   function imageEditor(n, disabled) {
-    const choices = imageTools.choices;
-    const choice = n.choice || 0;
-    const subject = n.slot || choices[choice];
+    const choices = imageTools.choices || [];
+    const subject = resolveSubject(n);
+    const hasShotOption = Boolean(imageTools.supportsShotSubject && plan.shotPlan.some(s => s.shotId === n.home));
+    const selectedValue = subject?.type === "镜头"
+      ? "shot"
+      : String(typeof n.choice === "number" && choices[n.choice] ? n.choice : 0);
     const gallery = choices.map((ref,i) => ref.image
       ? `<option value="${i}">${e(ref.name)}</option>` : "").join("");
     const pickImage = !n.slot && gallery ? `<select aria-label="从分镜选图" data-material-gallery${disabled}><option value="">从分镜选图</option>${gallery}</select>` : "";
     const upload = n.custom && !imageOf(n) ? `<button type="button" data-material-upload${disabled}>＋ 上传图片</button>` : "";
     const library = imageTools.pickFromLibrary ? `<button type="button" data-material-library${disabled}>从资料库选图</button>` : "";
-    const source = upload || library || pickImage ? `<div class="sc-node-actions">${upload}${library}${pickImage}</div>` : "";
+    const pickRef = `<button type="button" data-material-pick-ref${disabled} title="从画布点选另一张图片节点作为生图参考">连接参考图</button>`;
+    const source = `<div class="sc-node-actions">${upload}${library}${pickImage}${pickRef}</div>`;
     if (!subject) return source;
     const params = imageParameters(n);
+    const refInfo = resolveImageReference(n, subject);
+    const autoPrompt = buildAutoImagePrompt(n, { count: params.count });
+    const currentPrompt = n.imagePrompt ?? autoPrompt;
+    const promptCustomized = !isUnmodifiedAutoPrompt(n);
     const candidates = n.imageCandidates || [];
-    const subjects = choices.map((ref,i) =>
-      `<option value="${i}"${i === choice ? " selected" : ""}>${e(ref.type)} · ${e(ref.name)}</option>`).join("");
-    return `${source}
+    const shotOption = hasShotOption
+      ? `<option value="shot"${selectedValue === "shot" ? " selected" : ""}>镜头 · ${e(n.home)}（本镜画面）</option>`
+      : "";
+    const subjects = shotOption + choices.map((ref,i) =>
+      `<option value="${i}"${selectedValue === String(i) ? " selected" : ""}>${e(ref.type)} · ${e(ref.name)}</option>`).join("");
+    let refBar = "";
+    if (refInfo.hasUpstream || refInfo.hasReference) {
+      const mode = refInfo.referenceMode;
+      const upstream = refInfo.upstreamNode;
+      const thumbHtml = refInfo.imageUrl
+        ? `<span class="sc-image-ref-thumb"><img src="${e(refInfo.imageUrl)}" alt=""></span>`
+        : `<span class="sc-image-ref-thumb is-empty" aria-hidden="true">!</span>`;
+      const titleText = upstream
+        ? `参考节点 · ${materialTitle(upstream)}${refInfo.upstreamMissingImage ? "（待上传图片）" : ""}`
+        : `当前节点底图 · ${materialTitle(n)}`;
+      const adaptBtn = upstream && refInfo.imageUrl && typeof imageTools.adaptPrompt === "function"
+        ? `<button type="button" class="sc-image-ref-btn" data-material-adapt-prompt${disabled} title="由视觉模型读取参考图风格，剔除初稿冲突家装词并重写生图提示词">✦ 按参考图融合提示词</button>`
+        : "";
+      const resetBtn = promptCustomized && !adaptBtn
+        ? `<button type="button" class="sc-image-ref-btn" data-material-reset-image-prompt${disabled} title="按当前参考模式重置默认提示词">重置提示词</button>`
+        : (promptCustomized && adaptBtn
+          ? `<button type="button" class="sc-image-ref-btn" data-material-reset-image-prompt${disabled} title="恢复基础默认提示词">重置</button>`
+          : "");
+      const unlinkBtn = upstream
+        ? `<button type="button" class="sc-image-ref-btn is-unlink" data-material-unlink-image="${e(upstream.id)}"${disabled}>断开</button>`
+        : "";
+      refBar = `<div class="sc-image-ref-bar${refInfo.upstreamMissingImage ? " is-missing" : ""}">
+        <div class="sc-image-ref-source">${thumbHtml}<span title="${e(titleText)}">${e(titleText)}</span></div>
+        <div class="sc-image-ref-controls">
+          <div class="sc-image-ref-modes" role="group" aria-label="图片参考模式">
+            <button type="button" data-material-ref-mode="style" aria-pressed="${mode === "style"}"${disabled}>参考画风</button>
+            <button type="button" data-material-ref-mode="content" aria-pressed="${mode === "content"}"${disabled}>参考画面内容</button>
+          </div>
+          ${adaptBtn}${resetBtn}${unlinkBtn}
+        </div>
+      </div>`;
+    }
+    return `${source}${refBar}
       ${candidates.length > 1 ? '<div class="sc-image-candidates" role="group" aria-label="候选图片">' + candidates.map((asset,i) =>
         '<button type="button" data-material-candidate="'+i+'" aria-label="采用候选图 '+(i+1)+'" aria-pressed="'+(asset.dataUrl === n.asset?.dataUrl)+'"'+disabled+'><img src="'+e(asset.dataUrl)+'" alt=""></button>').join('')+'</div>' : ''}
-      <textarea aria-label="图片提示词" data-material-image-prompt placeholder="描述要生成的图片"${disabled}>${e(n.imagePrompt ?? imageTools.prompt(subject, imageOf(n), params.count))}</textarea>
+      <textarea aria-label="图片提示词" data-material-image-prompt placeholder="描述要生成的图片"${disabled}>${e(currentPrompt)}</textarea>
       <div class="sc-node-generate"><button type="button" class="sc-model-choice" data-material-model aria-label="选择图片模型" aria-haspopup="menu" aria-expanded="false"${disabled}>${imageTools.modelButtonContent()}</button>
         <button type="button" class="sc-model-choice sc-parameter-choice" data-material-parameters aria-label="图片生成参数" aria-haspopup="dialog" aria-expanded="false"${disabled}>${canvasParameterSummary(params.summary,e)}</button>
         ${n.slot ? "" : `<select aria-label="生图对象" data-material-subject${disabled}>${subjects}</select>`}
@@ -449,38 +710,111 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
     showCanvasParameterMenu(trigger, {
       escape:e, groups:() => imageParameters(node,true).groups,
       select(key,value) {
-        if (active() !== node || nodeLocked(node) || activity(node)) return;
+        if (active() !== node || nodeMutationLocked(node) || activity(node)) return;
         const params = imageParameters(node);
         node.imageParameters = { count:params.count, size:params.size, ratio:params.outputAspectRatio, model:params.model };
         if (key === "count") node.imageParameters.count = Number(value);
         if (key === "ratio") node.imageParameters.ratio = value;
         if (key === "resolution") node.imageParameters.size = value;
         if (key === "count" && node.imagePrompt == null) {
-          const ref = node.slot || imageTools.choices[node.choice || 0];
-          panel.querySelector("[data-material-image-prompt]").value = imageTools.prompt(ref,imageOf(node),Number(value));
+          panel.querySelector("[data-material-image-prompt]").value = buildAutoImagePrompt(node, { count: Number(value) });
         }
         refreshParameters();
         settingsChanged();
       }
     });
   }
+  function audioDialogueChoices(n) {
+    const shotIds = n.targets?.size ? [...n.targets] : [n.home];
+    const items = [];
+    const seen = new Set();
+    for (const id of shotIds) {
+      const targetShot = plan.shotPlan.find(s => s.shotId === id);
+      if (!targetShot) continue;
+      for (const beat of targetShot.beats || []) {
+        for (const line of beat.dialogue || []) {
+          const speaker = String(line?.speaker || "").trim();
+          const text = String(line?.text || "").trim();
+          if (!speaker || !text) continue;
+          const value = JSON.stringify({ shotId: id, speaker, text });
+          if (seen.has(value)) continue;
+          seen.add(value);
+          const excerpt = text.length > 22 ? text.slice(0, 22) + "…" : text;
+          const prefix = shotIds.length > 1 ? `${id} · ` : "";
+          items.push({
+            value,
+            shotId: id,
+            speaker,
+            text,
+            label: `${prefix}替换台词 · ${speaker}：「${excerpt}」（${beat.startSeconds}–${beat.endSeconds}s）`
+          });
+        }
+      }
+    }
+    return items;
+  }
+  function audioEditor(n, disabled) {
+    const hasAudio = Boolean(n.asset?.dataUrl);
+    const choices = audioDialogueChoices(n);
+    const currentVal = n.replacesDialogue?.shotId && n.replacesDialogue?.speaker && n.replacesDialogue?.text
+      ? JSON.stringify({ shotId: n.replacesDialogue.shotId, speaker: n.replacesDialogue.speaker, text: n.replacesDialogue.text })
+      : "";
+    if (currentVal && !choices.some(c => c.value === currentVal)) {
+      const excerpt = n.replacesDialogue.text.length > 22 ? n.replacesDialogue.text.slice(0, 22) + "…" : n.replacesDialogue.text;
+      choices.unshift({
+        value: currentVal,
+        shotId: n.replacesDialogue.shotId,
+        speaker: n.replacesDialogue.speaker,
+        text: n.replacesDialogue.text,
+        label: `${n.replacesDialogue.shotId} · 替换台词 · ${n.replacesDialogue.speaker}：「${excerpt}」`
+      });
+    }
+    const playerHtml = hasAudio
+      ? `<div class="sc-audio-editor-player">
+          <audio controls preload="metadata" data-material-audio></audio>
+          <small>${e(n.asset.name || n.label)} · ${Number(n.asset.durationSeconds || 0).toFixed(1)} 秒</small>
+          <span role="status" data-ref-playback-error></span>
+        </div>`
+      : `<p class="sc-audio-editor-empty">支持 MP3、WAV、M4A、OGG、FLAC（也可直接把音频文件拖入此节点）</p>`;
+    const selectHtml = choices.length
+      ? `<label class="sc-audio-editor-field"><span>音频绑定方式</span>
+          <select data-material-audio-dialogue aria-label="音频绑定方式"${disabled}>
+            <option value="">自动匹配节拍位置（保留全部原台词）</option>
+            ${choices.map(c => `<option value="${e(c.value)}"${c.value === currentVal ? " selected" : ""}>${e(c.label)}</option>`).join("")}
+          </select>
+        </label>`
+      : "";
+    return `<div class="sc-node-actions">
+      <button type="button" data-material-upload-audio${disabled}>${hasAudio ? "替换音频文件" : "＋ 上传音频文件"}</button>
+    </div>${playerHtml}${selectHtml}
+    <textarea data-material-text rows="2" aria-label="音频位置或用途说明" placeholder="可选：说明音频对应的时段或用途（例如：第1–5秒哥伦比娅贴门哼唱摇篮曲，第5秒开门戛然而止）…"${disabled}>${e(n.text)}</textarea>`;
+  }
   function editor() {
+    releaseEditorAudioPlayer?.();
+    releaseEditorAudioPlayer = null;
     const n = active();
     panel.hidden = !n;
     if (!n) return;
     panel.dataset.activity = activity(n);
-    panel.dataset.locked = String(nodeLocked(n));
-    const disabled = nodeLocked(n) || panel.dataset.activity ? " disabled" : "";
+    panel.dataset.locked = String(nodeMutationLocked(n));
+    const disabled = nodeMutationLocked(n) || panel.dataset.activity ? " disabled" : "";
     const closeButton = '<button type="button" data-material-close aria-label="取消选中节点">×</button>';
     const image = n.type === "image";
+    const audio = n.type === "referenceAudio";
     panel.classList.toggle("sc-image-editor", image && !editingImageLinks);
+    panel.classList.toggle("sc-audio-editor", audio);
     panel.classList.toggle("sc-reference-links", n.type === "referenceVideo");
     if (image && !editingImageLinks) {
       panel.innerHTML = closeButton + imageEditor(n,disabled);
     } else {
       panel.innerHTML = n.type === "referenceVideo" ? connectionControls(n, closeButton)
-        : `<header><div><small>${nodeName(n)}</small><strong>${e(materialTitle(n))}</strong></div>${closeButton}</header>${image ? "" : textEditor(n,disabled)}${connectionControls(n)}`;
-      panel.querySelector("[data-material-target]").value = n.linkChoice || view.shotId;
+        : `<header><div><small>${nodeName(n)}</small><strong>${e(materialTitle(n))}</strong></div>${closeButton}</header>${image ? "" : audio ? audioEditor(n, disabled) : textEditor(n,disabled)}${connectionControls(n)}`;
+      const selectEl = panel.querySelector("[data-material-target]");
+      if (selectEl) selectEl.value = selectEl.dataset.selectedTarget || view.shotId;
+      if (audio && n.asset?.dataUrl) {
+        const audioEl = panel.querySelector("[data-material-audio]");
+        if (audioEl) releaseEditorAudioPlayer = mountReferenceAudioPlayer(audioEl, n.asset);
+      }
     }
     panel.insertAdjacentHTML("beforeend", `<p role="status" data-material-status>${e(n.error || "")}</p>`);
     imageTools.refreshCredits?.();
@@ -489,14 +823,42 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
   function connectionControls(n, closeButton = "") {
     const busy = Boolean(activity(n));
     const busyAttr = busy ? " disabled" : "";
-    const targetChoice = n.linkChoice || view.shotId;
-    const linkDisabled = busy || shotLocked(targetChoice) ? " disabled" : "";
-    const deleteDisabled = busy || nodeLocked(n) ? " disabled" : "";
-    const targets = [...n.targets].join("、");
-    const flags = plan.shotPlan.map(s => `<option value="${e(s.shotId)}">${e(s.shotId)}${n.targets.has(s.shotId) ? " · 已连接" : ""}</option>`).join("");
+    const peerImages = n.type === "image"
+      ? visible.filter(peer => peer.type === "image" && peer.id !== n.id && (!createsImageCycle(n, peer) || n.imageTargets?.has(peer.id)))
+      : [];
+    const validChoices = new Set([
+      ...plan.shotPlan.map(s => s.shotId),
+      ...peerImages.map(peer => "image:" + peer.id)
+    ]);
+    const targetChoice = validChoices.has(n.linkChoice) ? n.linkChoice : view.shotId;
+    const isImageTarget = targetChoice.startsWith("image:");
+    const targetImageNode = isImageTarget ? nodes.get(targetChoice.slice(6)) : null;
+    const isConnected = isImageTarget
+      ? Boolean(targetImageNode && n.imageTargets?.has(targetImageNode.id))
+      : n.targets.has(targetChoice);
+    const linkDisabled = busy || (isImageTarget
+      ? !canChangeImageLink(n, targetImageNode)
+      : shotLocked(targetChoice)) ? " disabled" : "";
+    const deleteDisabled = busy || nodeMutationLocked(n) ? " disabled" : "";
+    const linkedLabels = [
+      ...n.targets,
+      ...[...(n.imageTargets || [])].map(id => {
+        const peer = nodes.get(id);
+        return peer && !peer.removed ? `${peer.home}·${materialTitle(peer)}` : "";
+      }).filter(Boolean)
+    ];
+    const targets = linkedLabels.join("、");
+    const shotFlags = plan.shotPlan.map(s => `<option value="${e(s.shotId)}">${e(s.shotId)}${n.targets.has(s.shotId) ? " · 已连接" : ""}</option>`).join("");
+    const imageFlags = peerImages.map(peer => {
+      const val = "image:" + peer.id;
+      return `<option value="${e(val)}">图片 · ${e(peer.home)} · ${e(materialTitle(peer))}${n.imageTargets?.has(peer.id) ? " · 已连接" : ""}</option>`;
+    }).join("");
+    const flags = imageFlags
+      ? `<optgroup label="镜头视频">${shotFlags}</optgroup><optgroup label="图片节点（作为生图参考）">${imageFlags}</optgroup>`
+      : shotFlags;
     return `<footer><span class="sc-linked" title="${e(targets)}">${targets ? "已连 "+e(targets) : "尚未连接"}</span>
-      <select data-material-target aria-label="目标镜头"${busyAttr}>${flags}</select>
-      <button type="button" data-material-link${linkDisabled}>${n.targets.has(targetChoice) ? "断开" : "连接"}</button>
+      <select data-material-target data-selected-target="${e(targetChoice)}" aria-label="连接目标"${busyAttr}>${flags}</select>
+      <button type="button" data-material-link${linkDisabled}>${isConnected ? "断开" : "连接"}</button>
       <button type="button" data-material-delete aria-label="删除节点"${deleteDisabled}>删除</button>${closeButton}
     </footer>`;
   }
@@ -520,10 +882,29 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
     root.querySelector("[data-sc-add]").setAttribute("aria-expanded","true");
     menu.querySelector("button").focus({preventScroll:true});
   }
+  const defaultPickNotice = root.querySelector(".sc-pick-notice")?.innerHTML || '点击画布上的文字、图片或参考视频以引用 <kbd>Esc</kbd>';
   function stopPicking() {
     pickingFor=null;
+    pickingImageFor=null;
     viewport.classList.remove("sc-picking");
-    root.querySelector(".sc-pick-notice").hidden=true;
+    const notice = root.querySelector(".sc-pick-notice");
+    if (notice) {
+      notice.hidden=true;
+      notice.innerHTML = defaultPickNotice;
+    }
+  }
+  function startPickingImageFor(targetNode) {
+    if (!targetNode || targetNode.removed || targetNode.type !== "image" || nodeMutationLocked(targetNode) || activity(targetNode)) return;
+    pickingFor = null;
+    pickingImageFor = targetNode.id;
+    close();
+    viewport.classList.add("sc-picking");
+    const notice = root.querySelector(".sc-pick-notice");
+    if (notice) {
+      notice.innerHTML = `点击画布上的另一张图片节点作为「${e(materialTitle(targetNode))}」的生图参考 <kbd>Esc</kbd>`;
+      notice.hidden = false;
+    }
+    viewport.focus({preventScroll:true});
   }
   function hideMenu() {
     menu.hidden=true;
@@ -562,8 +943,9 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
       (!n.asset?.cameraBeat || n.asset.cameraBeat.shotId !== home || assets.some(a=>a.cameraBeat.startSeconds===n.asset.cameraBeat.startSeconds))) : [];
     if (oldViews.some(n=>!canChangeLink(n,home))) throw Error("旧取景图正在处理，请稍后再采用。");
     const added = assets.map(asset => {
-      const node = {id:crypto.randomUUID(), home, custom:true, targets:new Set(connectToShot ? [home] : [])};
+      const node = {id:crypto.randomUUID(), home, custom:true, targets:new Set(connectToShot ? [home] : []), imageTargets:new Set()};
       if (asset?.mediaType === "text") return {...node, type:"text", text:asset.text, label:asset.name};
+      if (asset?.mediaType === "audio") return {...node, type:"referenceAudio", text:"", label:asset?.name || "参考音频", asset};
       return {...node, type:asset?.mediaType === "video" ? "referenceVideo" : "image", text:"",
         label:asset?.name || "720° 全景图", asset, imageAt:Date.now()};
     });
@@ -596,7 +978,7 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
         x = anchor.x - totalW - 120;
         y = anchor.y;
       }
-      if (pasted || added[0].type === "referenceVideo") {
+      if (pasted || added[0].type === "referenceVideo" || added[0].type === "referenceAudio") {
         // The inspector docks below the shot. Keep even the last pasted row above it.
         const spare = anchor.height - totalH;
         y = anchor.y + (pasted && spare < 0 ? spare : spare / 2);
@@ -663,16 +1045,20 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
   function add(type) {
     if ((linkNew && shotLocked(menuShot)) || menuShot !== view.shotId) return;
     const home = view.shotId;
-    const n = {id:crypto.randomUUID(),type,home,custom:true,text:"",label:type==="image"?"参考图片":"补充文字",targets:new Set(linkNew ? [home] : [])};
+    const label = type === "image" ? "参考图片" : type === "referenceAudio" ? "参考音频" : "补充文字";
+    const n = {id:crypto.randomUUID(),type,home,custom:true,text:"",label,targets:new Set(linkNew ? [home] : []),imageTargets:new Set()};
     insert(n,newPosition);
     if(type==="text")panel.querySelector("textarea")?.focus({preventScroll:true});
     newPosition=null;
   }
   function copyOf(n) {
     const b=box(n), ref=n.slot;
-    const choice=ref ? imageTools.choices.findIndex(r=>r.type===ref.type && r.name===ref.name) : n.choice;
+    const rawChoice=ref ? (imageTools.choices || []).findIndex(r=>r.type===ref.type && r.name===ref.name) : n.choice;
+    const choice = typeof rawChoice === "number" ? (rawChoice >= 0 ? rawChoice : undefined) : rawChoice;
     const dataUrl=imageOf(n);
-    return {type:n.type,text:n.text,label:materialTitle(n),choice:choice>=0?choice:undefined,
+    return {type:n.type,text:n.text,label:materialTitle(n),choice,
+      ...(n.imageReferenceMode ? {imageReferenceMode:n.imageReferenceMode} : {}),
+      ...(n.replacesDialogue ? {replacesDialogue:{...n.replacesDialogue}} : {}),
       asset:n.asset || (dataUrl ? {dataUrl,name:ref?.fileName || n.label,source:"upload",mediaType:"image"} : undefined),
       imageCandidates:n.imageCandidates, imageParameters:n.imageParameters,
       imagePrompt:n.imagePrompt,center:{x:b.x+b.width/2,y:b.y+b.height/2}};
@@ -680,23 +1066,31 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
   function paste(copy) {
     const {center,...content}=copy;
     center.x+=28/view.scale; center.y+=28/view.scale;
-    insert({...content,id:crypto.randomUUID(),home:view.shotId,custom:true,targets:new Set()},center);
+    insert({...content,id:crypto.randomUUID(),home:view.shotId,custom:true,targets:new Set(),imageTargets:new Set()},center);
     viewport.focus({preventScroll:true});
   }
   function duplicateAt(n) {
     if(activity(n))return null;
     const {center,...content}=copyOf(n);
-    return insert({...content,id:crypto.randomUUID(),home:n.home,custom:true,targets:new Set()},center);
+    return insert({...content,id:crypto.randomUUID(),home:n.home,custom:true,targets:new Set(),imageTargets:new Set()},center);
   }
   function remove(n) {
-    if (!n || nodeLocked(n) || activity(n)) return;
+    if (!n || nodeMutationLocked(n) || activity(n)) return;
     close();
     editNodeSet(() => {
+      for (const peer of nodes.values()) {
+        if (peer.imageTargets?.delete(n.id)) syncAutoPromptOnReferenceChange(n);
+      }
+      if (n.imageTargets?.size) {
+        for (const targetId of n.imageTargets) {
+          syncAutoPromptOnReferenceChange(nodes.get(targetId));
+        }
+      }
       if (n.custom) nodes.delete(n.id);
       else {
         // A signed slot is seeded on every mount. Keep just its identity and the omitted input.
         const { id, home, type, label, slot, primary } = n;
-        nodes.set(id, { id, home, type, label, slot, primary, text:"", targets:new Set(), removed:true });
+        nodes.set(id, { id, home, type, label, slot, primary, text:"", targets:new Set(), imageTargets:new Set(), removed:true });
       }
     });
     inputsChanged("image");
@@ -705,31 +1099,112 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
   function canChangeLink(n,id) {
     return n && !n.removed && !shotLocked(id) && !activity(n);
   }
+  function canChangeImageLink(source, target) {
+    return Boolean(
+      source && target
+      && !source.removed && !target.removed
+      && source.type === "image" && target.type === "image"
+      && source.id !== target.id
+      && !activity(source) && !activity(target)
+      && !nodeLocked(target)
+    );
+  }
   function refreshLinks() { render(); editor(); inputsChanged("image"); }
   function changeLink(n,id,connected) {
     if (!canChangeLink(n,id)) return;
     if (connected) n.targets.add(id); else n.targets.delete(id);
     refreshLinks();
   }
+  function changeImageLink(source, target, connected) {
+    if (!canChangeImageLink(source, target)) return false;
+    source.imageTargets ||= new Set();
+    if (connected) {
+      if (createsImageCycle(source, target)) {
+        target.error = "图片参考连线不能形成环路。";
+        if (active() === target || active() === source) editor();
+        return false;
+      }
+      const prev = incomingImageSource(target);
+      if (prev && prev.id !== source.id) {
+        if (!canChangeImageLink(prev, target)) return false;
+        prev.imageTargets?.delete(target.id);
+      }
+      source.imageTargets.add(target.id);
+      if (!target.imageReferenceMode) target.imageReferenceMode = "style";
+      target.error = "";
+      const shouldAutoAdapt = isUnmodifiedAutoPrompt(target);
+      syncAutoPromptOnReferenceChange(target);
+      refreshLinks();
+      if (shouldAutoAdapt && imageOf(source)) {
+        void adaptPromptToReference(target, { force: true });
+      }
+      return true;
+    } else {
+      if (!source.imageTargets.delete(target.id)) return false;
+      syncAutoPromptOnReferenceChange(target);
+      refreshLinks();
+      return true;
+    }
+  }
   const disposeCut = mountWireCut(viewport, {
-    canCut: (nodeId,id) => canChangeLink(nodes.get(nodeId),id),
+    canCut: (nodeId, id, kind) => kind === "image"
+      ? canChangeImageLink(nodes.get(nodeId), nodes.get(id))
+      : canChangeLink(nodes.get(nodeId), id),
     disconnect(links) {
       let changed = false;
-      for (const [nodeId,id] of links) {
+      for (const [nodeId, id, kind] of links) {
         const node = nodes.get(nodeId);
-        if (canChangeLink(node,id) && node.targets.delete(id)) changed = true;
+        if (kind === "image") {
+          const target = nodes.get(id);
+          if (canChangeImageLink(node, target) && node.imageTargets?.delete(id)) {
+            syncAutoPromptOnReferenceChange(target);
+            changed = true;
+          }
+        } else if (canChangeLink(node, id) && node.targets.delete(id)) {
+          changed = true;
+        }
       }
       if (changed) refreshLinks();
     }
   });
+  function chooseAudio(n) {
+    if (!n || n.type !== "referenceAudio" || nodeMutationLocked(n) || activity(n) || typeof readAudio !== "function") return;
+    const picker = document.createElement("input");
+    picker.type = "file";
+    picker.accept = "audio/mpeg,audio/mp4,audio/wav,audio/x-wav,audio/ogg,audio/flac,.mp3,.m4a,.wav,.ogg,.flac";
+    picker.addEventListener("change", () => {
+      const file = picker.files[0];
+      if (file && !disposed && nodes.has(n.id) && !nodeMutationLocked(n) && !activity(n)) {
+        void replaceAudio(n, () => readAudio(file, n), "正在读取音频");
+      }
+    }, { once: true });
+    picker.click();
+  }
+  async function replaceAudio(n, makeAsset, label = "正在读取音频") {
+    if (!n || n.type !== "referenceAudio" || n.busy) return;
+    n.busy = label; n.error = ""; render(); if (active() === n) editor(); inputsChanged("audio");
+    try {
+      const asset = await makeAsset();
+      if (!disposed && nodes.has(n.id) && asset) {
+        n.asset = asset;
+        if (asset.name) n.label = asset.name;
+      }
+    } catch (err) {
+      n.error = err?.message || "音频读取失败";
+    } finally {
+      n.busy = false;
+      if (!disposed) { render(); if (active() === n) editor(); }
+      inputsChanged("audio");
+    }
+  }
   function chooseImage(n) {
-    if (!n || nodeLocked(n) || activity(n)) return;
+    if (!n || nodeMutationLocked(n) || activity(n)) return;
     const picker = document.createElement("input");
     picker.type = "file";
     picker.accept = "image/png,image/jpeg,image/webp";
     picker.addEventListener("change", () => {
       const file = picker.files[0];
-      if (file && !disposed && nodes.has(n.id) && !nodeLocked(n) && !activity(n)) {
+      if (file && !disposed && nodes.has(n.id) && !nodeMutationLocked(n) && !activity(n)) {
         void replaceImage(n, () => readImage(file), "正在读取图片");
       }
     }, {once:true});
@@ -738,12 +1213,14 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
   async function replaceImage(n, makeAsset, label = "正在生成图片") {
     if (n.busy) return;
     n.busy = label; n.error = ""; render(); if (active() === n) editor(); inputsChanged("image");
+    let succeeded = false;
     try {
       const asset = await makeAsset();
       if (nodes.has(n.id)) {
         n.imageCandidates = Array.isArray(asset) && asset.length > 1 ? asset : undefined;
         setNodeImage(n, Array.isArray(asset) ? asset[0] : asset);
         syncReplacedSlot(n);
+        succeeded = true;
       }
     } catch(err) { n.error = err.message || "图片读取失败"; }
     finally {
@@ -751,6 +1228,12 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
       delete n.imageTaskId;
       if (!disposed) { render(); if(active() === n) editor(); }
       inputsChanged("image");
+      if (succeeded && !disposed && n.imageTargets?.size && imageOf(n)) {
+        for (const targetId of n.imageTargets) {
+          const downstream = nodes.get(targetId);
+          if (downstream && !downstream.removed) void adaptPromptToReference(downstream);
+        }
+      }
     }
   }
   async function replaceText(n, file) {
@@ -782,7 +1265,12 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
   root.addEventListener("click", ev => {
     const b = ev.target.closest("button"); if (!b) return;
     const d = b.dataset, n = active();
-    if ((d.input || d.output) && ignorePortClick) return;
+    if ((d.input || d.output || d.imageInput) && ignorePortClick) return;
+    if (d.imageInput !== undefined) {
+      const targetImage = nodes.get(d.imageInput);
+      if (targetImage) startPickingImageFor(targetImage);
+      return;
+    }
     if (d.scAdd !== undefined || d.input !== undefined) {
       if (!menu.hidden) hideMenu();
       else {
@@ -794,11 +1282,20 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
           newPosition={x:(viewport.clientWidth/2-view.x)/view.scale,y:(viewport.clientHeight/2-view.y)/view.scale};
         }
       }
-    } else if (d.scUploadVideo !== undefined) hideMenu();
+    } else if (d.scUploadVideo !== undefined || d.scUploadAudio !== undefined) hideMenu();
     else if (d.newMaterial) add(d.newMaterial);
     else if (d.material !== undefined || d.output !== undefined) {
       const target=nodes.get(d.material || d.output);
-      if (pickingFor && target) {
+      if (pickingImageFor && target) {
+        const destImage = nodes.get(pickingImageFor);
+        stopPicking();
+        if (destImage && target.type === "image" && target.id !== destImage.id) {
+          if (changeImageLink(target, destImage, true)) selectNode(destImage);
+        } else if (destImage) {
+          destImage.error = target.id === destImage.id ? "不能将图片节点连接到自身。" : "只能选择图片节点作为生图参考。";
+          selectNode(destImage);
+        }
+      } else if (pickingFor && target) {
         const id=pickingFor;
         stopPicking();
         changeLink(target,id,true);
@@ -814,7 +1311,7 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
       const expanded = b.getAttribute("aria-expanded") === "true";
       closeHistory?.();
       if (!target || expanded) return;
-      const locked = () => disposed || target.removed || nodes.get(target.id) !== target || nodeLocked(target) || !!activity(target);
+      const locked = () => disposed || target.removed || nodes.get(target.id) !== target || nodeMutationLocked(target) || !!activity(target);
       closeHistory = openImageHistory(b, target, locked, entry => {
         setNodeImage(target, entry.asset, entry.at ?? null);
         syncReplacedSlot(target);
@@ -828,25 +1325,67 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
       selectNode(target);
       chooseImage(target);
     }
+    else if (d.materialReplaceAudio !== undefined) {
+      const target = nodes.get(d.materialReplaceAudio);
+      selectNode(target);
+      chooseAudio(target);
+    }
+    else if (n && d.materialUploadAudio !== undefined) chooseAudio(n);
     else if (n && d.materialUpload !== undefined) chooseImage(n);
-    else if (n && d.materialLibrary !== undefined && imageTools.pickFromLibrary && !nodeLocked(n) && !activity(n)) {
+    else if (n && d.materialPickRef !== undefined && !nodeMutationLocked(n) && !activity(n)) {
+      startPickingImageFor(n);
+    }
+    else if (n && d.materialRefMode !== undefined && !nodeMutationLocked(n) && !activity(n)) {
+      const nextMode = normalizeImageReferenceMode(d.materialRefMode);
+      if (normalizeImageReferenceMode(n.imageReferenceMode) !== nextMode || !n.imageReferenceMode) {
+        const shouldSync = isUnmodifiedAutoPrompt(n);
+        n.imageReferenceMode = nextMode;
+        if (shouldSync) {
+          delete n.imagePrompt;
+          delete n.autoAdaptedPrompt;
+        }
+        editor();
+        settingsChanged();
+        if (shouldSync) void adaptPromptToReference(n, { force: true });
+      }
+    }
+    else if (n && d.materialAdaptPrompt !== undefined && !nodeMutationLocked(n) && !activity(n)) {
+      void adaptPromptToReference(n, { force: true });
+    }
+    else if (n && d.materialResetImagePrompt !== undefined && !nodeMutationLocked(n) && !activity(n)) {
+      delete n.imagePrompt;
+      delete n.autoAdaptedPrompt;
+      delete n._adaptedSignature;
+      editor();
+      settingsChanged();
+    }
+    else if (n && d.materialUnlinkImage !== undefined && !nodeMutationLocked(n) && !activity(n)) {
+      const upstream = nodes.get(d.materialUnlinkImage);
+      if (upstream) changeImageLink(upstream, n, false);
+    }
+    else if (n && d.materialLibrary !== undefined && imageTools.pickFromLibrary && !nodeMutationLocked(n) && !activity(n)) {
       void imageTools.pickFromLibrary(n).then((asset) => {
-        if (asset && !disposed && nodes.has(n.id) && !nodeLocked(n) && !activity(n)) {
+        if (asset && !disposed && nodes.has(n.id) && !nodeMutationLocked(n) && !activity(n)) {
           void replaceImage(n, async () => asset, "正在读取资料图");
         }
       });
     }
     else if (n && d.materialParameters !== undefined) openParameters(n,b);
-    else if (n && d.materialCandidate !== undefined && !nodeLocked(n) && !activity(n)) {
+    else if (n && d.materialCandidate !== undefined && !nodeMutationLocked(n) && !activity(n)) {
       setNodeImage(n, n.imageCandidates[Number(d.materialCandidate)]);
       syncReplacedSlot(n);
       render(); editor(); inputsChanged("image");
     }
     else if (n && d.materialModel !== undefined) imageTools.chooseModel(b);
     else if (n && d.materialLink !== undefined) {
-      const id = panel.querySelector("[data-material-target]").value;
-      changeLink(n,id,!n.targets.has(id));
-    } else if (n && !nodeLocked(n) && !activity(n)) {
+      const val = panel.querySelector("[data-material-target]").value;
+      if (val.startsWith("image:")) {
+        const targetNode = nodes.get(val.slice(6));
+        if (targetNode) changeImageLink(n, targetNode, !n.imageTargets?.has(targetNode.id));
+      } else {
+        changeLink(n, val, !n.targets.has(val));
+      }
+    } else if (n && !nodeMutationLocked(n) && !activity(n)) {
       if (d.materialDraft !== undefined) {
         n.busy=true; n.error=""; render(); editor();
         void basePrompt.draft(n.home).then(drafted => {
@@ -865,7 +1404,14 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
       if (d.materialGenerate !== undefined) {
         const p = panel.querySelector("[data-material-image-prompt]").value.trim();
         if (!p) {panel.querySelector("[data-material-status]").textContent="请先填写图片提示词。";return;}
-        const ref = n.slot || imageTools.choices[n.choice || 0];
+        const ref = resolveSubject(n);
+        if (!ref) {panel.querySelector("[data-material-status]").textContent="当前分镜中没有可用的生图对象。";return;}
+        const refInfo = resolveImageReference(n, ref);
+        if (refInfo.hasUpstream && refInfo.upstreamMissingImage) {
+          panel.querySelector("[data-material-status]").textContent =
+            `已连接的参考图片节点「${materialTitle(refInfo.upstreamNode)}」还没有图片，请先上传或生成参考图，或断开连线。`;
+          return;
+        }
         const options = imageParameters(n);
         if (options.direct && !options.supported) {
           panel.querySelector("[data-material-status]").textContent="请重新选择当前模型支持的画幅和分辨率。";
@@ -874,10 +1420,18 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
         // Pass the displayed tier explicitly, including the catalogue default.
         const source = options.direct && options.size
           ? {...n,imageParameters:{...n.imageParameters,model:options.model,size:options.size}} : n;
-        void replaceImage(n, () => imageTools.generate(ref, p, imageOf(n), n.asset?.name || n.label, source, taskId => {
-          n.imageTaskId = taskId;
-          inputsChanged("task");
-        }));
+        void replaceImage(n, () => imageTools.generate(
+          ref,
+          p,
+          refInfo.imageUrl,
+          refInfo.imageName,
+          source,
+          taskId => {
+            n.imageTaskId = taskId;
+            inputsChanged("task");
+          },
+          refInfo.referenceMode
+        ));
       }
     }
     if (!b.closest(".sc-add-menu") && d.scAdd === undefined && d.input === undefined) hideMenu();
@@ -891,22 +1445,46 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
     viewport.focus({preventScroll:true});
   },true);
   panel.addEventListener("input",ev=>{
-    const n=active(); if(!n || nodeLocked(n) || activity(n)) return;
+    const n=active(); if(!n || nodeMutationLocked(n) || activity(n)) return;
     if(ev.target.matches("[data-material-text]")) {
       n.text=ev.target.value;
-      if (n.primary && n.home === view.shotId) basePrompt.write(n.text);
-      paintCard(n,placed.get(n.id)); inputsChanged("text");
+      if (n.type === "text" && n.primary && n.home === view.shotId) basePrompt.write(n.text);
+      paintCard(n,placed.get(n.id));
+      inputsChanged(n.type === "text" ? "text" : "audio");
     }
     if(ev.target.matches("[data-material-image-prompt]")) n.imagePrompt=ev.target.value;
   });
   panel.addEventListener("change",ev=>{
     const n=active(), t=ev.target; if(!n || activity(n)) return;
     if(t.matches("[data-material-target]")) {n.linkChoice=t.value; editor(); return;}
-    if(nodeLocked(n)) return;
-    if(t.matches("[data-material-subject]")) {n.choice=Number(t.value); n.imagePrompt=undefined; editor();}
+    if(nodeMutationLocked(n)) return;
+    if(t.matches("[data-material-audio-dialogue]")) {
+      if (!t.value) {
+        delete n.replacesDialogue;
+      } else {
+        try {
+          const parsed = JSON.parse(t.value);
+          if (parsed?.shotId && parsed?.speaker && parsed?.text) {
+            n.replacesDialogue = { shotId: parsed.shotId, speaker: parsed.speaker, text: parsed.text };
+          }
+        } catch {
+          delete n.replacesDialogue;
+        }
+      }
+      paintCard(n, placed.get(n.id));
+      inputsChanged("audio");
+      return;
+    }
+    if(t.matches("[data-material-subject]")) {
+      n.choice = t.value === "shot" ? "shot" : Number(t.value);
+      n.imagePrompt = undefined;
+      delete n.autoAdaptedPrompt;
+      editor();
+      void adaptPromptToReference(n, { force: true });
+    }
     if(t.matches("[data-material-gallery]") && t.value!=="") {
       const nextChoice = Number(t.value);
-      if (nextChoice !== (n.choice || 0)) n.imagePrompt = undefined;
+      if (nextChoice !== n.choice) n.imagePrompt = undefined;
       n.choice = nextChoice;
       const ref = imageTools.choices[nextChoice];
       n.imageCandidates=undefined;
@@ -928,18 +1506,29 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
       }
     }
     if(ev.key !== "Escape") return;
-    if(pickingFor) stopPicking();
+    if(pickingFor || pickingImageFor) stopPicking();
     else if(!menu.hidden) hideMenu();
     else if (!view.deselected) { close(); viewport.focus({preventScroll:true}); }
   });
   // Consume port gestures before the canvas pan/drag handlers. Click remains a keyboard alternative.
   viewport.addEventListener("pointerdown",ev=>{
-    const port=ev.target.closest("[data-output],[data-input]");
+    const port=ev.target.closest("[data-output],[data-input],[data-image-input]");
     if(!port || ev.button!==0 || !ev.isPrimary || viewport.matches(".sc-hand,.sc-space")) return;
-    const inlet=port.dataset.input, node=nodes.get(port.dataset.output);
-    if((inlet && shotLocked(inlet)) || (node && activity(node))) return;
-    const b=inlet ? position(inlet) : box(node);
-    connecting={inlet,node,pointer:ev.pointerId,startX:ev.clientX,startY:ev.clientY,x:inlet ? b.x : b.x+b.width,y:b.y+b.height/2};
+    const inlet=port.dataset.input;
+    const imageInlet=port.dataset.imageInput ? nodes.get(port.dataset.imageInput) : null;
+    const node=port.dataset.output ? nodes.get(port.dataset.output) : null;
+    if((inlet && shotLocked(inlet)) || (imageInlet && (nodeMutationLocked(imageInlet) || activity(imageInlet))) || (node && activity(node))) return;
+    const b=inlet ? position(inlet) : imageInlet ? box(imageInlet) : box(node);
+    connecting={
+      inlet,
+      imageInlet,
+      node,
+      pointer:ev.pointerId,
+      startX:ev.clientX,
+      startY:ev.clientY,
+      x:(inlet || imageInlet) ? b.x : b.x+b.width,
+      y:b.y+b.height/2
+    };
     port.setPointerCapture(ev.pointerId);
   });
   viewport.addEventListener("pointermove",ev=>{
@@ -952,16 +1541,40 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
   });
   viewport.addEventListener("pointerup",ev=>{
     if(connecting?.pointer!==ev.pointerId) return;
-    const {node,inlet,startX,startY}=connecting;
+    const {node,inlet,imageInlet,startX,startY,x:dropX,y:dropY}=connecting;
     connecting=null;
     if(Math.hypot(ev.clientX-startX,ev.clientY-startY)>5) {
       ignorePortClick=true;
       setTimeout(()=>{ignorePortClick=false;},0);
       const target=document.elementFromPoint(ev.clientX,ev.clientY);
       const dest=target?.closest("[data-input],[data-sc-shot]");
-      const src=target?.closest("[data-output],[data-material]");
+      const destImageEl=target?.closest("[data-image-input],[data-material],[data-output]");
+      const destImage=destImageEl ? nodes.get(destImageEl.dataset.imageInput || destImageEl.dataset.material || destImageEl.dataset.output) : null;
+      const src=target?.closest("[data-output],[data-material],[data-image-input]");
+      const srcNode=src ? nodes.get(src.dataset.output || src.dataset.material || src.dataset.imageInput) : null;
       if(node && dest) changeLink(node,dest.dataset.input || dest.dataset.scShot,true);
-      else if(inlet && src) changeLink(nodes.get(src.dataset.output || src.dataset.material),inlet,true);
+      else if(node && node.type==="image" && destImage && destImage.id!==node.id && destImage.type==="image") {
+        if (changeImageLink(node, destImage, true)) selectNode(destImage);
+      }
+      else if(imageInlet && srcNode && srcNode.id!==imageInlet.id && srcNode.type==="image") {
+        if (changeImageLink(srcNode, imageInlet, true)) selectNode(imageInlet);
+      }
+      else if(imageInlet && target?.closest(".sc-viewport") && !target.closest("button,.sc-material-editor")) {
+        const refNode = {
+          id: crypto.randomUUID(),
+          type: "image",
+          home: imageInlet.home,
+          custom: true,
+          text: "",
+          label: "风格参考图",
+          targets: new Set(),
+          imageTargets: new Set()
+        };
+        insert(refNode, { x: dropX, y: dropY });
+        changeImageLink(refNode, imageInlet, true);
+        selectNode(refNode);
+      }
+      else if(inlet && srcNode) changeLink(srcNode,inlet,true);
       else if(inlet && target?.closest(".sc-viewport") && !target.closest("button,.sc-material-editor"))
         openMenu(inlet,ev.clientX,ev.clientY,true,true);
     }
@@ -991,20 +1604,25 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
     addReferenceVideos(home, assets) {
       return addMedia(home, assets, position(home), 1, {connectToShot:true, preferLeft:true}).map(box);
     },
+    addReferenceAudios(home, assets) {
+      return addMedia(home, assets, position(home), 1, {connectToShot:true, preferLeft:true}).map(box);
+    },
     addPasted(home, assets, connectToShot) {
       return addMedia(home, assets, position(home), Math.ceil(Math.sqrt(assets.length)),
         {connectToShot, preferLeft:connectToShot, pasted:true}).map(box);
     },
     markPanorama(n) {
       if (n.asset?.projection === "equirectangular") return;
-      if (nodeLocked(n) || activity(n)) throw Error("该节点正在使用，请稍后设置全景图。");
+      if (nodeMutationLocked(n) || activity(n)) throw Error("该节点正在使用，请稍后设置全景图。");
       const asset = nodeSlotAsset(n);
       if (!asset) throw Error("请先选择全景图片。");
       n.asset = {...asset,projection:"equirectangular"};
       render(); inputsChanged("image");
     },
-    replaceImage,refreshParameters,selectNode,duplicateAt,refreshJobs, box, stopPicking, active, nodes, panel, nodeLocked,
-    activeLocked: () => { const n = active(); return Boolean(n && nodeLocked(n)); },
+    replaceImage,refreshParameters,selectNode,duplicateAt,refreshJobs, box, stopPicking, active, nodes, panel,
+    nodeLocked: nodeMutationLocked,
+    changeImageLink, incomingImageSource,
+    activeLocked: () => { const n = active(); return Boolean(n && nodeMutationLocked(n)); },
     useAsset(id){
       const source=nodes.get(id);
       if(!source || shotLocked(view.shotId))return;
@@ -1031,7 +1649,7 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
       if (removed) refreshLinks();
       return removed;
     },
-    restore(){ if(active()) selectNode(active()); }, dispose(){disposed=true;releaseReferencePlayer?.();closeHistory?.();disposeCut();cancelAnimationFrame(mediaFrame);},
+    restore(){ if(active()) selectNode(active()); }, dispose(){disposed=true;releaseReferencePlayer?.();releaseEditorAudioPlayer?.();closeHistory?.();disposeCut();cancelAnimationFrame(mediaFrame);},
     referencePlayer: () => active()?.type === "referenceVideo" ? inlineVideo : null,
     selectedTarget() {
       const n = !view.deselected && active();
@@ -1039,8 +1657,9 @@ export function mountMaterialNodes({root, plan, view, position, columnBounds, so
       return { kind: n.type, node: n, title: materialTitle(n), element: placed.get(n.id) || null, busy: Boolean(activity(n)) };
     },
     dropFile(n, file) {
-      if (!n || !file || disposed || !nodes.has(n.id) || nodeLocked(n) || activity(n)) return;
+      if (!n || !file || disposed || !nodes.has(n.id) || nodeMutationLocked(n) || activity(n)) return;
       if (n.type === "image") void replaceImage(n, () => readImage(file), "正在读取图片");
+      else if (n.type === "referenceAudio" && readAudio) void replaceAudio(n, () => readAudio(file, n), "正在读取音频");
       else if (n.type === "text") void replaceText(n, file);
     },
     reportError(n, message) {

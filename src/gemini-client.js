@@ -57,7 +57,7 @@ function modelUrl(model) {
 }
 
 function mediaPart(dataUrl, type) {
-  const match = /^data:((?:image|video)\/[\w.+-]+);base64,([A-Za-z0-9+/]+=*)$/u.exec(dataUrl || "");
+  const match = /^data:((?:image|video|audio)\/[\w.+-]+);base64,([A-Za-z0-9+/]+=*)$/u.exec(dataUrl || "");
   if (!match || !match[1].startsWith(type + "/")) {
     throw geminiError("Gemini 媒体必须是对应类型的 base64 data URL。", "MODEL_MEDIA_INVALID");
   }
@@ -434,8 +434,9 @@ export class GeminiClient {
       ? [videoPart(video)]
       : requestFrames.some((frame) => frame?.label)
         ? requestFrames.flatMap((frame) => {
-          const media = frame?.fileUri ? videoPart(frame)
-            : mediaPart(frame?.dataUrl, String(frame?.dataUrl || "").startsWith("data:video/") ? "video" : "image");
+          const rawUrl = String(frame?.dataUrl || "");
+          const kind = rawUrl.startsWith("data:video/") ? "video" : rawUrl.startsWith("data:audio/") ? "audio" : "image";
+          const media = frame?.fileUri ? videoPart(frame) : mediaPart(rawUrl, kind);
           return frame?.label ? [{ text: String(frame.label) }, media] : [media];
         })
         : requestFrames.map((frame) => mediaPart(frame.dataUrl, "image"));

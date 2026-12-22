@@ -59,7 +59,12 @@ export function captureCanvas(view, prompts) {
       id:n.id, home:n.home, type:n.type, label:n.label, text:n.text, custom:n.custom,
       ...(n.removed ? {removed:true} : {}),
       choice:n.choice, asset:n.asset, imageTaskId:n.imageTaskId, imagePrompt:n.imagePrompt, imageParameters:n.imageParameters, imageCandidates:n.imageCandidates, imageHistory:n.imageHistory, imageAt:n.imageAt,
-      dx:n.dx, dy:n.dy, targets:[...n.targets]
+      ...(n.imageReferenceMode === "style" || n.imageReferenceMode === "content" ? {imageReferenceMode:n.imageReferenceMode} : {}),
+      ...(n.type === "referenceAudio" && n.replacesDialogue?.shotId && n.replacesDialogue?.speaker && n.replacesDialogue?.text
+        ? {replacesDialogue:{shotId:n.replacesDialogue.shotId, speaker:n.replacesDialogue.speaker, text:n.replacesDialogue.text}}
+        : {}),
+      dx:n.dx, dy:n.dy, targets:[...n.targets],
+      ...(n.imageTargets?.size ? {imageTargets:[...n.imageTargets]} : {})
     }))};
 }
 
@@ -75,7 +80,7 @@ export function restoreCanvas(view, draft, plan, prompts, seed, legacyTailUrl = 
     if (!original && !n.custom) continue;
     const node = original || {id:n.id,home:n.home,type:n.type,label:n.label,custom:true};
     if (original && n.removed === true) {
-      nodes.set(n.id, {...original, removed:true, targets:new Set()});
+      nodes.set(n.id, {...original, removed:true, targets:new Set(), imageTargets:new Set()});
       continue;
     }
     let asset = n.asset;
@@ -84,9 +89,42 @@ export function restoreCanvas(view, draft, plan, prompts, seed, legacyTailUrl = 
       if (!dataUrl) continue;
       asset = {mediaType:"image", source:"upload", name:n.label || "尾帧.png", dataUrl};
     }
+    const imageReferenceMode = n.imageReferenceMode === "style" || n.imageReferenceMode === "content"
+      ? n.imageReferenceMode
+      : undefined;
+    const replacesDialogue = n.type === "referenceAudio"
+      && n.replacesDialogue
+      && shots.has(n.replacesDialogue.shotId)
+      && typeof n.replacesDialogue.speaker === "string" && n.replacesDialogue.speaker.trim()
+      && typeof n.replacesDialogue.text === "string" && n.replacesDialogue.text.trim()
+      ? { shotId: n.replacesDialogue.shotId, speaker: n.replacesDialogue.speaker, text: n.replacesDialogue.text }
+      : undefined;
     nodes.set(n.id,{...node,text:n.text,choice:n.choice,asset,imageTaskId:n.imageTaskId,imagePrompt:n.imagePrompt, imageParameters:n.imageParameters, imageCandidates:n.imageCandidates, imageHistory:n.imageHistory, imageAt:n.imageAt,
-      dx:n.dx,dy:n.dy,targets:new Set(n.targets.filter(id => shots.has(id)))});
+      ...(imageReferenceMode ? {imageReferenceMode} : {}),
+      ...(replacesDialogue ? {replacesDialogue} : {}),
+      dx:n.dx,dy:n.dy,targets:new Set(n.targets.filter(id => shots.has(id))),imageTargets:new Set()});
 
+  }
+  const incomingImageSource = new Map();
+  const createsImageCycle = (sourceId, targetId) => {
+    let cursor = sourceId;
+    while (cursor) {
+      if (cursor === targetId) return true;
+      cursor = incomingImageSource.get(cursor);
+    }
+    return false;
+  };
+  for (const raw of draft.nodes) {
+    if (!Array.isArray(raw?.imageTargets) || !raw.imageTargets.length) continue;
+    const source = nodes.get(raw.id);
+    if (!source || source.removed || source.type !== "image") continue;
+    for (const targetId of raw.imageTargets) {
+      const target = nodes.get(targetId);
+      if (!target || target.removed || target.type !== "image" || targetId === source.id) continue;
+      if (incomingImageSource.has(targetId) || createsImageCycle(source.id, targetId)) continue;
+      incomingImageSource.set(targetId, source.id);
+      source.imageTargets.add(targetId);
+    }
   }
   view.excludedVoicesByShot = Object.fromEntries(Object.entries(draft.excludedVoicesByShot || {})
     .filter(([id, voices]) => shots.has(id) && Array.isArray(voices) && voices.every(v => typeof v === "string")));

@@ -365,7 +365,7 @@ test("删除默认素材后重开画布，原槽位和提示词继续从镜头�
   restoreCanvas(restored, captureCanvas({shotId:"A03", nodes}, new Map()), plan, new Map(), seed);
   const seeded = materialNodesForShot(restored.nodes, shot, [slot]);
   assert.ok(seeded.every(node => node.removed));
-  assert.deepEqual(shotNodeInputs(restored.nodes,"A03"), {images:[],videos:[],text:[],omitted:[slot]});
+  assert.deepEqual(shotNodeInputs(restored.nodes,"A03"), {images:[],videos:[],audios:[],text:[],omitted:[slot]});
   assert.equal(composedShotPrompt("分镜动作", restored.nodes, "A03"), "");
   assert.deepEqual(fillEmptySlotNodes(restored.nodes, {seedSlots:[
     {slotType:"场景",slotName:"客厅",asset:{dataUrl:"reference.jpg"}}

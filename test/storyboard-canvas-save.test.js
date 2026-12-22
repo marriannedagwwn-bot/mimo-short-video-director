@@ -188,3 +188,52 @@ test("参考视频原片与封面按素材引用保存，重开后恢复连线�
   delete loaded.draft.nodes[0].asset.dataUrl;
   await assert.rejects(api.request("save",{...scope,version:1,requestId:randomUUID(),draft:loaded.draft}), /参考视频缺少/);
 });
+
+test("音频节点支持先建空节点保存，也支持上传音频并持久化替换台词绑定，损坏音频被拒绝", async t => {
+  const rootDir = await fs.mkdtemp(path.join(os.tmpdir(),"canvas-audio-ref-"));
+  t.after(() => fs.rm(rootDir,{recursive:true,force:true}));
+  const store = new ProductionStateStore({rootDir});
+  const {projectId,runId} = await store.createRun({});
+  const plan = minimalStoryboardPlan();
+  const artifact = await store.commitArtifact({projectId,runId,artifactId:"animationPlan:V1",
+    artifactType:"animationPlan",createMediaNamespace:true,expectedCurrentRevision:null,
+    requestId:randomUUID(),dependencies:[],content:plan});
+  const scope = {projectId,runId,variantId:"V1",revision:artifact.lineage.revision};
+  const api = createCanvasStore(store);
+  const shotId = plan.shotPlan[0].shotId;
+
+  // 1) 空音频节点（用户先在画布建节点，稍后再截取并上传 MP3）可合法保存与恢复
+  const emptyAudioNode = {id:"audio-empty",type:"referenceAudio",home:shotId,custom:true,text:"第1–5秒哥伦比娅哼唱",label:"参考音频",targets:[shotId]};
+  const draft1 = {schema:1,shotId,x:0,y:0,scale:1,prompts:[],nodes:[emptyAudioNode],offsets:[]};
+  const writer = canvasWriter(scope, {version:0}, () => {}, api.request);
+  writer.stage(draft1);
+  await writer.flush();
+  const loaded1 = await api.request("load",scope);
+  assert.equal(loaded1.version,1);
+  assert.deepEqual(loaded1.draft.nodes[0], emptyAudioNode);
+
+  // 2) 上传 MP3 并绑定替换台词后，音频字节按素材哈希单份存储，重开后完整恢复
+  const uploadedAsset = {mediaType:"audio",source:"upload",name:"新月的摇篮曲.mp3",sizeBytes:4096,
+    durationSeconds:4.0,mimeType:"audio/mpeg",dataUrl:"data:audio/mpeg;base64,SUQzBAAAAAA="};
+  const readyAudioNode = {
+    ...emptyAudioNode,
+    label: uploadedAsset.name,
+    asset: uploadedAsset,
+    replacesDialogue: { shotId, speaker: "哥伦比娅", text: "啦——啦啦——啦啦——" }
+  };
+  const draft2 = { ...draft1, nodes: [readyAudioNode] };
+  writer.stage(draft2);
+  await writer.flush();
+  const loaded2 = await api.request("load",scope);
+  assert.equal(loaded2.version,2);
+  assert.equal(Object.keys(loaded2.media).length,1);
+  assert.deepEqual(canvasWriter(scope,loaded2,()=>{}).draft,draft2);
+
+  // 3) 缺少时长或绑定到未知镜头的替换台词被确定性拒绝
+  const brokenAudio = structuredClone(loaded2.draft);
+  brokenAudio.nodes[0].asset.durationSeconds = 0;
+  await assert.rejects(api.request("save",{...scope,version:2,requestId:randomUUID(),draft:brokenAudio}), /参考音频缺少/);
+  const brokenDialogue = structuredClone(loaded2.draft);
+  brokenDialogue.nodes[0].replacesDialogue = { shotId: "A99", speaker: "哥伦比娅", text: "啦——啦啦——啦啦——" };
+  await assert.rejects(api.request("save",{...scope,version:2,requestId:randomUUID(),draft:brokenDialogue}), /替换台词格式无效/);
+});

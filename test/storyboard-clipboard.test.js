@@ -10,18 +10,21 @@ function transfer(files = [], text = "") {
 test("粘贴混合文件保留顺序，截图附带的同一文件和说明文字不会生成重复节点", async () => {
   const image = new File(["png"], "截屏.png", {type:"image/png"});
   const video = new File(["mov"], "样例.MOV");
+  const audio = new File(["mp3"], "伴月同眠.mp3");
   const note = new File(["第一行\r\n第二行"], "说明.md");
-  const data = transfer([image, video, note], "截屏.png");
+  const data = transfer([image, video, audio, note], "截屏.png");
   data.items.push({kind:"file", getAsFile:() => image});
   const files = clipboardFiles(data);
-  assert.deepEqual(files.map(f => f.type), ["image/png", "video/quicktime", "text/markdown"]);
+  assert.deepEqual(files.map(f => f.type), ["image/png", "video/quicktime", "audio/mpeg", "text/markdown"]);
   const result = await readPastedMaterials(files, {
     readImage:file => ({mediaType:"image", name:file.name}),
-    readVideo:file => ({mediaType:"video", name:file.name})
+    readVideo:file => ({mediaType:"video", name:file.name}),
+    readAudio:file => ({mediaType:"audio", name:file.name})
   });
   assert.deepEqual(result, [
     {mediaType:"image", name:"截屏.png"},
     {mediaType:"video", name:"样例.MOV"},
+    {mediaType:"audio", name:"伴月同眠.mp3"},
     {mediaType:"text", name:"说明.md", text:"第一行\n第二行"}
   ]);
   data.files = [];
@@ -33,7 +36,7 @@ test("粘贴纯文字保留原文，混入不支持或无效文件时整批拒�
   assert.equal(note.text, " a\nb ");
   assert.deepEqual(clipboardFiles(transfer([], "  ")), []);
   const png = new File(["x"], "1.png");
-  assert.throws(() => clipboardFiles(transfer([png, new File(["x"], "2.mp3")])), /支持粘贴/);
+  assert.throws(() => clipboardFiles(transfer([png, new File(["x"], "2.zip", {type:"application/zip"})])), /支持粘贴/);
   assert.throws(() => clipboardFiles(transfer([new File(["x"], "1.png", {type:"application/pdf"})])), /支持粘贴/);
   assert.throws(() => clipboardFiles(transfer([new File([], "空.mov")])), /空文件/);
   assert.throws(() => clipboardFiles(transfer([], "x".repeat(512 * 1024 + 1))), /512 KB/);

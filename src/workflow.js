@@ -1513,7 +1513,11 @@ export class WorkflowService {
                 revisionInstruction: draftInput.revisionInstruction,
                 media: draftInput.media,
                 styleBible: context?.styleBible || libraryBundle.styleBible || null,
-                recentDraftBriefs
+                recentDraftBriefs,
+                characterNames: [
+                  ...(libraryBundle.characters || []).map((c) => c.subject),
+                  ...(context?.refs || []).filter((r) => r.kind === "character").map((r) => r.subject)
+                ]
               }) + (context?.prompt || ""),
               retryPromptBuilder: directorPlanDraftPolishRetryPrompt,
               responseSchema: {
@@ -1704,7 +1708,11 @@ export class WorkflowService {
             media: [],
             styleBible: context?.styleBible || libraryBundle.styleBible || null,
             recentDraftBriefs,
-            blueprintText: v7Result.blueprintText || ""
+            blueprintText: v7Result.blueprintText || "",
+            characterNames: [
+              ...(libraryBundle.characters || []).map((c) => c.subject),
+              ...(context?.refs || []).filter((r) => r.kind === "character").map((r) => r.subject)
+            ]
           }) + (context?.prompt || ""),
           retryPromptBuilder: directorPlanDraftPolishRetryPrompt,
           responseSchema: {
@@ -1846,7 +1854,8 @@ export class WorkflowService {
         revisionInstruction: draftInput.revisionInstruction,
         media: draftInput.media,
         styleBible: context?.styleBible || null,
-        recentDraftBriefs
+        recentDraftBriefs,
+        characterNames: (context?.refs || []).filter((r) => r.kind === "character").map((r) => r.subject)
       }) + (context?.prompt || ""),
       retryPromptBuilder: directorPlanDraftPolishRetryPrompt,
       responseSchema: {
@@ -3377,7 +3386,7 @@ export class WorkflowService {
       const registryInput = fullStoryCharacterRegistryInput(fullStory, profile);
       return this.modelCallCoordinator.runJson({
         client: settings.client,
-        request: { prompt: fullStoryCharacterRegistryPrompt(registryInput), model: settings.model, maxCompletionTokens: settings.maxCompletionTokens, ...(settings.thinkingLevel ? { thinkingLevel: settings.thinkingLevel } : {}), ...systemPromptOverride },
+        request: { prompt: fullStoryCharacterRegistryPrompt(registryInput, settings), model: settings.model, maxCompletionTokens: settings.maxCompletionTokens, ...(settings.thinkingLevel ? { thinkingLevel: settings.thinkingLevel } : {}), ...systemPromptOverride },
         provider: settings.provider || "", stage: "fullStoryCharacterRegistry",
         attemptObserver: observeFullStoryAttempt,
         maxProviderCalls: 1, shouldRetry: () => false,

@@ -25,6 +25,7 @@ export function buildCharacterReferenceImagePrompt({
   count = 1,
   // 不传时按「已上传参考图」处理，与改动前逐字相同；调用方都应显式传入。
   withReferenceImage = true,
+  referenceMode = "content",
   artStyle = ""
 } = {}) {
   const appearance = String(
@@ -37,13 +38,22 @@ export function buildCharacterReferenceImagePrompt({
 
   const style = normalizeCharacterArtStyle(artStyle);
   const total = Number(count) || 1;
+  const styleOnly = Boolean(withReferenceImage) && referenceMode === "style";
+  const headLine = !withReferenceImage
+    ? "生成一张角色参考图。"
+    : styleOnly
+      ? "以所附参考图的视觉画风、渲染工艺、色彩质感与线条/光影处理为最高准则，生成一张角色参考图（严格保持参考图的三维无描边手绘材质渲染、厚涂、水彩或二维赛璐璐等具体渲染技法，不要照抄参考图中的原有角色或背景物件，角色身份与服装特征按下方外观设定绘制，画面不带文字或水印）。"
+      : "参考我上传的这张图片，生成一张角色参考图。";
+  const styleLine = styleOnly
+    ? "画风强制对齐：严格保持与所附参考图完全一致的渲染技法、着色层次、边缘线条处理与色彩饱和度质感。"
+    : (style ? `画风：${style}` : "");
 
   return [
-    withReferenceImage ? "参考我上传的这张图片，生成一张角色参考图。" : "生成一张角色参考图。",
+    headLine,
     `角色外观：${appearance}`,
     REFERENCE_SHEET_POSE,
     REFERENCE_SHEET_BACKGROUND,
-    style ? `画风：${style}` : "",
+    styleLine,
     REFERENCE_SHEET_FRAMING,
     total > 1
       ? `本次需要输出 ${total} 张候选图，每张都保持同一个角色设定，但姿态和细节可以轻微变化。`

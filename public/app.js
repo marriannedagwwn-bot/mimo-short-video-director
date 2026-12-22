@@ -18,11 +18,14 @@ import {
   promptImageRoles,
   promptImagesDigest,
   promptReferencesDigest,
+  samePromptAudios,
   samePromptImages,
   samePromptVideos
 } from "./shot-prompt-images.js";
 import { inspectReferenceVideo } from "./canvas-reference-video.js";
+import { inspectReferenceAudio, normalizeReferenceAudioDataUrl } from "./canvas-reference-audio.js";
 import { composedShotPrompt, shotNodeInputs } from "./storyboard-material-nodes.js";
+import { buildCanvasShotImagePrompt, normalizeImageReferenceMode } from "./canvas-shot-image-prompt.js";
 import { storyboardCanvasHtml, mountStoryboardCanvas } from "./storyboard-canvas.js";
 import { renderStoryboard } from "./storyboard-render.js";
 import { dotList, factSheet } from "./fact-sheet.js";
@@ -2100,7 +2103,7 @@ function durableTaskKindForEndpoint(endpoint) {
 }
 
 async function createDurableTask(kind, input) {
-  const stage = kind === "shotVideo" ? "shotVideo" : ["characterReferenceImages","locationReferenceImages","canvasCameraImage","canvasPanorama","tailDenoise"].includes(kind) ? "imageGeneration" : "";
+  const stage = kind === "shotVideo" ? "shotVideo" : ["characterReferenceImages","locationReferenceImages","canvasShotImage","canvasCameraImage","canvasPanorama","tailDenoise"].includes(kind) ? "imageGeneration" : "";
   const stageProvider = stage ? (input.modelOverrides?.[stage]?.provider || effectiveStageSetting(stage).provider) : "";
   if (stageProvider === "Lovart" || stageProvider === "Dreamina") {
     if (!state.providers[stageProvider]?.configured) {
@@ -4967,7 +4970,7 @@ function renderStoryboardCanvasPage(data, variantId) {
         shotVideoResolutionState().selected, formatShotDurationSeconds(shotFrameContext(id)?.shot),
         elements.shotVideoCount.value + " 条"].filter(Boolean);
       const descriptors = allReferenceAssetDescriptors(id);
-      let videoNumber = 0;
+      let videoNumber = 0, audioNumber = 0;
       return {
         settings: settingTags.join(" · "),
         settingTags,
@@ -4975,8 +4978,13 @@ function renderStoryboardCanvasPage(data, variantId) {
           ? [promptImageRoles[asset.imageRole], asset.subjectName, asset.name].filter(Boolean).join(" · ") : asset.name),
         assetItems: descriptors.map(asset => {
           const isAudio = asset.mediaType === "audio";
+          const audioIdx = isAudio ? ++audioNumber : 0;
           const roleLabel = asset.mediaType === "video" ? `视频${++videoNumber}` : isAudio
-            ? (asset.source === "dialogue_drive_audio" ? "对白驱动" : "音色")
+            ? (asset.source === "dialogue_drive_audio"
+              ? "对白驱动"
+              : (asset.source === "character_audio_reference" || asset.audioRole === "character" || asset.slotType === "角色音色")
+                ? `音色${audioIdx}`
+                : `音频${audioIdx}`)
             : (asset.imageRole ? (promptImageRoles[asset.imageRole] || "参考图").replace(/参考$/u, "") : "素材");
           const roleKind = isAudio ? "audio" : (asset.imageRole === "scene" || asset.imageRole === "location" ? "scene" : asset.imageRole === "tail_frame" ? "frame" : "character");
           const subjectName = String(asset.subjectName || asset.sourceCharacterName || asset.slotName || asset.name || "参考素材").trim();
@@ -5028,9 +5036,21 @@ function renderStoryboardCanvasPage(data, variantId) {
       nodeLocked: node => isMaterialNodeLocked(node, variantId),
       nodeInputs: id => shotNodeInputs(materialView.nodes,id),
       referenceVideos: (uploads, connected) => uniqueReferenceAssets([...uploads.filter(a => a.mediaType === "video"), ...connected]),
+      referenceAudios: (targetShotId) => {
+        const allAudios = allReferenceAssetDescriptors(targetShotId).filter(a => a.mediaType === "audio" && a.dataUrl);
+        const result = [];
+        allAudios.forEach((asset, idx) => {
+          if (!isUserReferenceAudioAsset(asset)) return;
+          result.push({ ...asset, audioIndex: idx + 1 });
+        });
+        return result;
+      },
       removeVideo: removeShotVideoReferenceAsset,
       videoOrderChanged: id => ensureCanvasToasts().show({
         key:"video-order:" + id, tone:"warn", message:`${id} · 参考视频已变动，请核对提示词中的 @视频 编号。`
+      }),
+      audioOrderChanged: id => ensureCanvasToasts().show({
+        key:"audio-order:" + id, tone:"warn", message:`${id} · 参考音频顺序已变动，请核对提示词中的 @音频 编号或重新起草。`
       }),
       inputsChanged: kind => {
         if (canvasView !== materialView || !storyboardCanvas) return;
@@ -5084,11 +5104,13 @@ function renderStoryboardCanvasPage(data, variantId) {
         return {...asset, dataUrl, width, height};
       },
       readVideo: readCanvasReferenceVideo,
+      readAudio: readCanvasReferenceAudio,
       checkPastedReferences(shotId, assets) {
         const media = assets.filter(a => a.mediaType !== "text");
         if (!media.length) return;
         const existing = allReferenceAssetDescriptors(shotId);
         checkNewReferenceVideos(existing.filter(a => a.mediaType === "video"), media.filter(a => a.mediaType === "video"));
+        checkNewReferenceAudios(existing.filter(a => a.mediaType === "audio"), media.filter(a => a.mediaType === "audio"));
         const issue = validateAllReferenceAssetDescriptors([...existing, ...media]);
         if (issue) throw Error(issue);
       },
@@ -5290,16 +5312,40 @@ function canvasImageTools(plan, variantId) {
       image:planLocationReferences(plan).find(r=>r.locationName === location.name)?.referenceImageDataUrl}))
   ];
   const libTvSizes = new Map();
-  function parameters(node, load = false) {
-    const ref = node.slot || choices[node.choice || 0];
+  function resolveCanvasNodeSubject(node) {
+    if (node?.slot) return node.slot;
+    if (node?.choice === "shot" || (node?.choice === undefined && plan.shotPlan.some(s => s.shotId === node?.home))) {
+      return { type: "镜头", shotId: node.home, name: node.home };
+    }
+    return choices[node?.choice || 0] || null;
+  }
+  function nodeHasUpstreamImage(node) {
+    const map = canvasView?.nodes;
+    if (!map || !node || node.removed || node.type !== "image") return false;
+    for (const peer of map.values()) {
+      if (peer.removed || peer.type !== "image" || peer.id === node.id) continue;
+      if (peer.imageTargets?.has(node.id)) return true;
+    }
+    return false;
+  }
+  function nodeUsesReferenceImage(node, ref = resolveCanvasNodeSubject(node)) {
+    if (nodeHasUpstreamImage(node)) return true;
+    return ref?.type === "角色" && Boolean(node?.asset?.dataUrl || node?.slotImage);
+  }
+  function parameters(node, load = false, meta = null) {
+    const ref = meta?.subject || resolveCanvasNodeSubject(node);
     const { provider, model } = imageGenerationSetting();
     const defaults = state.providers?.[provider] || {};
-    const location = ref?.type === "场景";
-    const pixels = location ? locationImageSize(plan.productionStrategy?.targetAspectRatio) : defaults.roleImageSize || "1728x2304";
+    const framed = ref?.type === "场景" || ref?.type === "镜头";
+    const pixels = framed
+      ? (locationImageSize(plan.productionStrategy?.targetAspectRatio) || "2560x1440")
+      : defaults.roleImageSize || "1728x2304";
     const settings = node.imageParameters || {};
     const baseRatio = geminiImageAspectRatioFromSize(pixels);
     const ratio = isMediaOutputAspectRatio(settings.ratio) ? settings.ratio : baseRatio;
-    const reference = !location && Boolean(node.asset?.dataUrl || node.slotImage);
+    const reference = meta && typeof meta.hasReferenceImage === "boolean"
+      ? meta.hasReferenceImage
+      : nodeUsesReferenceImage(node, ref);
     const key = new URLSearchParams({model, reference:reference ? "1" : "0"}).toString();
     if (provider === "LibTV" && (load || settings.ratio || settings.size) && !libTvSizes.has(key)) {
       libTvSizes.set(key, {pending:true});
@@ -5342,6 +5388,7 @@ function canvasImageTools(plan, variantId) {
   }
   return {
     choices,
+    supportsShotSubject: true,
     viewAspectRatio: () => canvasVideoRatio(plan),
     loadCameraSource(node, url) {
       const target = `canvasPanorama:${variantId}:${node.id}`;
@@ -5362,6 +5409,29 @@ function canvasImageTools(plan, variantId) {
         variantId,revision:scope.planRevision,nodeId:source.id,shotId,sourceKey,requests,sheets,sourceKind:source.asset?.projection === "equirectangular" ? "panorama" : "image"}));
       assertPlanProductionContextCurrent(scope);
       return result;
+    },
+    async adaptPrompt(node, { subject, sourceNode, imageUrl, referenceMode, count }) {
+      const scope = currentPlanProductionContext(variantId);
+      const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(imageUrl));
+      const sourceKey = Array.from(new Uint8Array(hash), v => v.toString(16).padStart(2, "0")).join("");
+      await canvasView.writer?.flush();
+      const result = await canvasRequest("adapt-image-prompt", withModelOverrides({
+        projectId: scope.projectId,
+        runId: scope.runId,
+        variantId,
+        revision: scope.planRevision,
+        targetNodeId: node.id,
+        sourceNodeId: sourceNode.id,
+        sourceKey,
+        subjectType: subject.type,
+        subjectName: subject.name || "",
+        ...(subject.type === "角色" && Number.isInteger(subject.index) ? { roleIndex: subject.index } : {}),
+        shotId: subject.shotId || node.home,
+        referenceMode,
+        count
+      }));
+      assertPlanProductionContextCurrent(scope);
+      return result.prompt;
     },
     redrawModel:imageGenerationSetting,
     async redrawCamera({nodeId, shotId, asset, requirement, ratio, setting}) {
@@ -5411,30 +5481,35 @@ function canvasImageTools(plan, variantId) {
     billingSpec(node) {
       const { provider, model } = imageGenerationSetting();
       if (provider !== "LibTV") return null;
-      const p = parameters(node);
-      const ref = node.slot || choices[node.choice || 0];
-      return {type:"image",model,ratio:p.groups[0].value,resolution:p.size,count:p.count,
-        reference:ref?.type === "角色" && Boolean(node.asset?.dataUrl || node.slotImage)};
+      const ref = resolveCanvasNodeSubject(node);
+      const reference = nodeUsesReferenceImage(node, ref);
+      const p = parameters(node, false, { subject: ref, hasReferenceImage: reference });
+      return {type:"image",model,ratio:p.groups[0].value,resolution:p.size,count:p.count,reference};
     },
     task(node) {
       const panoramaTarget = `canvasPanorama:${variantId}:${node.id}`;
       const task = state.taskSnapshots[node.imageTaskId] || (node.custom && !node.asset && !node.error
         ? latestTaskForTarget(state.taskSnapshots,{kinds:["canvasPanorama"],artifactId:panoramaTarget}) : null);
       if (!task) return null;
-      const ref = node.slot || choices[node.choice || 0];
+      const planRevision = state.production.artifacts[animationPlanArtifactId(variantId)]?.revision;
+      if (!task.frozenDependencies?.some(d => d.artifactId === animationPlanArtifactId(variantId) && d.revision === planRevision)) return null;
+      if (task.kind === "canvasShotImage") {
+        if (!task.targetArtifactIds?.some(id => id.startsWith(`canvasShotImage:${variantId}:`))) return null;
+        return {task,active:isActiveTask(task)};
+      }
+      const ref = resolveCanvasNodeSubject(node);
       const subject = choices.find(r => r.type === ref?.type && r.name === ref.name);
       if (!subject && task.kind !== "canvasPanorama") return null;
       const target = task.kind === "canvasPanorama" ? panoramaTarget : `${subject.type === "角色" ? "characterImages" : "locationImages"}:${variantId}:${subject.index}`;
-      const planRevision = state.production.artifacts[animationPlanArtifactId(variantId)]?.revision;
-      if (!task.targetArtifactIds?.includes(target) || !task.frozenDependencies?.some(d => d.artifactId === animationPlanArtifactId(variantId) && d.revision === planRevision)) return null;
+      if (!task.targetArtifactIds?.includes(target)) return null;
       return {task,active:isActiveTask(task)};
     },
     modelButtonContent: () => canvasModelButtonContent("imageGeneration", imageGenerationSetting()),
     chooseModel: (trigger, onSelect) => openCanvasMediaModels("imageGeneration", trigger, onSelect),
     async pickFromLibrary(node) {
-      const ref = node?.slot || choices[node?.choice || 0];
+      const ref = resolveCanvasNodeSubject(node);
       const preferredKind = ref?.type === "角色" ? "character" : ref?.type === "场景" ? "setting" : "";
-      const matchName = ref?.name || "";
+      const matchName = ref?.type === "镜头" ? "" : (ref?.name || "");
       const picked = await pickImageFromSeriesLibrary({ matchName, preferredKind });
       if (!picked) return null;
       return {
@@ -5444,44 +5519,105 @@ function canvasImageTools(plan, variantId) {
         dataUrl: picked.dataUrl
       };
     },
-    prompt(ref, referenceImage, count = 1) {
-      if (ref.type === "角色") return buildCharacterReferenceImagePrompt({
+    prompt(ref, referenceImage, count = 1, referenceMode = "style") {
+      if (ref?.type === "镜头") {
+        const shot = plan.shotPlan.find(row => row.shotId === (ref.shotId || ref.name));
+        return shot ? buildCanvasShotImagePrompt({
+          plan,
+          shot,
+          count,
+          withReferenceImage: Boolean(referenceImage),
+          referenceMode: normalizeImageReferenceMode(referenceMode)
+        }) : "";
+      }
+      if (ref?.type === "角色") return buildCharacterReferenceImagePrompt({
         characterReference: plan.characterReferencePrompts[ref.index], count,
-        withReferenceImage: Boolean(referenceImage), artStyle: plan.productionStrategy.artStyle
+        withReferenceImage: Boolean(referenceImage),
+        referenceMode: referenceMode === "style" ? "style" : "content",
+        artStyle: plan.productionStrategy.artStyle
       });
-      const location = plan.visualDesign.locations.find(row=>row.name===ref.name);
-      return location ? buildLocationReferenceImagePrompt({location, characterNames:plan.productionStrategy.characterNames,
-        props: plan.visualDesign?.props, artStyle:plan.productionStrategy.artStyle,count}) : "";
+      const location = plan.visualDesign.locations.find(row=>row.name===ref?.name);
+      return location ? buildLocationReferenceImagePrompt({
+        location,
+        characterNames:plan.productionStrategy.characterNames,
+        props: plan.visualDesign?.props,
+        artStyle:plan.productionStrategy.artStyle,
+        count,
+        withReferenceImage: Boolean(referenceImage),
+        referenceMode: normalizeImageReferenceMode(referenceMode)
+      }) : "";
     },
-    async generate(ref, prompt, referenceImage, referenceName, node, onCreated) {
-      const { count, size, outputAspectRatio, supported } = parameters(node);
+    async generate(ref, prompt, referenceImage, referenceName, node, onCreated, referenceMode = "style") {
+      const { count, size, outputAspectRatio, supported } = parameters(node, false, {
+        subject: ref,
+        hasReferenceImage: Boolean(referenceImage)
+      });
       if (!supported) throw new Error("当前模型或模式不支持此画幅，请调整画幅或模型。");
       const productionContext = currentPlanProductionContext(variantId);
-      const subject = choices.find(r=>r.type === ref.type && r.name === ref.name);
-      if (!subject) throw new Error("当前分镜中没有这个生图对象。");
-      const role = ref.type === "角色";
-      const input = role ? characterImageTaskInput({variant:selectedVariant(),roleIndex:subject.index,
-        item:plan.characterReferencePrompts[subject.index],count,prompt,productionContext,
-        referenceImageDataUrl:referenceImage, referenceImageName:referenceName}) :
-        {variantId,locationIndex:subject.index,count,prompt,productionContext};
+      const isShot = ref?.type === "镜头";
+      const subject = isShot ? null : choices.find(r=>r.type === ref.type && r.name === ref.name);
+      if (!isShot && !subject) throw new Error("当前分镜中没有这个生图对象。");
+      const role = ref?.type === "角色";
+      const normalizedMode = normalizeImageReferenceMode(referenceMode);
+      let kind;
+      let input;
+      if (isShot) {
+        const targetShotId = ref.shotId || node.home;
+        kind = "canvasShotImage";
+        input = {
+          variantId,
+          shotId: targetShotId,
+          nodeId: node.id,
+          count,
+          prompt,
+          ...(referenceImage ? { referenceImageDataUrl: referenceImage, referenceMode: normalizedMode } : {}),
+          productionContext
+        };
+      } else if (role) {
+        kind = "characterReferenceImages";
+        input = {
+          ...characterImageTaskInput({
+            variant: selectedVariant(),
+            roleIndex: subject.index,
+            item: plan.characterReferencePrompts[subject.index],
+            count,
+            prompt,
+            productionContext,
+            referenceImageDataUrl: referenceImage,
+            referenceImageName: referenceName
+          }),
+          ...(referenceImage ? { referenceMode: referenceMode === "style" ? "style" : "content" } : {})
+        };
+      } else {
+        kind = "locationReferenceImages";
+        input = {
+          variantId,
+          locationIndex: subject.index,
+          count,
+          prompt,
+          ...(referenceImage ? { referenceImageDataUrl: referenceImage, referenceMode: normalizedMode } : {}),
+          productionContext
+        };
+      }
       if (size) input.imageSize = size;
       if (outputAspectRatio) input.outputAspectRatio = outputAspectRatio;
       if (imageGenerationSetting().provider === "LibTV") {
         await canvasBilling.verify(node.id, "image", count);
         assertPlanProductionContextCurrent(productionContext);
       }
-      const created = await createDurableTask(role ? "characterReferenceImages" : "locationReferenceImages",withModelOverrides(input));
+      const created = await createDurableTask(kind, withModelOverrides(input));
       assertPlanProductionContextCurrent(productionContext);
       onCreated(created.task.taskId);
       const toastKey = "node-image:" + node.id;
+      const displayLabel = isShot ? `${ref.shotId || node.home} 镜头画面` : ref.name;
       try {
         const task = await waitForDurableTask(created.task);
         assertPlanProductionContextCurrent(productionContext);
         const images = imageResult(task);
-        ensureCanvasToasts().show({ key: toastKey, tone: "ready", message: `「${ref.name}」图片已生成` });
+        ensureCanvasToasts().show({ key: toastKey, tone: "ready", message: `「${displayLabel}」图片已生成` });
         return images;
       } catch (error) {
-        ensureCanvasToasts().show({ key: toastKey, tone: "error", message: `「${ref.name}」${error?.message || "生图失败"}` });
+        ensureCanvasToasts().show({ key: toastKey, tone: "error", message: `「${displayLabel}」${error?.message || "生图失败"}` });
         throw error;
       } finally {
         if (imageGenerationSetting().provider === "LibTV") void canvasBilling?.refresh(true);
@@ -6758,14 +6894,55 @@ function currentPromptVideos(context) {
     }));
 }
 
+function isUserReferenceAudioAsset(asset) {
+  return Boolean(
+    asset
+    && asset.mediaType === "audio"
+    && asset.dataUrl
+    && asset.source !== "character_audio_reference"
+    && asset.source !== "dialogue_drive_audio"
+    && asset.audioRole !== "character"
+    && asset.slotType !== "角色音色"
+  );
+}
+
+function currentPromptAudios(context) {
+  const shotId = context?.shot?.shotId;
+  if (!shotId) return [];
+  const formState = state.shotVideoGeneration.open && state.shotVideoGeneration.shotId === shotId
+    ? state.shotVideoGeneration
+    : { referenceAssets: [] };
+  const allAudios = allReferenceAssetDescriptors(shotId, formState)
+    .filter(asset => asset.mediaType === "audio" && asset.dataUrl);
+  const shotDialogues = (context.shot?.beats || []).flatMap(b => b.dialogue || []);
+  const result = [];
+  allAudios.forEach((asset, idx) => {
+    if (!isUserReferenceAudioAsset(asset)) return;
+    const rd = asset.replacesDialogue;
+    const validReplace = rd && shotDialogues.some(d => d.speaker === rd.speaker && d.text === rd.text)
+      ? { speaker: rd.speaker, text: rd.text }
+      : undefined;
+    result.push({
+      index: idx + 1,
+      dataUrl: asset.dataUrl,
+      name: String(asset.name || "参考音频").slice(0, 160),
+      durationSeconds: Number(asset.durationSeconds) || 0,
+      ...(asset.audioNote ? { note: String(asset.audioNote).slice(0, 240) } : {}),
+      ...(validReplace ? { replacesDialogue: validReplace } : {})
+    });
+  });
+  return result;
+}
+
 function cachedStoryboardPrompt(context, digest) {
   if (storyboardCanvas && digest === undefined) {
     const images = currentPromptImages(context);
     const videos = currentPromptVideos(context);
+    const audios = currentPromptAudios(context);
     const verified = canvasView?.promptImageSnapshots?.get(context.shot.shotId);
-    digest = (!images.length && !videos.length)
+    digest = (!images.length && !videos.length && !audios.length)
       ? ""
-      : (samePromptImages(verified?.images, images) && samePromptVideos(verified?.videos, videos))
+      : (samePromptImages(verified?.images, images) && samePromptVideos(verified?.videos, videos) && samePromptAudios(verified?.audios, audios))
         ? verified.digest
         : null;
   }
@@ -6786,11 +6963,13 @@ async function requestStoryboardShotPrompt(context, regenerate = false) {
   if (storyboardCanvas?.imagePending(shotId)) throw Error("本镜连接的图片正在准备，请等图片就绪后再起草。");
   const images = currentPromptImages(context);
   const videos = currentPromptVideos(context);
+  const audios = currentPromptAudios(context);
   const assertInputsCurrent = () => {
     assertPlanProductionContextCurrent(productionContext);
     if (key !== currentStoryboardPromptKey(context)
       || !samePromptImages(images, currentPromptImages(context))
-      || !samePromptVideos(videos, currentPromptVideos(context))) {
+      || !samePromptVideos(videos, currentPromptVideos(context))
+      || !samePromptAudios(audios, currentPromptAudios(context))) {
       throw Error("本镜的参考素材或模型设置已变化，请按当前连线重新起草。");
     }
   };
@@ -6798,13 +6977,14 @@ async function requestStoryboardShotPrompt(context, regenerate = false) {
   const pending = (async () => {
     const referenceImages = images.length ? await preparePromptImages(images) : [];
     const referenceVideos = videos.length ? await preparePromptVideos(videos) : [];
-    const digest = referenceVideos.length
-      ? await promptReferencesDigest(referenceImages, referenceVideos)
+    const referenceAudios = audios;
+    const digest = (referenceVideos.length || referenceAudios.length)
+      ? await promptReferencesDigest(referenceImages, referenceVideos, referenceAudios)
       : (referenceImages.length ? await promptImagesDigest(referenceImages) : "");
     assertInputsCurrent();
     if (canvasView && storyboardCanvas) {
       canvasView.promptImageSnapshots ||= new Map();
-      canvasView.promptImageSnapshots.set(shotId, { images, videos, digest });
+      canvasView.promptImageSnapshots.set(shotId, { images, videos, audios, digest });
     }
     const cached = !regenerate && cachedStoryboardPrompt(context,digest);
     if (cached) return cached;
@@ -6813,6 +6993,7 @@ async function requestStoryboardShotPrompt(context, regenerate = false) {
       variantId: context.variant.id, shotId: context.shot.shotId, productionContext,
       ...(referenceImages.length ? {referenceImages} : {}),
       ...(referenceVideos.length ? {referenceVideos} : {}),
+      ...(referenceAudios.length ? {referenceAudios} : {}),
       ...(enableFinalReview ? { enableFinalReview: true } : {}),
       videoProvider: target.provider, videoModel: target.model
     }));
@@ -6960,6 +7141,7 @@ async function runManualShotPromptReview() {
   const target = shotPromptTarget(shotVideoSetting());
   const images = currentPromptImages(context);
   const videos = currentPromptVideos(context);
+  const audios = currentPromptAudios(context);
   const controller = new AbortController();
   activeShotPromptReviewController = controller;
   activeShotPromptReviewShotId = shotId;
@@ -6967,10 +7149,11 @@ async function runManualShotPromptReview() {
   $("#regenerateShotVideoPrompt").disabled = true;
   renderShotPromptFinalReviewPanel();
   storyboardCanvas?.syncPromptReader?.();
-  setShotVideoStatus(videos.length ? "AI 正在对照当前参考图与参考视频终审本镜提示词…" : "AI 正在对照当前参考图终审本镜提示词…", "active", { shotId });
+  setShotVideoStatus((videos.length || audios.length) ? "AI 正在对照当前参考素材终审本镜提示词…" : "AI 正在对照当前参考图终审本镜提示词…", "active", { shotId });
   try {
     const referenceImages = images.length ? await preparePromptImages(images) : [];
     const referenceVideos = videos.length ? await preparePromptVideos(videos) : [];
+    const referenceAudios = audios;
     if (controller.signal.aborted) throw Object.assign(new Error("已停止本镜提示词终审。"), { name: "AbortError" });
     const result = await api("/api/shot-video-prompt/review", {
       variantId,
@@ -6979,6 +7162,7 @@ async function runManualShotPromptReview() {
       draftPrompt,
       ...(referenceImages.length ? { referenceImages } : {}),
       ...(referenceVideos.length ? { referenceVideos } : {}),
+      ...(referenceAudios.length ? { referenceAudios } : {}),
       videoProvider: target.provider,
       videoModel: target.model
     }, { signal: controller.signal });
@@ -7525,11 +7709,11 @@ function allReferenceAssetDescriptors(shotId, formState = state.shotVideoGenerat
   const context = shotFrameContext(shotId);
   if (!context) return [];
   const referenceAssets = Array.isArray(formState?.referenceAssets) ? formState.referenceAssets : [];
-  const {images,videos,omitted} = shotNodeInputs(storyboardCanvas && canvasView?.nodes, shotId);
+  const {images,videos,audios = [],omitted} = shotNodeInputs(storyboardCanvas && canvasView?.nodes, shotId);
   const matches = (type,name,slot) => slot.type === type && slot.name === name;
   const excluded = (type,name) => omitted.some(slot=>matches(type,name,slot));
   const uploads = [...referenceAssets.filter(a=> !excluded(a.slotType,a.slotName)
-    && !images.some(i=>i.slotType && i.slotType === a.slotType && i.slotName === a.slotName)), ...images, ...videos];
+    && !images.some(i=>i.slotType && i.slotType === a.slotType && i.slotName === a.slotName)), ...images, ...videos, ...audios];
   const hasReplacement = (type, name) => excluded(type,name) || uploads.some(a => a.slotType === type && a.slotName === name);
   const assets = [];
   const h3Provider = supportsH3Dialogue(formState?.videoSetting || shotVideoSetting());
@@ -7680,9 +7864,40 @@ async function readCanvasReferenceVideo(file) {
     dataUrl:await readFileAsDataUrl(file)};
 }
 
+async function readCanvasReferenceAudio(file, targetNode = null) {
+  const limits = currentShotReferenceLimits();
+  const metadata = await inspectReferenceAudio(file, limits);
+  const rawDataUrl = await readFileAsDataUrl(file);
+  const dataUrl = normalizeReferenceAudioDataUrl(rawDataUrl, metadata.mimeType);
+  const asset = {
+    mediaType: "audio",
+    name: file.name,
+    sizeBytes: file.size,
+    durationSeconds: metadata.durationSeconds,
+    mimeType: metadata.mimeType,
+    source: "upload",
+    dataUrl
+  };
+  if (targetNode?.targets?.size) {
+    for (const linkedShotId of targetNode.targets) {
+      const existing = allReferenceAssetDescriptors(linkedShotId).filter(item => item.id !== targetNode.id);
+      checkNewReferenceAudios(existing.filter(item => item.mediaType === "audio"), [asset]);
+      const issue = validateAllReferenceAssetDescriptors([...existing, asset]);
+      if (issue && !/至少需要一张图片或一段视频/u.test(issue)) throw new Error(issue);
+    }
+  }
+  return asset;
+}
+
 function checkNewReferenceVideos(previous, added) {
   if (added.length && uniqueReferenceAssets([...previous, ...added]).length !== previous.length + added.length) {
     throw new Error("本镜已引用同一段视频，请勿重复添加。");
+  }
+}
+
+function checkNewReferenceAudios(previous, added) {
+  if (added.length && uniqueReferenceAssets([...previous, ...added]).length !== previous.length + added.length) {
+    throw new Error("本镜已引用同一段音频，请勿重复添加。");
   }
 }
 
@@ -7696,9 +7911,15 @@ async function addShotVideoReferenceFiles(files, slot = null) {
   try {
     const added = [];
     const nodeVideos = [];
-    const maxVideos = resolveAllReferenceLimits(currentShotReferenceLimits()).maxVideos;
+    const nodeAudios = [];
+    const resolvedLimits = resolveAllReferenceLimits(currentShotReferenceLimits());
+    const maxVideos = resolvedLimits.maxVideos;
+    const maxAudios = resolvedLimits.maxAudios;
     if (canvas && files.filter(file => referenceFileMediaType(file) === "video").length > maxVideos) {
       throw new Error(maxVideos === 0 ? "所选模型不支持参考视频，请切换模型后再添加。" : `全能参考视频最多 ${maxVideos} 段。`);
+    }
+    if (canvas && !slot && files.filter(file => referenceFileMediaType(file) === "audio").length > maxAudios) {
+      throw new Error(maxAudios === 0 ? "所选模型不支持参考音频，请切换模型后再添加。" : `全能参考音频最多 ${maxAudios} 段。`);
     }
     for (const file of files) {
       const mediaType = referenceFileMediaType(file);
@@ -7708,6 +7929,12 @@ async function addShotVideoReferenceFiles(files, slot = null) {
         const video = await readCanvasReferenceVideo(file);
         if (!current()) return;
         nodeVideos.push(video);
+        continue;
+      }
+      if (canvas && mediaType === "audio" && !slot) {
+        const audio = await readCanvasReferenceAudio(file);
+        if (!current()) return;
+        nodeAudios.push(audio);
         continue;
       }
       const durationSeconds = mediaType === "image" ? 0 : await browserMediaDuration(file, mediaType);
@@ -7725,14 +7952,23 @@ async function addShotVideoReferenceFiles(files, slot = null) {
     if (!current() || state.shotVideoGeneration.running || isShotVideoRunning(shotId)) return;
     const existing = state.shotVideoGeneration.referenceAssets.filter(a => !slot || a.slotType !== slot.type || a.slotName !== slot.name);
     const candidateAssets = [...existing, ...added];
-    const linkedVideos = canvas ? shotNodeInputs(canvasView.nodes, shotId).videos : [];
-    const prevVideos = uniqueReferenceAssets([...candidateAssets.filter(a => a.mediaType === "video"), ...linkedVideos]);
+    const linkedInputs = canvas ? shotNodeInputs(canvasView.nodes, shotId) : { videos: [], audios: [] };
+    const prevVideos = uniqueReferenceAssets([...candidateAssets.filter(a => a.mediaType === "video"), ...linkedInputs.videos]);
+    const prevAudios = uniqueReferenceAssets([...allReferenceAssetDescriptors(shotId).filter(a => a.mediaType === "audio")]);
     checkNewReferenceVideos(prevVideos, nodeVideos);
-    const issue = validateAllReferenceAssetDescriptors([...candidateAssets.filter(a => a.mediaType !== "video"), ...prevVideos, ...nodeVideos]);
+    checkNewReferenceAudios(prevAudios, nodeAudios);
+    const issue = validateAllReferenceAssetDescriptors([
+      ...candidateAssets.filter(a => a.mediaType !== "video" && a.mediaType !== "audio"),
+      ...prevVideos,
+      ...nodeVideos,
+      ...prevAudios,
+      ...nodeAudios
+    ]);
     if (issue && !/至少需要一张图片或一段视频/u.test(issue)) throw new Error(issue);
     state.shotVideoGeneration.referenceAssets = candidateAssets;
-    if (nodeVideos.length) {
-      canvas.insertReferenceVideos(shotId, nodeVideos);
+    if (nodeVideos.length || nodeAudios.length) {
+      if (nodeVideos.length) canvas.insertReferenceVideos(shotId, nodeVideos);
+      if (nodeAudios.length) canvas.insertReferenceAudios(shotId, nodeAudios);
       return; // The node mutation refreshes the preview and saves the draft.
     }
     if (slot && storyboardCanvas) {
@@ -9345,7 +9581,7 @@ function updateTaskSnapshot(task, { render = true } = {}) {
     void canvasAccount?.refresh();
   }
   applyTaskMediaStatus(task, { render });
-  if (render && ["shotVideoPrompt","characterReferenceImages","locationReferenceImages","canvasPanorama"].includes(task.kind)) storyboardCanvas?.refreshJobs();
+  if (render && ["shotVideoPrompt","characterReferenceImages","locationReferenceImages","canvasShotImage","canvasPanorama"].includes(task.kind)) storyboardCanvas?.refreshJobs();
   if (render) {
     syncDirectorTaskStatus();
     syncStoryTaskStatus();

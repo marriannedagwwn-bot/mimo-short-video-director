@@ -40,11 +40,23 @@ function validateDraft(draft, shots) {
       || !number(draft.scale) || draft.scale <= 0 || draft.scale > 8 || !Array.isArray(draft.nodes)
       || !Array.isArray(draft.offsets) || !Array.isArray(draft.prompts)) fail("画布草稿格式无效。");
   const ids = new Set();
+  const nodeById = new Map();
   for (const n of draft.nodes) {
     if (!n || typeof n.id !== "string" || !n.id || ids.has(n.id) || !shots.has(n.home)
-        || !["text","image","referenceVideo"].includes(n.type) || typeof n.text !== "string" || typeof n.label !== "string"
+        || !["text","image","referenceVideo","referenceAudio"].includes(n.type) || typeof n.text !== "string" || typeof n.label !== "string"
         || !Array.isArray(n.targets) || n.targets.some(id => !shots.has(id))
         || ![n.dx ?? 0,n.dy ?? 0].every(number)) fail("节点或连线无效。");
+    if (n.imageReferenceMode !== undefined && !["style", "content"].includes(n.imageReferenceMode)) {
+      fail("图片参考模式无效。");
+    }
+    if (n.imageTargets !== undefined) {
+      if (!Array.isArray(n.imageTargets) || n.imageTargets.some(id => typeof id !== "string" || !id)) {
+        fail("图片节点连线无效。");
+      }
+      if (n.imageTargets.length > 0 && (n.type !== "image" || n.removed === true)) {
+        fail("只有有效图片节点可以连接到其他图片节点。");
+      }
+    }
     if (n.type === "referenceVideo") {
       const a = n.asset;
       if (n.custom !== true || a?.mediaType !== "video" || a.source !== "upload"
@@ -53,7 +65,57 @@ function validateDraft(draft, shots) {
         fail("参考视频缺少原片、封面、尺寸或时长。");
       }
     }
+    if (n.type === "referenceAudio") {
+      if (n.custom !== true) fail("参考音频节点必须为自定义节点。");
+      const a = n.asset;
+      if (a !== undefined && a !== null) {
+        if (a?.mediaType !== "audio" || a.source !== "upload"
+            || !hashPattern.test(a.dataUrl?.canvasMedia)
+            || ![a.durationSeconds, a.sizeBytes].every(v => number(v) && v > 0)) {
+          fail("参考音频缺少原音频、文件大小或时长。");
+        }
+      }
+      if (n.replacesDialogue !== undefined && n.replacesDialogue !== null) {
+        const rd = n.replacesDialogue;
+        if (!rd || typeof rd !== "object" || typeof rd.shotId !== "string" || !shots.has(rd.shotId)
+            || typeof rd.speaker !== "string" || !rd.speaker.trim() || rd.speaker.length > 80
+            || typeof rd.text !== "string" || !rd.text.trim() || rd.text.length > 400) {
+          fail("参考音频绑定的替换台词格式无效。");
+        }
+      }
+    }
+    if (n.type !== "referenceAudio" && n.replacesDialogue !== undefined) {
+      fail("只有参考音频节点可以绑定替换台词。");
+    }
     ids.add(n.id);
+    nodeById.set(n.id, n);
+  }
+  const incomingImageSource = new Map();
+  for (const n of draft.nodes) {
+    if (!Array.isArray(n.imageTargets) || !n.imageTargets.length) continue;
+    const seenTargets = new Set();
+    for (const targetId of n.imageTargets) {
+      if (seenTargets.has(targetId)) fail("图片节点连线包含重复目标。");
+      seenTargets.add(targetId);
+      const target = nodeById.get(targetId);
+      if (!target || target.type !== "image" || target.removed === true || targetId === n.id) {
+        fail("图片节点连线目标无效。");
+      }
+      if (incomingImageSource.has(targetId)) {
+        fail("每个目标图片节点最多只能连接一张上游参考图。");
+      }
+      incomingImageSource.set(targetId, n.id);
+    }
+  }
+  for (const startId of incomingImageSource.keys()) {
+    let cursor = incomingImageSource.get(startId);
+    let steps = 0;
+    while (cursor) {
+      if (cursor === startId || ++steps > incomingImageSource.size) {
+        fail("图片节点连线不能形成环路。");
+      }
+      cursor = incomingImageSource.get(cursor);
+    }
   }
   if (draft.groups !== undefined) {
     const grouped = new Set();
@@ -70,7 +132,7 @@ function validateDraft(draft, shots) {
       || draft.prompts.some(row => !Array.isArray(row) || typeof row[0] !== "string" || typeof row[1]?.text !== "string")) fail("镜头位置或提示词无效。");
 }
 
-export function createCanvasStore(store, workspaces, chooseCameras) {
+export function createCanvasStore(store, workspaces, chooseCameras, adaptImagePrompt) {
   async function list() {
     const canvases = [];
     for (const project of await directories(store.rootDir)) {
@@ -128,6 +190,41 @@ export function createCanvasStore(store, workspaces, chooseCameras) {
       await getPlan();
       await checkSource();
       return {choices};
+    }
+    if (action === "adapt-image-prompt") {
+      if (typeof adaptImagePrompt !== "function") fail("当前服务未启用参考图提示词改写。", 501);
+      const plan = await store.readArtifactContent(manifest, artifact);
+      const resolveConnectedSourceDataUrl = async () => {
+        const record = await readDraft(file);
+        if (record?.revision !== revision) fail("画布草稿已变化，请刷新后重试。", 409);
+        const target = record?.draft.nodes.find(node => node.id === input.targetNodeId
+          && node.type === "image" && !node.removed);
+        const source = target && record?.draft.nodes.find(node => node.id === input.sourceNodeId
+          && node.type === "image" && !node.removed
+          && Array.isArray(node.imageTargets) && node.imageTargets.includes(target.id));
+        if (!source) fail("参考图片连线已变化，请重新连接后再试。", 409);
+        const location = plan.locationReferences?.find(ref => source.id === JSON.stringify([source.home, "场景", ref.locationName]));
+        const character = plan.characterReferencePrompts?.find(ref => source.id === JSON.stringify([source.home, "角色", ref.characterName]));
+        const rawData = source.asset?.dataUrl || location?.referenceImageDataUrl || character?.referenceImageDataUrl;
+        let dataUrl = "";
+        let key = "";
+        if (typeof rawData === "string" && rawData.startsWith("data:image/")) {
+          dataUrl = rawData;
+          key = createHash("sha256").update(dataUrl).digest("hex");
+        } else if (rawData?.canvasMedia && hashPattern.test(rawData.canvasMedia)) {
+          key = rawData.canvasMedia;
+          dataUrl = await fs.readFile(mediaFile(key), "utf8");
+        }
+        if (!dataUrl || !hashPattern.test(input.sourceKey || "") || input.sourceKey !== key) {
+          fail("已连接的参考图片已变化，请稍后重试。", 409);
+        }
+        return dataUrl;
+      };
+      const referenceDataUrl = await resolveConnectedSourceDataUrl();
+      const prompt = await adaptImagePrompt(plan, input, referenceDataUrl);
+      await getPlan();
+      await resolveConnectedSourceDataUrl();
+      return {prompt};
     }
     if (action === "load") {
       const record = await readDraft(file);

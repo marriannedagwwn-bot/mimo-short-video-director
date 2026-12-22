@@ -161,3 +161,89 @@ test("WorkflowService.createDirectorPlanTopics：真实角色卡 + 跨班底调�
   assert.equal(fallbackOut.topics.length, 6, "Step 2 失败时不得丢弃 Step 1 成果");
   assert.equal(fallbackOut.topicReview?.enabled, false);
 });
+
+test("通用草稿精修（80→92分剧本医生）：跨班底 9.2 分原片标尺自动隔离同班底粘连、四维升维标尺与 What/How 权限解绑生效，且 slice_of_life 合法反例零误注入", async () => {
+  const {
+    DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT,
+    directorPlanDraftPrompt,
+    directorPlanDraftPolishPrompt
+  } = await import("../src/director-plan-prompts.js");
+  const { BUILTIN_STYLE_BIBLE_PRESETS } = await import("../src/director-plan-style-bibles.js");
+
+  // 系统提示词包含跨题型四维升维标尺与 What/How 权限解绑，且零特定单集食物/道具词锚定污染
+  assert.match(DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT, /80→92 分通用四维剧本医生诊断/u);
+  assert.match(DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT, /势能高度差 \/ 情绪斜率/u);
+  assert.match(DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT, /严禁未点破先呛声自曝戒备/u);
+  assert.match(DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT, /对手戏「去工具人捧哏化 \/ 专属刀法激活」/u);
+  assert.match(DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT, /静音画面自证 \/ 零长字乱码依赖/u);
+  assert.match(DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT, /1–2 秒假安全区 \/ 错频留白/u);
+  assert.match(DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT, /不可推翻的硬锁（What · 事件主权与红线）/u);
+  assert.match(DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT, /授权精修重构的演出层（How/u);
+  assert.doesNotMatch(DIRECTOR_PLAN_DRAFT_POLISH_SYSTEM_PROMPT, /泡芙|苦茶|面包|木槌|勺柄/u);
+
+  const comedyBible = { presetId: "comedy-contrast-45ep", title: BUILTIN_STYLE_BIBLE_PRESETS[0].title };
+
+  // 1. 原神剧组初稿精修 -> 自动注入星铁 9.2 分跨班底原片（零原神样片粘连）
+  const genshinPolishPrompt = directorPlanDraftPolishPrompt({
+    creatorContext: { fixedCharacter: "", vertical: "二次元Q版轻喜剧", aspectRatio: "16:9" },
+    planState: {
+      narrativeMode: "dramatic",
+      confirmed: [{ id: "D1", topic: "双人戏", statement: "茜特菈莉死撑批判审阅被瑞希套话反噬", source: "author" }],
+      delegated: [{ id: "G1", topic: "道具", scope: "写有大字批注的小说与抱枕" }],
+      lockedDialogue: ["奶奶我这是批判性审阅！"]
+    },
+    initialDraft: {
+      title: "茜特菈莉：奶奶我这是批判性审阅！",
+      storyText: "**1　内　客厅　日　（0–20 秒）**\n\n> 茜特菈莉：奶奶我这是批判性审阅！",
+      dialogueLines: [
+        { speaker: "茜特菈莉", line: "奶奶我这是批判性审阅！" },
+        { speaker: "梦见月瑞希", line: "八重堂刚出的新刊呢。" }
+      ]
+    },
+    styleBible: comedyBible
+  });
+  assert.match(genshinPolishPrompt, /9\.2 分跨班底原片演出标尺/u);
+  assert.match(genshinPolishPrompt, /老刃戏银狼/u);
+  assert.match(genshinPolishPrompt, /星宝：小姨醒醒，你该睡觉了/u);
+  assert.doesNotMatch(genshinPolishPrompt, /哥伦比娅：柠檬水怎么卖/u);
+  assert.match(genshinPolishPrompt, /事件主权 What 不可推翻；起手势能、视觉载体与非锁定对白 How 允许精修升维/u);
+
+  // 2. 星铁 / 原创班底初稿精修 -> 自动注入原神 9.2 分跨班底原片（零星铁样片粘连）
+  const originalCastPolishPrompt = directorPlanDraftPolishPrompt({
+    creatorContext: { fixedCharacter: "林叔，古板修表匠", vertical: "日常反差轻喜剧", aspectRatio: "16:9" },
+    planState: { narrativeMode: "dramatic", confirmed: [], delegated: [], lockedDialogue: [] },
+    initialDraft: {
+      title: "林叔：这表绝对一秒不差",
+      storyText: "**1　内　钟表铺　日　（0–20 秒）**\n\n> 林叔：这表绝对一秒不差。",
+      dialogueLines: [{ speaker: "林叔", line: "这表绝对一秒不差。" }]
+    },
+    styleBible: comedyBible
+  });
+  assert.match(originalCastPolishPrompt, /9\.2 分跨班底原片演出标尺/u);
+  assert.match(originalCastPolishPrompt, /哥伦比娅：柠檬水怎么卖/u);
+  assert.match(originalCastPolishPrompt, /析构万理的发条公主，有你的快递/u);
+  assert.doesNotMatch(originalCastPolishPrompt, /老刃戏银狼/u);
+
+  // 3. 合法反例：slice_of_life 温情写实生活流 -> 绝不注入喜剧 9.2 原片标尺与强反转规则
+  const quietSlicePrompt = directorPlanDraftPolishPrompt({
+    creatorContext: { fixedCharacter: "林叔，修表匠", vertical: "写实温情短片", characterArtStyle: "水彩手绘" },
+    planState: { narrativeMode: "slice_of_life", confirmed: [], delegated: [], lockedDialogue: [] },
+    initialDraft: {
+      title: "雨天的钟表铺",
+      storyText: "**1　内　钟表铺　日　（0–20 秒）**\n\n雨滴敲在玻璃窗上。",
+      dialogueLines: []
+    },
+    styleBible: null
+  });
+  assert.doesNotMatch(quietSlicePrompt, /9\.2 分跨班底原片演出标尺/u);
+  assert.doesNotMatch(quietSlicePrompt, /精修标尺（单核递进处境喜剧）/u);
+
+  // 上游初稿提示词同步包含零长字视觉铁证与起手势能/对手戏要求
+  const upstreamDraftPrompt = directorPlanDraftPrompt({
+    creatorContext: { fixedCharacter: "林叔，修表匠", vertical: "日常反差轻喜剧" },
+    planState: { narrativeMode: "dramatic", confirmed: [], openingPremises: [], lockedDialogue: [] },
+    styleBible: comedyBible
+  });
+  assert.match(upstreamDraftPrompt, /核心铁证零长字依赖/u);
+  assert.match(upstreamDraftPrompt, /起手势能高度差 \+ 对手戏专属刀法/u);
+});

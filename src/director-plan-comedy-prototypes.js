@@ -225,6 +225,13 @@ export function buildCrossCastTuningPromptSection(scripts = []) {
   return `\n## 跨班底调频样片（只感受这两篇原片的喜剧节奏、冷热情绪温差、留白气口与尾声补刀劲儿；本批主角严格用本系列资料卡里的这一家人）\n${blocks}\n`;
 }
 
+export function buildPolishBenchmarkTuningSection(scripts = []) {
+  const list = Array.isArray(scripts) ? scripts.filter((s) => s?.script) : [];
+  if (!list.length) return "";
+  const blocks = list.map((item, idx) => `【9.2 分跨班底标杆原片 ${idx + 1}：${item.title}】\n${item.script}`).join("\n\n");
+  return `\n## 9.2 分跨班底原片演出标尺（仅对标下面原片的「80 分升 92 分」四项喜剧质感：① 破功前先稳稳立住笃定/松弛常态的势能高度差；② 对手戏绝不当通用捧哏，句句用自身独有脑回路/职业习惯降维接招；③ 核心铁证靠零长字、关掉声音也秒懂的宏观图形或物理动作对比；④ 终极暴击前留 1–2 秒以为过关/心软的假安全区错频气口。严禁借用跨班底样片的角色、道具或具体桥段）\n${blocks}\n`;
+}
+
 export function buildComedyPrototypesPromptSection(prototypes = []) {
   const list = Array.isArray(prototypes) ? prototypes.filter(Boolean) : [];
   if (!list.length) return "";

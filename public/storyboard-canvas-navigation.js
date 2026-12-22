@@ -28,7 +28,7 @@ export function canvasNavigationHtml() {
   </nav>
   <aside class="sc-library" hidden aria-label="节点列表">
     <header><strong>节点列表</strong><button type="button" data-nav-list aria-label="收起节点列表">×</button></header>
-    <div class="sc-library-filter"><input type="search" aria-label="搜索节点" placeholder="搜索节点"><select aria-label="筛选节点类型"><option value="">全部</option><option>文字</option><option>图片</option><option>视频</option></select></div>
+    <div class="sc-library-filter"><input type="search" aria-label="搜索节点" placeholder="搜索节点"><select aria-label="筛选节点类型"><option value="">全部</option><option>文字</option><option>图片</option><option>视频</option><option>音频</option></select></div>
     <div class="sc-library-items"></div>
   </aside>
   <div class="sc-view-tools" aria-label="画布视图">
@@ -67,19 +67,19 @@ export function mountCanvasNavigation({root,view,viewport,entries,focusNode,useA
     if (list.hidden) return;
     const term = search.value.trim().toLocaleLowerCase();
     const assets=libraryMode==="assets", seen=new Set();
-    currentItems = entries().filter(n => (assets ? n.image || n.videoUrl : !filter.value || n.kind === filter.value) &&
+    currentItems = entries().filter(n => (assets ? n.image || n.videoUrl || n.audioUrl : !filter.value || n.kind === filter.value) &&
       (n.home+" "+n.kind+" "+n.name).toLocaleLowerCase().includes(term)).filter(n=>{
         if(!assets)return true;
-        const key = n.assetKey || n.videoUrl || n.image;
+        const key = n.assetKey || n.videoUrl || n.audioUrl || n.image;
         if(seen.has(key))return false;
         seen.add(key);return true;
       });
     if(assets){
       items.innerHTML=currentItems.map((n,i)=>{
-        const title = n.kind === "视频" ? `▶ ${n.home} · ${n.name}` : n.name;
+        const title = n.kind === "视频" ? `▶ ${n.home} · ${n.name}` : n.kind === "音频" ? `♪ ${n.home} · ${n.name}` : n.name;
         const preview = n.image || n.videoPoster;
         return `<div class="sc-library-asset"><button type="button" data-nav-index="${i}" title="${e(title)}">${preview ? `<img src="${e(preview)}" alt="">` : ""}<span>${e(title)}</span></button><button type="button" data-nav-use="${i}" aria-label="引用${e(title)}到${e(view.shotId)}">引用</button></div>`;
-      }).join("") || "<p>没有匹配的图片或视频</p>";
+      }).join("") || "<p>没有匹配的图片、视频或音频</p>";
       return;
     }
     items.innerHTML = currentItems.map((n,i) => `<button type="button" data-nav-index="${i}" aria-current="${n.selected}"><small>${e(n.home)} · ${n.kind}</small><span>${e(n.name)}</span></button>`).join("") || "<p>没有匹配的节点</p>";

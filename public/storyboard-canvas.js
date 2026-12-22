@@ -1,4 +1,5 @@
 import { mountReferencePlayer } from "./canvas-reference-video.js";
+import { mountReferenceAudioPlayer } from "./canvas-reference-audio.js";
 import { ALL_REFERENCE_MAX_VIDEO_BYTES } from "./all-reference-limits.js";
 import { historyPanel, historyRow } from "./material-history.js";
 import {openCameraDialog} from "./canvas-camera-dialog.js";
@@ -214,7 +215,7 @@ const personIcon = icon("M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21v-2a8 8 0 0 1 16
 const sceneIcon = icon("M3 4h18v16H3z M3 16l5-5 4 4 3-3 6 6 M15 8h.01");
 const audioNoteIcon = icon("M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm12-2a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z");
 
-function referenceTiles(plan, shot, e, overrides, { videos = [], continuityNodes = [], warnContinuity = false, expanded = false } = {}) {
+function referenceTiles(plan, shot, e, overrides, { videos = [], audios = [], continuityNodes = [], warnContinuity = false, expanded = false } = {}) {
   const refs = references(plan, shot, overrides);
   const thumbs = refs.map((ref, index) => {
     const label = `${ref.type}参考 · ${ref.name}`;
@@ -233,8 +234,16 @@ function referenceTiles(plan, shot, e, overrides, { videos = [], continuityNodes
       <span class="sc-ref-play" aria-hidden="true">▶</span><span class="sc-ref-badge">${Number(asset.durationSeconds).toFixed(1)}s</span>
     </button>`);
   });
+  audios.forEach((asset, i) => {
+    const num = Number(asset.audioIndex) || (i + 1);
+    const title = `音频${num} · ${asset.name}`;
+    thumbs.push(`<button type="button" class="sc-ref-thumb is-audio sc-audio-thumb" data-sc-preview-audio="${i}" title="${e(title)}" aria-label="预览${e(title)}">
+      ${audioNoteIcon}<span class="sc-video-number">♪${num}</span><span class="sc-ref-badge">${Number(asset.durationSeconds || 0).toFixed(1)}s</span>
+    </button>`);
+  });
   thumbs.push(`<button type="button" class="sc-ref-add" data-sc-upload-video title="上传参考视频并连接到本镜">＋ 参考视频</button>
-    <button type="button" class="sc-ref-add" data-nav-assets title="引用画布中的图片、参考视频或已采用的成片">画布参考</button>`);
+    <button type="button" class="sc-ref-add" data-sc-upload-audio title="上传参考音频并连接到本镜">＋ 参考音频</button>
+    <button type="button" class="sc-ref-add" data-nav-assets title="引用画布中的图片、音频、参考视频或已采用的成片">画布参考</button>`);
   const totalVoices = refs.reduce((sum, ref) => sum + (Number(ref.audioCount) || 0), 0);
   if (totalVoices > 0) {
     thumbs.push(`<button type="button" class="sc-ref-thumb is-audio" data-sc-pick-voice title="已绑定 ${totalVoices} 段参考音色，点击调整" aria-label="调整参考音色">${audioNoteIcon}</button>`);
@@ -634,9 +643,10 @@ export function storyboardCanvasHtml(plan, selected, getItem, e, { getReadiness,
         <div data-sc-card-details>${cardDetails(s.shotId, getItem(s.shotId), e, s.shotId === selected)}</div></div>${i < shots.length - 1 ? `<div class="sc-link"><button type="button" data-sc-cut="${i}">看衔接</button></div>` : ""}`).join("")}</div>
       ${mediaToolbarHtml()}
       <svg class="sc-cut-trail" aria-hidden="true"><polyline></polyline></svg>
-      <div class="sc-add-menu" hidden><button type="button" data-new-material="text">≡　文字节点</button><button type="button" data-new-material="image">▧　图片节点</button><button type="button" data-sc-upload-video>▶　上传参考视频</button></div>
+      <div class="sc-add-menu" hidden><button type="button" data-new-material="text">≡　文字节点</button><button type="button" data-new-material="image">▧　图片节点</button><button type="button" data-new-material="referenceAudio">♪　音频节点</button><button type="button" data-sc-upload-video>▶　上传参考视频</button><button type="button" data-sc-upload-audio>♫　上传参考音频</button></div>
       <input type="file" hidden multiple data-sc-video-files accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm">
-      <div class="sc-pick-notice" role="status" hidden>点击画布上的文字、图片或参考视频以引用 <kbd>Esc</kbd></div>
+      <input type="file" hidden multiple data-sc-audio-files accept="audio/mpeg,audio/mp4,audio/wav,audio/x-wav,audio/ogg,audio/flac,.mp3,.m4a,.wav,.ogg,.flac">
+      <div class="sc-pick-notice" role="status" hidden>点击画布上的文字、图片、音频或参考视频以引用 <kbd>Esc</kbd></div>
       <section class="sc-material-editor" hidden aria-label="节点编辑器"></section>
     <section class="sc-inspector" data-active-tab="prompt" aria-label="当前镜头制作">
       <div class="sc-refs">${referenceTiles(plan, activeShot, e, [])}</div>
@@ -1180,11 +1190,11 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
       return null;
     },
     onDrop(target, files) {
-      if (target.kind === "image" || target.kind === "text") material.dropFile(target.node, files[0]);
+      if (target.kind === "image" || target.kind === "text" || target.kind === "referenceAudio") material.dropFile(target.node, files[0]);
       else if (target.kind === "video") dropVideoFiles?.(files);
     },
     onReject(target, message) {
-      if (target.kind === "image" || target.kind === "text") material.reportError(target.node, message);
+      if (target.kind === "image" || target.kind === "text" || target.kind === "referenceAudio") material.reportError(target.node, message);
       else if (target.kind === "video") reportVideoDropError?.(message);
     }
   });
@@ -1366,22 +1376,30 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
       mediaToolbar?.dock();
     }
   }
-  let videoRefs = [], videoRefShot;
+  let videoRefs = [], audioRefs = [], videoRefShot;
   function updateReferences() {
     const inputs = materialTools.nodeInputs(view.shotId);
     const extras = inputs.images.filter(i=>i.slotType);
     const overrides = getOverrides(view.shotId);
     const nextVideos = materialTools.referenceVideos(overrides, inputs.videos);
+    const nextAudios = materialTools.referenceAudios
+      ? materialTools.referenceAudios(view.shotId, overrides, inputs.audios || [])
+      : (inputs.audios || []);
     if (videoRefShot === view.shotId && videoRefs.some((v, i) => v.id !== nextVideos[i]?.id)) {
       const prompt = find("#shotVideoPromptPreview")?.value || "";
       if (/@视频[1-9]/u.test(prompt)) materialTools.videoOrderChanged(view.shotId);
     }
+    if (videoRefShot === view.shotId && audioRefs.some((a, i) => a.id !== nextAudios[i]?.id || a.audioIndex !== nextAudios[i]?.audioIndex)) {
+      const prompt = find("#shotVideoPromptPreview")?.value || "";
+      if (/(?:@音频|参考音频)[1-9]/u.test(prompt)) materialTools.audioOrderChanged?.(view.shotId);
+    }
     videoRefs = nextVideos;
+    audioRefs = nextAudios;
     videoRefShot = view.shotId;
     const continuityNodes = material?.continuityNodes ? material.continuityNodes(view.shotId) : [];
     const expanded = editor.classList.contains("sc-expanded");
     const tiles = referenceTiles(plan, selected(), e, [...extras,...overrides], {
-      videos: videoRefs, continuityNodes,
+      videos: videoRefs, audios: audioRefs, continuityNodes,
       warnContinuity: continuityWarned,
       expanded
     });
@@ -1689,6 +1707,57 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
       input.click();
       return;
     }
+    if (d.scUploadAudio !== undefined) {
+      if (isPresetLocked(editor)) return reportVideoDropError?.("镜头正在生成，完成后可添加参考音频。");
+      const input = find("[data-sc-audio-files]");
+      input.dataset.shotId = view.shotId;
+      input.click();
+      return;
+    }
+    if (d.scPreviewAudio !== undefined) {
+      const index = Number(d.scPreviewAudio);
+      const asset = audioRefs[index];
+      if (!asset) return;
+      const num = Number(asset.audioIndex) || (index + 1);
+      const disabled = isPresetLocked(editor) ? " disabled" : "";
+      const mentionDisabled = disabled || (activityFor(view.shotId) !== "idle" || find("#shotVideoPromptPreview").disabled ? " disabled" : "");
+      const nodeBtn = asset.id && material.nodes.has(asset.id)
+        ? `<button type="button" data-sc-focus-audio-node="${e(asset.id)}">定位节点</button>`
+        : "";
+      popup(`音频${num} · ${asset.name}`, `<audio controls preload="metadata" class="sc-ref-audio-player"></audio><p role="status" data-ref-playback-error></p>
+        <footer><span>${Number(asset.durationSeconds || 0).toFixed(1)} 秒</span>
+        ${nodeBtn}
+        <button type="button" data-sc-unlink-audio${disabled}>移出本镜</button>
+        <button type="button" data-sc-mention-audio${mentionDisabled}>插入 @音频${num}</button></footer>`, "reference-audio");
+      const player = dialog.querySelector("audio");
+      releaseReferencePreview = mountReferenceAudioPlayer(player, asset);
+      player.dataset.assetId = asset.id;
+      player.dataset.audioNumber = String(num);
+      return;
+    }
+    if (d.scFocusAudioNode !== undefined) {
+      const node = material.nodes.get(d.scFocusAudioNode);
+      dialog.close();
+      if (node) material.selectNode(node);
+      return;
+    }
+    if (d.scUnlinkAudio !== undefined || d.scMentionAudio !== undefined) {
+      const audioEl = dialog.querySelector("audio");
+      const id = audioEl?.dataset.assetId;
+      const num = Number(audioEl?.dataset.audioNumber) || 1;
+      const index = audioRefs.findIndex(asset => asset.id === id);
+      if (dialogKind !== "reference-audio" || modalShot !== view.shotId || index < 0 || isPresetLocked(editor)) return;
+      dialog.close();
+      if (d.scUnlinkAudio !== undefined) return materialTools.removeVideo(id);
+      const field = find("#shotVideoPromptPreview");
+      if (!field.disabled && activityFor(view.shotId) === "idle") {
+        enterPromptEdit();
+        field.setRangeText(`@音频${num} `, field.selectionStart, field.selectionEnd, "end");
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        lastFocus = field;
+      }
+      return;
+    }
     if (d.scPreviewVideo !== undefined) {
       const index = Number(d.scPreviewVideo);
       const asset = videoRefs[index];
@@ -1820,6 +1889,17 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
     if (ev.target.matches("#shotVideoPromptPreview")) syncPromptMeta();
   });
   root.addEventListener("change", ev => {
+    if (ev.target.matches("[data-sc-audio-files]")) {
+      const input = ev.target;
+      const result = validateNodeDropFiles(input.files, "video");
+      input.value = "";
+      if (input.dataset.shotId !== view.shotId || isPresetLocked(editor)) return;
+      if (!result.ok || result.files.some(file => !file.type.startsWith("audio/"))) {
+        return reportVideoDropError?.("请选择 MP3、WAV、M4A、OGG 或 FLAC 参考音频。");
+      }
+      dropVideoFiles?.(result.files);
+      return;
+    }
     if (ev.target.matches("[data-sc-video-files]")) {
       const input = ev.target;
       const result = validateNodeDropFiles(input.files, "video");
@@ -1847,9 +1927,10 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
   }
   function entries() {
     const inputs = [...material.nodes.values()].filter(n => !n.removed).map(n => ({
-      id:n.id, home:n.home, kind:n.type === "text" ? "文字" : n.type === "referenceVideo" ? "视频" : "图片",
+      id:n.id, home:n.home, kind:n.type === "text" ? "文字" : n.type === "referenceVideo" ? "视频" : n.type === "referenceAudio" ? "音频" : "图片",
       name:materialTitle(n), box:material.box(n), selected:view.materialId === n.id,
-      image:n.type === "referenceVideo" ? n.asset.poster.dataUrl : n.asset?.dataUrl || n.slotImage,
+      image:n.type === "referenceVideo" ? n.asset.poster.dataUrl : n.type === "referenceAudio" ? "" : n.asset?.dataUrl || n.slotImage,
+      audioUrl:n.type === "referenceAudio" ? (n.asset?.dataUrl || "") : "",
       assetKey:n.asset?.dataUrl
     }));
     return [...shots.map(s => {
@@ -2138,6 +2219,14 @@ export function mountStoryboardCanvas(root, { plan, view, getItem, getReadiness,
     dispose: () => {disposeClipboard(); releaseReferencePreview?.(); closeVideoHistory?.(); restoreDockedModalControls(); stopReviewScanTimer(); if (reviewFlashTimer) clearTimeout(reviewFlashTimer); particleWaves.dispose(); timelineInstance?.dispose(); mediaToolbar?.dispose?.(); setPreview(null); endLayoutPreview(false); observer.disconnect(); editorResize.disconnect(); navigation.dispose(); nodeDrop?.dispose(); material.dispose(); window.removeEventListener("keyup",spaceUp);window.removeEventListener("blur",spaceUp);}, refreshImageParameters: material.refreshParameters, refreshMaterials: material.render, refreshJobs: material.refreshJobs, imagePending:material.imagePending,
     insertReferenceVideos(id, assets) {
       const boxes = material.addReferenceVideos(id, assets);
+      if (id === view.shotId && boxes.length) {
+        if (view.materialId || view.deselected) material.close(true);
+        center(false, boxes);
+        changed();
+      }
+    },
+    insertReferenceAudios(id, assets) {
+      const boxes = material.addReferenceAudios(id, assets);
       if (id === view.shotId && boxes.length) {
         if (view.materialId || view.deselected) material.close(true);
         center(false, boxes);

@@ -107,10 +107,13 @@ const SHOT_TRAJECTORY_LAW = "全三维运动轨迹（起点→3D路径→接触�
 const SHOT_POSITIVE_VISUAL_LAW = "纯正向视觉词：视频模型不认否定词，任何画面元素（表情、姿态、容器开合与形变、环境状态）只正向写出此刻真正可见的几何形态、肌肉状态与表面材质——脸部近景、特写写清眼睛、眉毛、嘴角各是什么样，照 visibleAction 写，不加重；认真、坚持、守着这类情绪（不是笑、哭、疼、害怕、生气）时，一律用正向视觉词写明“[登记名]眼睛睁得圆圆亮晶晶、眉毛高高舒展放松、嘴角柔和微扬、神情平和天真”，严禁写出“不皱眉、不眯眼、不鼓腮、不哭”等负向禁用词；但喜剧与萌系个性拍里的 O_O 空白圆圈眼、豆豆眼、旋转蚊香眼、亮晶晶星星眼、气鼓鼓鼓起圆润小脸颊、心虚大汗滴、头顶小白魂、弯月笑眼及开心时人物身后柔和漂浮的粉红小花或暖金星光，按分镜大方正向写活，绝不一律改写成平和天真微笑，且必须翻成视频模型一眼能画出的纯视觉几何形态、直接覆盖角色参考图的常规眼睛——「豆豆眼」写「整双大眼睛瞬间完全简化为两颗极小的纯黑实心小圆点（无眼白与彩色虹膜）」，「O_O 空白圆圈眼」写「双眼瞬间变成两个大大的纯白空心圆圈、圆圈正中各点一个极小黑点」（全员同步 O_O 拍必须对包括冷面主角在内的每一位角色逐一点名写出），「蚊香眼」写「双眼瞬间变成两个高速旋转的黑白同心螺旋圆圈（无正常眼珠与虹膜）」，「星星眼」写「双眼瞪大、两只瞳孔化作两颗闪亮的亮金色四角星」，「气鼓鼓包子脸」写「双颊像小仓鼠般圆滚滚鼓起、泛着淡粉腮红、小嘴微微嘟起」，「大汗滴」写「额角一侧冒出一颗醒目的浅蓝色卡通大水滴冷汗」（凡出现上述卡通变形眼的拍次，严禁同时写「明亮清晰的双眼」「圆滚滚的大眼睛」或「瞳孔骤缩」以免被参考图强拉回正常眼）；未拆封容器受压写「顶盖从中央缝隙向里向下折弯成深V形塌坑、四周箱壁完好围合、折瘪处仍留原碎屑」，旧物移走写「原位光洁」，严禁写出「不掀开/不外翻/敞口箱」等负向物体词或未揭晓的容器内部结构词；头顶思考/问号气泡必须弹在画框内留白充足的一侧（如人物位于画面偏右时改在头顶上方或左上方留白处弹出，禁往紧贴画框边缘或椅背一侧硬塞），且气泡内涉及身体与家具/道具关系的简笔图示一律写成头身完整的极简Q版小人/火柴人全身轮廓加道具（如「极简Q版小人半蹲将木椅紧贴在身后臀部上的简笔画」），严禁写出孤立的「臀部简笔画」「下半身简笔画」等残缺人体局部词，防止视频模型画成无头长腿家具怪并污染后续镜头。";
 const SHOT_FRAME_BOUNDARY_LAW = "画框边界与材质锚定：每个 beat 只写当前取景框内真正可见的主体与物件（局部特写不塞画外桌面或高处杂物）；任何近景、特写或俯拍切镜拍都用半句显式锚定本场景的地面/墙面材质与主光来向（禁止只写泛泛的「地板上」「地上」）；收尾段只概括最后一拍画框内实际可见的结束状态（动作已停稳写「画面定格在……」，仍在连续移动途中切出则写「画面结束在……正朝某处移动的瞬间」，严禁同时写「定格在」与「朝某处挪近/走去」拼成动静矛盾导致原地踏步），严禁写画外角色或全屋总览。";
 
-function miniMaxH3ShotPrompt(input, visualGuide, { hasCharacterRef = false, referenceVideos = [] } = {}) {
- const h3VideoTags = referenceVideos.map(v => `<Video ${v.index}>`).join("、");
- const tokenRule = referenceVideos.length
-   ? `- 【素材编号规则】本镜已实际连线 ${referenceVideos.length} 段参考视频（${h3VideoTags}），仅允许在绑定该参考视频画面/动态时写出已连线的 ${h3VideoTags}；其余图片与音频顺序在生成时才由清单绑定，因此**严禁**写出 @图片/@视频/@音频、参考图N、图片N、<Subject N>、<Picture N>、<Audio N> 或越界 <Video N>。`
+function miniMaxH3ShotPrompt(input, visualGuide, { hasCharacterRef = false, referenceVideos = [], referenceAudios = [] } = {}) {
+ const h3BoundTags = [
+   ...referenceVideos.map(v => `<Video ${v.index}>`),
+   ...referenceAudios.map(a => `<Audio ${a.index}>`)
+ ];
+ const tokenRule = h3BoundTags.length
+   ? `- 【素材编号规则】本镜已实际连线参考素材 ${h3BoundTags.join("、")}，正文必须在匹配的画面或发声位置明确写出已连线的 ${h3BoundTags.join("、")}；其余图片或未连线的视频/音频编号一律严禁写出（禁止写 @图片/@视频/@音频、参考图N、图片N、<Subject N>、<Picture N> 或越界 <Video N>/<Audio N>）。`
    : `- 【禁止臆测素材编号】生成视频时，系统会在你写好的提示词前面自动拼接参考素材对齐指令与清单（例如 <Picture 1>、<Audio 1> 或音频驱动指示）。写稿时你看不到素材顺序，因此**严禁**写出 @图片/@视频/@音频、参考图N、图片N、<Subject N>、<Picture N>、<Video N>、<Audio N> 任何素材编号或虚构看过参考图。`;
  return `你是单镜视频提示词撰写者（MiniMax H3 / 本地 H3 规范）。分镜已经设计完成，请将当前片段严格改写为融合 MiniMax H3 官方 GitHub 规范（base-en / ref-en）与稳定表演分镜法的英文多模态提示词。
 
@@ -209,7 +212,7 @@ ${seriesShotRule(input)}${artStyleShotRule(input)}只输出 {"videoPrompt":"完�
 // 气泡文字只作画面图形不朗读，防视频模型乱配杂音与含糊童声；4) 动作与环境音效拟声词不加双引号、不混入
 // 气泡框描述句（防「“啵”地浮现气泡框」把“啵”画进对话框），非语言鼻音不叠写次数与重复字且后段静音时收尾定格。
 // 开头那句「你是单镜视频提示词撰写者」与 artStyleShotRule 的措辞不要改：测试替身靠它们认出这一步。
-export function shotPrompt(input, {referenceRoles = [], timedViews = [], referenceVideos = []} = {}) {
+export function shotPrompt(input, {referenceRoles = [], timedViews = [], referenceVideos = [], referenceAudios = []} = {}) {
  input = styleBiblePromptInput(input, "shotPromptGuide");
  if (referenceRoles.includes("view")) {
    // A selected view replaces the storyboard camera. Keep cuts, shot sizes and cast blocking
@@ -237,7 +240,28 @@ export function shotPrompt(input, {referenceRoles = [], timedViews = [], referen
    : googleTarget
      ? `【必落参考视频】本次随本镜附带了 ${referenceVideos.length} 段参考视频的关键帧：${videoSummary}。先看清关键帧里的真实画面内容、色彩与动态，再在最匹配的分镜 beat 中**必须**用自然中文明确写出「参考视频」（如“电脑显示器内清晰播放参考视频中的游戏界面画面”），不写 @视频N，也不要编造与关键帧矛盾的画面细节。`
      : `【必落参考视频】本次随本镜附带了 ${referenceVideos.length} 段参考视频的关键帧：${videoSummary}。生成视频时系统会在提示词最前面把它们编号为 ${referenceVideos.map(v => `参考视频${v.index}`).join("、")}。你**必须**先看清关键帧里的真实画面内容、色彩与动态，并在最匹配的分镜 beat 中明确写出 ${referenceVideos.map(v => `参考视频${v.index}`).join("、")}（也兼容 ${referenceVideos.map(v => `@视频${v.index}`).join("、")}）的具体呈现位置与画面特征（例如：“画面左侧宽屏电脑显示器内清晰正显播放参考视频1中的游戏界面画面”），严禁只泛写“亮着蓝光的显示器”而漏掉对参考视频的明确引用！`;
- const visualGuide = (referenceRoles.length || referenceVideos.length) ? [
+ const audioSummary = referenceAudios.map(a => {
+   const dur = a.durationSeconds ? `，时长 ${Number(a.durationSeconds).toFixed(1)} 秒` : "";
+   const heard = a.hasInlineAudio ? "，已附原音频供直接聆听" : "";
+   const note = a.note ? `，用户说明：「${a.note}」` : "";
+   const rep = a.replacesDialogue ? `，【指定替换角色「${a.replacesDialogue.speaker}」的原台词「${a.replacesDialogue.text}」】` : "";
+   return `参考音频${a.index}（${a.name}${dur}${heard}${note}${rep}）`;
+ }).join("；");
+ const replacedAudioRules = referenceAudios
+   .filter(a => a.replacesDialogue)
+   .map(a => {
+     const tag = h3Target ? `<Audio ${a.index}>` : googleTarget ? "参考音频" : `参考音频${a.index}（或 @音频${a.index}）`;
+     return `其中 ${tag} 已由用户明确指定用于替换角色「${a.replacesDialogue.speaker}」的原台词「${a.replacesDialogue.text}」：在该拍中直接写成「${a.replacesDialogue.speaker}伴随 ${tag} 的旋律/原声发声或哼唱（口型/头部律动与之同步，并在分镜打断处同步停止）」，**严禁**再将原台词「${a.replacesDialogue.text}」写进双引号“”或 <d> 朗读标签，防止视频模型在参考音频之上叠配冲突的 TTS 朗读人声；本镜其余未替换的台词仍须一字不差逐字保留！`;
+   }).join(" ");
+ const bgmTailReminder = input?.backgroundMusicMode === "none" && referenceAudios.length
+   ? (h3Target ? "（注意：即便使用了上述剧情内哼唱/声效参考音频，末尾仍必须保持 non_diegetic_music: N/A 不变。）" : "（注意：即便本镜使用了上述参考音频，末尾仍必须一字不差保留收尾句「全片无背景音乐，只保留现场环境声与动作声。」。）")
+   : "";
+ const audioBindingNote = !referenceAudios.length ? "" : h3Target
+   ? `【必落参考音频】本次随本镜连接了 ${referenceAudios.length} 段参考音频：${audioSummary}。请结合音频内容、时长、文件名、用户说明及分镜各 beat 的 soundDesign/动作（如角色闭眼哼歌、演奏、特定音效或配乐），精准判断每段音频在本镜应出现的具体节拍时段与起止点，并在该 beat 中**必须**明确写出 ${referenceAudios.map(a => `<Audio ${a.index}>`).join("、")} 及其发声归属与停止时机。${replacedAudioRules}${bgmTailReminder}`
+   : googleTarget
+     ? `【必落参考音频】本次随本镜连接了 ${referenceAudios.length} 段参考音频：${audioSummary}。请结合分镜各 beat 的哼唱/声音节点，在最匹配的 beat 中用自然中文明确写出「参考音频」的发声位置与起止时机，不写 @音频N。${replacedAudioRules}${bgmTailReminder}`
+     : `【必落参考音频】本次随本镜连接了 ${referenceAudios.length} 段参考音频：${audioSummary}。生成视频时系统会按当前音频总序号把它们绑定为 ${referenceAudios.map(a => `参考音频${a.index}`).join("、")}（兼容 ${referenceAudios.map(a => `@音频${a.index}`).join("、")}）。你**必须**结合音频实际听感/文件名、时长、用户说明以及分镜各 beat 的哼唱、发声或音效设计，精准识别该音频属于哪一个 beat 时段，并在对应节拍处明确写出 ${referenceAudios.map(a => `@音频${a.index}`).join("、")}（或 ${referenceAudios.map(a => `参考音频${a.index}`).join("、")}）由谁发出或如何响起、在哪个动作节点停止（例如：“哥伦比娅贴近门缝闭眼轻晃小脑袋，伴随 @音频1 中的空灵摇篮曲旋律轻柔哼唱；紧接着右侧房门猛地拉开，哼唱声戛然而止”），绝不要把属于某一拍的角色哼唱笼统丢到片尾当全场背景音乐！${replacedAudioRules}${bgmTailReminder}`;
+ const visualGuide = (referenceRoles.length || referenceVideos.length || referenceAudios.length) ? [
    referenceRoles.length && "本次连接的图片按各自用途优先于下列分镜文字中的视觉设计。分镜仍决定出镜人、动作、切点、时长、声音和逐字台词。用正常透视直接描写画面。",
    referenceRoles.includes("character") && "角色的登记名与角色图标签对应。首次出镜及近景/特写写出图上可见的头身比（头相对于身体的大小）、身形、四肢长短与标志性服装轮廓，舍弃冲突的文字外观。若角色参考图中的墨镜、护目镜或眼镜原本架在头顶/额前而露出双眼，且本镜没有摘戴动作，正文中一律省略「墨镜」「护目镜」「眼镜」字样，只按本拍分镜描写眼部表情（常规拍写明亮清晰的双眼；喜剧豆豆眼、O_O 空心白圈眼、旋转蚊香眼、闪亮星星眼、弯月笑眼等照实写纯视觉几何形态，绝不硬塞「明亮清晰的双眼」或「大眼睛」覆盖卡通变形眼，头顶配饰交由角色参考图自动还原，避免文本词在正面近景中于鼻梁上叠画第二副）。多视图是同一角色。",
    referenceRoles.includes("location") && "「场景参考」是该地点固定门窗墙位、主家具贴墙朝向、可站立地面通道与已有固定陈设的几何权威：①开场与实景拍必须对照图上真实方位写清建筑与家具归属（严禁把后墙窗/门改写成侧墙导致房间旋转 90°）；②逐一核实每个角色的站位必须落在图上真实可见的开阔地板通道内——凡图中料理台、书桌、矮柜或灶台紧贴墙面/窗墙摆放、其后方无站人走道时，即便分镜文字写了「站在料理台后/桌后/柜后」，也必须直接覆盖改写为角色站在图上真实存在的台前/U型或L型内侧开阔地板上、侧身或转身面向台面操作，严禁把人物塞进贴墙家具与墙窗之间导致半身穿模；③对照图中已经画出来的固定道具（如台面自动喂食器及附带食盆、烤盘、礼盒），互动时必须明确指代并复用图上原位已有的那一件（严禁另起并列句写成「身旁再摆一个同名器皿」导致视频模型在原物件外重画第二个悬空道具），且蹲放或摆在窄台面/半岛/柜面上的宠物与器皿须明确完全稳落在实心台面轮廓以内（不探出台面悬空边缘）；④近景、特写或俯拍切镜拍也显式锚定本场景的地面/墙面材质与主光来向（禁止只写泛泛的「地板上」「地上」）；前序剧情带入该场的大型持续道具或已移走的旧陈设，须正面写明「原位光洁」与新覆盖/承载关系。",
@@ -248,16 +272,22 @@ export function shotPrompt(input, {referenceRoles = [], timedViews = [], referen
    timedViews.length && "取景图带有起止秒数，每个对应时段必须独立落实其完整可见构图。尤其在结尾全景，明确写出可见的建筑边界与离地关系，保留墙面、前后物体和角色的行动空间。其余时段照原分镜，不把其中一张图当作全镜统一机位。",
    !timedViews.length && referenceRoles.includes("view") && "分镜的 storyboardEditingNotes 只用来衔接切点、运镜和人物动作。主动作段先写实拍视线：根据家具顶面和地面的可见程度写出相机相对主体的高度与俯仰，再安排人物进入这个完整画框。从总述到逐秒段落都舍弃与该视线冲突的旧摄影机高度。靠近地面的主体也能从上方拍。",
    videoBindingNote,
+   audioBindingNote,
    "未提供相应用途的图或图中看不清的细节，沿用兼容的分镜说明。"
  ].filter(Boolean).join("\n") + "\n" : "";
  const hasCharacterRef = referenceRoles.includes("character");
  const hasLocationRef = referenceRoles.includes("location");
  if (googleTarget) return googleVideoShotPrompt(input, visualGuide, { hasCharacterRef });
- if (h3Target) return miniMaxH3ShotPrompt(input, visualGuide, { hasCharacterRef, referenceVideos });
+ if (h3Target) return miniMaxH3ShotPrompt(input, visualGuide, { hasCharacterRef, referenceVideos, referenceAudios });
  const chineseVideoTags = referenceVideos.map(v => `参考视频${v.index}`).join("、");
- const defaultTokenRule = referenceVideos.length
+ const chineseAudioTags = referenceAudios.map(a => `@音频${a.index}（或 参考音频${a.index}）`).join("、");
+ const defaultTokenRule = referenceVideos.length && !referenceAudios.length
    ? `- 本镜已实际连接 ${referenceVideos.length} 段参考视频（${chineseVideoTags}），正文**必须**在最匹配的画面位置明确写出 ${chineseVideoTags}（或 ${referenceVideos.map(v => `@视频${v.index}`).join("、")}）并结合关键帧描写其真实内容与呈现方式；严禁编造越界视频编号，也不写 @图片/@音频、参考图N、图片N 之类的图片或音频编号，不提参考图。`
-   : "- 不写 @图片/@视频/@音频、参考图N 之类的素材编号，不提参考图，不声称看过图片。";
+   : referenceAudios.length && !referenceVideos.length
+     ? `- 本镜已实际连接 ${referenceAudios.length} 段参考音频（${chineseAudioTags}），正文**必须**在最匹配的节拍位置明确写出 ${chineseAudioTags} 并落实其声音归属与起止时机；严禁编造未连线的越界音频编号，也不写 @图片/@视频、参考图N、图片N，不提参考图。`
+     : referenceVideos.length && referenceAudios.length
+       ? `- 本镜已实际连接 ${referenceVideos.length} 段参考视频（${chineseVideoTags}，或 ${referenceVideos.map(v => `@视频${v.index}`).join("、")}）与 ${referenceAudios.length} 段参考音频（${chineseAudioTags}），正文**必须**在最匹配的节拍位置明确写出上述已绑定的编号并落实其画面/声音归属与起止时机；严禁编造未连线的越界视频/音频编号，也不写 @图片N、参考图N、图片N，不提参考图。`
+       : "- 不写 @图片/@视频/@音频、参考图N 之类的素材编号，不提参考图，不声称看过图片。";
  if (isComedyStyleBible(input?.styleBible)) {
    return comedyOmniReferenceShotPrompt(input, {
      hasCharacterRef,
@@ -266,6 +296,7 @@ export function shotPrompt(input, {referenceRoles = [], timedViews = [], referen
      hasViewRef: referenceRoles.includes("view"),
      timedViews,
      videoBindingNote,
+     audioBindingNote,
      defaultTokenRule
    });
  }
@@ -304,6 +335,7 @@ function comedyOmniReferenceShotPrompt(input, {
   hasViewRef = false,
   timedViews = [],
   videoBindingNote = "",
+  audioBindingNote = "",
   defaultTokenRule = ""
 } = {}) {
   const refNotes = [
@@ -315,7 +347,8 @@ function comedyOmniReferenceShotPrompt(input, {
     hasViewRef && (timedViews.length
       ? "- 已连分段取景图：对应秒数段落严格采用选定取景图的机位高度、俯仰与完整构图。"
       : "- 已连选定视角取景图：主动作段严格采用该取景图的摄影机高度、朝向与构图边界。"),
-    videoBindingNote && `- ${videoBindingNote}`
+    videoBindingNote && `- ${videoBindingNote}`,
+    audioBindingNote && `- ${audioBindingNote}`
   ].filter(Boolean).join("\n");
 
   return `你是单镜视频提示词撰写者（专精 Seedance 2.0 / 即梦全能参考轻喜剧极简直译）。服务端在提交视频前会自动在你的提示词最前面拼上参考素材绑定清单（角色参考图、场景参考图、参考音频、尾帧），因此你的正文必须**极度精炼、直击动作重点（整段严格控制在 280–450 字以内，绝不写破 550 字！）**，把模型的注意力 100% 留给站位、干脆动作、喜剧颜艺与逐字台词。
@@ -596,7 +629,7 @@ export const SHOT_PROMPT_REVIEW_DIMENSIONS = Object.freeze([
 
 export const shotPromptFinalReviewSystem = "你是严苛、精准的单镜视频提示词终稿审稿导演（Shot Prompt Doctor）。你只做外科手术式排雷与精修，绝不推翻重编剧情、绝不删改角色登记名或逐字台词。只输出严格 JSON。";
 
-export function shotPromptFinalReviewPrompt(input, draftPrompt, { referenceRoles = [], referenceLabels = [], referenceVideos = [] } = {}) {
+export function shotPromptFinalReviewPrompt(input, draftPrompt, { referenceRoles = [], referenceLabels = [], referenceVideos = [], referenceAudios = [] } = {}) {
   input = styleBiblePromptInput(input, "shotPromptGuide");
   const h3 = isMiniMaxH3PromptTarget(input?.target);
   const google = isGoogleVideoPromptTarget(input?.target);
@@ -608,20 +641,30 @@ export function shotPromptFinalReviewPrompt(input, draftPrompt, { referenceRoles
   const allowedVideoTags = referenceVideos.length && !google
     ? referenceVideos.map(v => (h3 ? `<Video ${v.index}>` : `参考视频${v.index}（或 @视频${v.index}）`)).join("、")
     : "";
+  const allowedAudioTags = referenceAudios.length && !google
+    ? referenceAudios.map(a => (h3 ? `<Audio ${a.index}>` : `@音频${a.index}（或 参考音频${a.index}）`)).join("、")
+    : "";
+  const allAllowedTags = [allowedVideoTags, allowedAudioTags].filter(Boolean).join("，");
   const videoListText = referenceVideos.length
     ? `\n本次随本镜已连线的参考视频（已附关键帧供你直接查看画面内容）：\n${referenceVideos.map(v => `- 参考视频${v.index}：${v.name}${v.durationSeconds ? `（时长 ${Number(v.durationSeconds).toFixed(1)} 秒` : "（"}，附 ${v.frameCount} 帧关键画面）`).join("\n")}`
     : "";
+  const audioListText = referenceAudios.length
+    ? `\n本次随本镜已连线的参考音频：\n${referenceAudios.map(a => `- 参考音频${a.index}：${a.name}${a.durationSeconds ? `（时长 ${Number(a.durationSeconds).toFixed(1)} 秒）` : ""}${a.note ? ` · 说明：${a.note}` : ""}${a.replacesDialogue ? ` · 指定接管并替换角色「${a.replacesDialogue.speaker}」的原台词「${a.replacesDialogue.text}」（精修稿严禁再将该句写成朗读引号台词！）` : ""}`).join("\n")}`
+    : "";
   const attachmentText = (referenceLabels.length
-    ? `本次实际随本镜附带的参考视觉素材（按顺序）：\n${referenceLabels.map((label, index) => `${index + 1}. ${label}`).join("\n")}`
-    : "本次未附带参考图（纯文字校审）。") + videoListText;
+    ? `本次实际随本镜附带的参考素材（按顺序）：\n${referenceLabels.map((label, index) => `${index + 1}. ${label}`).join("\n")}`
+    : "本次未附带参考图（纯文字校审）。") + videoListText + audioListText;
   const videoAuditClause = referenceVideos.length
     ? `④参考视频画面强制核对：本次已附带 ${referenceVideos.length} 段参考视频关键帧（${referenceVideos.map(v => `参考视频${v.index}「${v.name}」`).join("、")}），务必对照这些关键帧核查草稿中对参考视频画面内容、色彩、界面特征与承载位置（如电脑屏幕内清晰播放参考视频1中的真实画面、参考动作或参考片段）的描写是否与实际视频一致，绝不把已附带参考视频里的内容误报成“缺少参考图”或“异地截图”；${allowedVideoTags ? `【强制落实】若草稿只泛写“屏幕亮着蓝光/隐约显示界面”而未明确写出 ${allowedVideoTags}，你**必须**标 status="fixed" 并对照关键帧把 ${referenceVideos.map(v => (h3 ? `<Video ${v.index}>` : `参考视频${v.index}`)).join("、")} 的真实画面内容与出现位置补写进对应 beat；草稿已写出的合法 ${allowedVideoTags} 必须保留、绝不误删；` : "【强制落实】若草稿未明确引用「参考视频」，你**必须**标 status=\"fixed\" 并对照关键帧用自然中文把它补写进对应 beat，不写 @视频N；"}但未连线的越界视频编号及所有 @图片N、参考图N、图片N 仍必须清除。`
     : "";
-  const tokenProhibition = allowedVideoTags
-    ? `正文必须明确包含本镜已连线的 ${allowedVideoTags}，严禁出现未连线的越界视频编号或任何图片/音频素材编号（@图片N、参考图N、图片N、@音频N、<Picture N> 等）`
+  const audioAuditClause = referenceAudios.length
+    ? `【参考音频核对】本镜已连线 ${referenceAudios.map(a => `参考音频${a.index}「${a.name}」`).join("、")}：${allowedAudioTags ? `必须保留或补齐草稿中对应节拍处的 ${allowedAudioTags} 及其发声归属与停止节点，绝不误删；` : "必须在对应节拍处明确引用「参考音频」；"}${referenceAudios.some(a => a.replacesDialogue) ? `凡已标注由参考音频替换的原台词（${referenceAudios.filter(a => a.replacesDialogue).map(a => `${a.replacesDialogue.speaker}「${a.replacesDialogue.text}」`).join("、")}），必须确保已改为伴随对应参考音频哼唱/发声，严禁再把被替换的原台词写进朗读引号或 <d> 标签；` : ""}`
+    : "";
+  const tokenProhibition = allAllowedTags
+    ? `正文必须明确包含本镜已连线的 ${allAllowedTags}，严禁出现未连线的越界视频/音频编号或任何图片素材编号（@图片N、参考图N、图片N、<Picture N> 等）`
     : "严禁出现任何素材编号（@图片N、参考图N、图片N、<Picture N> 等）";
-  const tokenHardRedline = allowedVideoTags
-    ? `正文必须保留或补齐本镜已连线的 ${allowedVideoTags}；除此以外严禁写入任何其他素材编号（@图片N、参考图N、图片N、越界视频编号等）。`
+  const tokenHardRedline = allAllowedTags
+    ? `正文必须保留或补齐本镜已连线的 ${allAllowedTags}；除此以外严禁写入任何其他素材编号（@图片N、参考图N、图片N、越界视频/音频编号等）。`
     : "严禁写入任何素材编号（@图片N、参考图N、图片N 等）。";
   const hasContinuity = referenceRoles.includes("continuity");
   const isComedy = isComedyStyleBible(input?.styleBible);
@@ -635,13 +678,13 @@ ${attachmentText}
 2. 尾帧连线与空间承接：${hasContinuity ? "核对开场站位姿态与上一镜尾帧衔接自洽；若本镜属硬切新机位且尾帧会干扰构图，在 connectionWarnings 提醒并标 warning。" : "核对同场前后站位与道具状态连续。"}收尾句必须控制在 35 字以内，只点明最后一拍画框内实际结束/定格状态（严禁复述全屋摆设或画外角色，严禁把“定格在”与“正在走去”拼成矛盾句）。
 3. 台词卡点与画面文字：逐字保留所有对白（放进中文双引号“”）与所有出镜角色登记名；确认每句台词写明了性别与年龄感声线（幼童女声/年轻女声/成年男声等），清除对白之外拟声词的双引号；**彻底删掉正文中所有“第1.2秒、1.6–4.7秒、第5.3秒”这类 0.1 秒级小数秒表时间码**（只在真正切镜头处保留整数秒“在第N秒的地方，切镜头”，同一机位不切镜的相邻节拍删去重复的“第N秒起，镜头不切换，保持同一……”报幕废话，直接用“紧接着/随后”自然衔接！）；气泡或标签文字注明“仅作画面图形显示，不朗读出声”。
 4. 表情正向词与闪回区分：清除所有带“不”的负向视觉词（改为正向动作）；**在轻喜剧模式下严禁往认真/冷面角色脸上硬套“眼睛睁得圆圆亮晶晶、眉毛高高舒展放松、嘴角柔和微扬、神情平和天真”假笑模板（若草稿误套了该模板且与冷面/紧张情境不符，立即删去并还原简洁认真/冷面神态）**；保留并确保 O_O 空白圆圈眼（两个大纯白空心圆圈+中心极小黑点）、豆豆眼（两颗纯黑实心小圆点）、蚊香眼、大汗滴、柔和漂浮粉红小花等展开为纯视觉几何词，且严禁用「明亮清晰的双眼」或「大眼睛」覆盖卡通变形眼（出现卡通变形眼时立刻删去矛盾词并强制展开成纯视觉几何形态——豆豆眼写纯黑实心小圆点）；实景头顶云朵联想气泡保留房间清晰实景、仅气泡内暖白柔焦（绝不误把头顶联想气泡强改成全屏薄雾闪回）；删去任何“嘴角白奶粉胡子/碎屑”防赛璐璐视频画成怪异流口水白沫。
-5. 音效瘦身与静默留白：每镜只留 1–2 个核心物理动作声或角色鲜活萌系人声（如轻快嘿咻嘿咻、嗯～），彻底删改一切非物理的虚拟卡通/喜剧/综艺/电子贴片音效（包括惊呆喜剧重音噔、气泡轻响啵、石化咔嚓等），删去碎吸气与多余衣料摩挲废话；惊呆 O_O 与冷场定格直接写动作声戛然而止与干净寂静留白。
+5. 音效瘦身与静默留白：${audioAuditClause}每镜只留 1–2 个核心物理动作声或角色鲜活萌系人声（如轻快嘿咻嘿咻、嗯～），彻底删改一切非物理的虚拟卡通/喜剧/综艺/电子贴片音效（包括惊呆喜剧重音噔、气泡轻响啵、石化咔嚓等），删去碎吸气与多余衣料摩挲废话；惊呆 O_O 与冷场定格直接写动作声戛然而止与干净寂静留白。
 6. 动作密度与文本校对：拦截「摇头否认被扩写成脑袋左右摇晃与残影白烟」（凡否认情境写成小脑袋左右摇晃/狂摇/晃脑/摇成残影的，一律改为“脖颈竖直稳立，脸庞与下巴沿水平方向依次向左转再向右转快速摇头三次”）；严守对口型与颜艺/转头错峰（张嘴说台词期间保持头部朝向稳定，把水平快速摇头否认、突然变 O_O 空心白圈眼或滑冷汗安排在开口前或刚说完话闭嘴停顿的 1–1.5 秒里）；双人/多人同框舞台景保持人物占画面高度 55%–70% 的膝上/小腿以上大比例亲密中近景（禁改成人物缩成小蚂蚁的全屋远景）；拦截护盖防打开写成松手乱拍、短手横穿他人正脸放物、闭合门穿模等物理矛盾；保留其干脆短拍，绝不强行匀秒拉慢；${tokenProhibition}。
 
 硬红线（违反即判审稿失败）：
 - ${formatConstraint}
 - 若冻结输入有 artStyle，精修稿必须逐字保留该画风名。
-- 本片段 beats 中所有出场角色登记名与所有台词原话必须一字不差保留。
+- 本片段 beats 中所有出场角色登记名与所有未被参考音频指定接管的台词原话必须一字不差保留。
 - ${tokenHardRedline}
 
 只输出严格 JSON（不要 Markdown 代码块或多余解释）：
@@ -675,13 +718,13 @@ ${attachmentText}
   : "本次未连接上一镜尾帧；先核对各拍站位、光线轴线与道具连续性。若本镜包含前序已带入场内但空场景图里原本没有的关键物件/明显陈设变化，先确认其他附带参考图是否已拍到——已拍到则不误报；全部附带图都看不见时，在正文写清正向覆盖关系，并在 connectionWarnings 用大白话说明：①点名所连场景参考图是空景图；②逐项点名本镜画内新增的具体物件或变化（严禁照抄泛词示例）；③只推荐从同场景前序视频截帧（或同场景尾帧 / 纯白底抠图），严禁建议从不同地点的上一镜直接截带异地背景的整帧画面连进来，标 status=\"warning\"。"}同时严查地面宠物/幼崽与坐姿角色的三维站位是否讲碎：把泛写的「画面中下/居画面中央/某人脚边」补全为绑定近处家具参照物的同一中景地面平面、无遮挡地板间距与明确朝向（防贴屏挡椅轮或穿模），贴地特写补入紧邻桌腿/椅轮局部参照物防被空场景图吸到全屋正中央；若冻结分镜在桌面坐姿角色与地面矮宠同框拍写了「中近景+右下角前景露出宠物圆脑袋」，必须直接覆盖改写为「能同时拍全电竞椅座与浅木地板面的斜俯全身/中全景，宠物全身稳蹲在星或椅轮旁半步的同一中景地板面上」（严禁保留「前景下沿露猫头」以免地板宠物悬浮到桌沿高度冒耳朵），同时拦截坐姿尾帧未起身却写成桌旁直起身靠桌的悬浮穿模；同时严查收尾段：收尾只能概括最后一拍画框内实际可见的定格状态（若最后一拍结束在连续移动途中尚未停稳，则改写为「画面结束在……正朝某处移动的瞬间」，严禁把「画面定格在」与「朝某处挪近/走去」拼成动静矛盾句导致人物原地踏步），若混入了 continuityOut 里的画外角色、远处家具或全屋总览，立刻删去画外内容。
 3. 台词卡点与画面文字（音画边界 + 语速预算）：严禁删改任何逐字台词或出镜角色登记名；清除 dialogue 之外用中文双引号“”编造的任何叹词或反应叫声；每条开口台词（含画外音）必须写明明确的性别与年龄感声线（成年男声/少女声/幼童女声等；年幼女孩统一用「幼童女声」或「软萌少女声」、把「幼女声」改为「幼童女声」，单字思考沉吟如“嗯……”补明双唇轻合发出轻柔思考鼻音防配成张嘴长叹气），补全裸「说：/低沉说：」；核对每句开口与结束秒数（按约 5–6 字/秒留足语速，中间拍距下次切镜留 ≥0.3–0.4 秒缓冲，片尾留 ≥0.5 秒余量）；画面内气泡/标牌文字注明「画面内文字只作图形显示，全程不朗读出声」，清除文字描写附近带双引号的拟声词；核查头顶气泡弹出方位是否落在画框留白充足一侧（如人物位于画面偏右时改至头顶上方或左上方留白处，禁写「头顶右侧」挤出画框），且气泡内涉及身体与家具/道具关系的简笔画须改写为头身完整的极简Q版小人+道具轮廓（严禁保留孤立的「臀部简笔画」「下半身简笔画」防画成无头长腿家具怪）。
 4. 表情正向词与闪回区分（纯正向视觉词法则）：彻底查杀整稿所有视觉描写中的负向禁用词——不仅包括「不皱眉、不眯眼、不鼓腮、不哭 / no frowning」等负向表情词，也包括「不外翻、不掀开、不漏出、敞口箱」等负向物体/状态词与未揭晓的容器内部隐藏结构词（如「顺着内部圆环中空」），全部改写为正向可见的几何形态、表情肌肉与表面材质（例如温和认真/守着改写为「眼睛睁得圆圆亮晶晶、眉毛高高舒展放松、嘴角柔和微扬、神情平和天真」；未拆封闭合容器受压改写为「顶盖从中央缝隙向里向下折弯成深V形塌坑紧夹两侧，四周箱壁完好围合，折瘪处与边缘仍散落前序碎屑或内容物」）；**但绝不把喜剧/萌系拍里的 O_O 空白圆圈眼、豆豆眼、旋转蚊香眼、亮晶晶星星眼、气鼓鼓圆润鼓脸、头顶大汗滴/小白魂、傲娇撇嘴或开心时背景柔和漂浮的粉红小花/暖金星光误删或抹平成平和天真微笑，且凡出现卡通变形眼的拍次若混入了「明亮清晰的双眼」「圆滚滚的大眼睛」或「瞳孔骤缩」等矛盾词，立刻删去矛盾词并强制展开成纯视觉几何形态——豆豆眼写纯黑实心小圆点（无眼白与虹膜）、O_O 写大纯白空心圆圈+中心极小黑点、蚊香眼写两个高速旋转的黑白同心螺旋圆圈、星星眼写两只瞳孔化作亮金色四角星、气鼓鼓鼓脸写双颊像小仓鼠般圆滚滚鼓起配淡粉腮红、大汗滴写明额角浅蓝卡通水滴**；只删硬叠在实景背景上刺眼廉价的漫画放射线/速度线/集中线；独立全屏闪回/回忆/整段脑补切场禁止清亮日光，固定写清纯白淡入 + 柔和低饱和暖白柔焦薄雾滤镜与四角乳白晕影 + 末尾渐白淡出；但人物在当前实景里头顶弹出的云朵/虚线联想气泡须保留主画面人物与房间的清晰实景，只让气泡内部带柔和暖白柔焦，绝不误把头顶联想气泡强改成全屏薄雾闪回；若草稿或冻结分镜出现「嘴角一圈白奶粉胡子/白色胡子/挂着白印/嘴边碎屑或奶油酱渍」，必须直接覆盖并彻底删去「胡子/一圈白粉/挂着白印」字样，统一改写为「两侧脸颊侧毛或脸蛋上仅点缀两三粒极细小的干燥哑光白粉点，嘴唇边缘与下巴保持原色干爽洁净」（哪怕冻结分镜 visualDesign 或 acceptanceCriteria 写了白胡子也必须覆盖，绝不保留「胡子」字眼防赛璐璐视频画成怪异流口水白沫或假胡块）。
-5. 音效瘦身与静默留白（音画洁癖）：每拍精简保留 1–2 个真实环境声或物理动作声，彻底删改一切非物理的虚拟卡通/喜剧/综艺/电子贴片音效（包括惊呆喜剧重音噔、气泡轻响啵、石化咔嚓、低沉咯噔骤停、木鱼急刹、电子警报哔、廉价水滴嘀嗒、刺耳综艺问号叮咚等，哪怕上游分镜误写也必须直接删除并改为动作声骤停与干净寂静留白）；画外声源严禁出现画框角落坐标或画外物体/家电外形词，一律改成纯声学方向与质感描写；去掉环境声、动作拟声词与非语言反应的所有多余双引号，删除无意义的 0.x 秒非关键碎气音（绝不只挪后 0.2 秒）与机械杂音，**但绝不误删角色鲜活的萌系动作人声（如幼崽迈步/搬东西时的轻快嘿咻嘿咻、用力唔嘿、开心哼哼、吃东西嗯～、惊讶诶？）**；后段要求无人声停留时写明动作定格不续演。${isComedyStyleBible(input?.styleBible) ? "\n（轻喜剧精炼保护：若草稿已简洁准确、无参考图冲突与物理穿模，保持干脆精炼原貌放行，严禁往草稿里倒灌冗余风声、碎吸气或繁琐微表情形容词冲淡原剧本节奏！）" : ""}
+5. 音效瘦身与静默留白（音画洁癖）：${audioAuditClause}每拍精简保留 1–2 个真实环境声或物理动作声，彻底删改一切非物理的虚拟卡通/喜剧/综艺/电子贴片音效（包括惊呆喜剧重音噔、气泡轻响啵、石化咔嚓、低沉咯噔骤停、木鱼急刹、电子警报哔、廉价水滴嘀嗒、刺耳综艺问号叮咚等，哪怕上游分镜误写也必须直接删除并改为动作声骤停与干净寂静留白）；画外声源严禁出现画框角落坐标或画外物体/家电外形词，一律改成纯声学方向与质感描写；去掉环境声、动作拟声词与非语言反应的所有多余双引号，删除无意义的 0.x 秒非关键碎气音（绝不只挪后 0.2 秒）与机械杂音，**但绝不误删角色鲜活的萌系动作人声（如幼崽迈步/搬东西时的轻快嘿咻嘿咻、用力唔嘿、开心哼哼、吃东西嗯～、惊讶诶？）**；后段要求无人声停留时写明动作定格不续演。${isComedyStyleBible(input?.styleBible) ? "\n（轻喜剧精炼保护：若草稿已简洁准确、无参考图冲突与物理穿模，保持干脆精炼原貌放行，严禁往草稿里倒灌冗余风声、碎吸气或繁琐微表情形容词冲淡原剧本节奏！）" : ""}
 6. 动作密度与三维运动轨迹校对（全 3D 轨迹法则 + 时间预算）：①全三维轨迹体检：逐拍检查所有人、宠、载具与物件的位移、转身、扑跃、推拉、开关与形变，无论横向（左↔右）、纵深（前↔后/由远及近）、垂直（上↔下）还是斜向，都必须补全「起拍初态（含门灯闭合/熄灭态）→ 明确三维运动路径与经过参照物 → 接触受力 → 落点终态与附着物延续」，杜绝只写结果、漏起手、漏路径或道具凭空出现（但 0.3–1 秒原地喜剧瞬发反应、猛地僵住、骤然弹跳或冒 O_O 保持干脆急刹，不硬拆慢动作），并拦截闭合门窗/墙体的物理穿模矛盾——当房门或柜门在本拍仍处于完全闭合状态时，室内侧不存在「门后空隙」，凡同时出现「房门闭合」与「钻进门后空隙/藏在门后/盯门缝」的，一律改写为「紧贴闭合门框一侧的实心墙边/墙角阴影处猫腰蹲伏、侧头盯向闭合门板与门把手」；同时拦截「人器前后语序颠倒与Q版贴椅悬空反端」矛盾——当角色面朝某侧贴身带座椅/载具移动（如不离座把木椅贴在屁股上朝左蹭行、推椅、拉车）时，若正文把空间顺序写成「右侧为木椅与某角色」（把背后的椅子排到人物前方）或同时写了「干脆/直立起身」与「向上提使四条椅腿离地悬空」（会迫使 2–3 头身短手角色站到椅背后面把整把椅子斜端在胸前半空），必须立即修正为「角色在前（面朝前进方向）、木椅紧贴在其身后（写明椅面朝前托住臀部、椅背在后），角色保持屈膝半蹲臀部持续紧贴椅面不分开、双手反手向后扣紧身侧两侧扶手使椅腿贴地（或仅擦地微移）同步小步蹭近」；同时拦截「摇头否认被扩写成脑袋左右摇晃与残影白烟」：凡情境或对白属于否认/拒绝，草稿却写成「小脑袋/脑袋左右摇晃、疯狂摇晃、狂摇、晃脑袋、摇成残影」的，必须彻底删去「摇晃」「晃脑」「残影」字眼，直接改写为纯正向水平转头「脖颈保持竖直稳立，脸庞与下巴沿水平方向依次向左转再向右转快速摇头三次」（防视频模型把“摇晃”画成歪脖子钟摆晃脑、把“残影”画成脸侧灰白烟丝）；同时核查「同镜跨拍手部/小道具握持状态闭环与承托物理一致性」：若前一拍角色已将手持小物件（如杯盏、餐具、书本、工具等）放回桌面或已松手，后续同镜切拍绝不可未经伸手拿取动作就凭空写该手已握住该物件，必须补出自然伸手触碰/端起的起手动作或保持该物件稳放桌面；并核对承托状态与声画物理一致（稳放桌面器皿受触碰或手抖时只出现与桌面/托碟磕碰及液面微颤，绝不同时写出悬空端的剧烈晃荡泼洒与贴桌的器皿碰碟声，且手抖等突发肢体动作须交代明确的受力牵扯或情绪触发）；②时间预算匀秒：检查 ≤1.5 秒超短拍（是否塞进 2+ 跨空间动作）和 3–4 秒短拍（是否塞进 3+ 跨空间连续搬运/走位步骤或绕路大动作），在严格保持总时长、镜头顺序、角色名与逐字台词不变的前提下，主动精简冗余过渡路线或从相邻宽松拍匀出 0.5–0.8 秒并同步重算动作、台词与音效秒数（但单拍内只是 1 个脆生生的原地喜剧瞬发反应、急刹石化或 1 秒揭底定格时，保留其干脆短拍，绝不强行匀秒拉慢）；③文本与禁令：修复重复句、错乱标点，${tokenProhibition}。
 
 硬红线（违反即判审稿失败）：
 - ${formatConstraint}
 - 若冻结输入有 artStyle，精修稿必须逐字保留该画风名。
-- 本片段 beats 中所有出场角色登记名与所有台词原话必须一字不差保留。
+- 本片段 beats 中所有出场角色登记名与所有未被参考音频指定接管的台词原话必须一字不差保留。
 - ${tokenHardRedline}
 
 只输出严格 JSON（不要 Markdown 代码块或多余解释）：

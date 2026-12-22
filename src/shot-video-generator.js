@@ -972,7 +972,9 @@ function extensionForMime(mimeType) {
     "audio/mpeg": ".mp3",
     "audio/mp4": ".m4a",
     "audio/wav": ".wav",
-    "audio/x-wav": ".wav"
+    "audio/x-wav": ".wav",
+    "audio/ogg": ".ogg",
+    "audio/flac": ".flac"
   })[mimeType] || ".bin";
 }
 

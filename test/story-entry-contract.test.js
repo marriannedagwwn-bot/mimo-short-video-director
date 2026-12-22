@@ -48,6 +48,8 @@ import {
 } from "../src/prompt-anchors.js";
 import { mockNarrativeFullStory } from "../src/mock.js";
 import { fullStoryCharacterRegistryInput, mockFullStoryCharacterRegistry } from "../src/full-story-character-registry.js";
+import { fullStoryCharacterRegistryPrompt } from "../src/full-story-character-registry-prompt.js";
+import { buildQwenRequestBody } from "../src/qwen-client.js";
 import legacyFullStorySchema from "../src/contracts/schemas/legacy-full-story-strict.schema.json" with { type: "json" };
 import { storyboardPrompt, storyboardPromptWithLockedDialogue } from "../src/storyboard-prompts.js";
 import { storyEntryDialogueFaithfulness } from "../src/story-entry-dialogue-check.js";
@@ -421,4 +423,44 @@ test("按原文拆场的真实调用：用拆场提示词与剧情入口系统�
   assert.ok(live.calls[0].prompt.includes(STORY_SCENE_SCRIPT_MARKER));
   assert.ok(live.calls[0].prompt.includes(JSON.stringify(fullTextSource.storyText)));
   assert.equal(live.calls[0].systemPrompt, STORY_ENTRY_SYSTEM_PROMPT);
+});
+
+test("粘贴完整故事的第二轮整理角色表，只有千问 JSON 模式补充 JSON 输出指令", async () => {
+  const storyEntry = { storyMode: "fullStoryText", storySource: fullTextSource };
+  const boundary = storyEntryWorkflow([rawGuardrails()]);
+  const visualGuardrails = await boundary.workflow.createStoryEntryVisualGuardrails({ creatorProfile: profile }, { storyEntry });
+  const raw = mockNarrativeFullStory({ creatorProfile: profile, visualGuardrails, storySource: fullTextSource, targetDurationSeconds: 60 });
+  const registry = mockFullStoryCharacterRegistry(fullStoryCharacterRegistryInput(raw, profile));
+  const input = { creatorProfile: profile, visualGuardrails, fullStorySchemaVersion: "full_story/1.2" };
+  const baseline = storyEntryWorkflow([raw, registry]);
+  await baseline.workflow.createFullStory(input, { storyEntry });
+  const original = baseline.calls[1].prompt;
+  assert.doesNotMatch(original, /json/iu);
+  for (const [model, jsonMode, needsJson] of [
+    ["qwen3.8-27b", true, true],
+    ["qwen3.8-27b", false, false],
+    ["kimi-k3", true, false],
+    ["ZHIPU/GLM-5.3", true, false]
+  ]) {
+    const calls = [];
+    const config = { model: "qwen3.7-max", jsonMode };
+    const storyClient = { config, async generateJson(args) {
+      calls.push(buildQwenRequestBody(config, args, args));
+      return structuredClone(calls.length === 1 ? raw : registry);
+    } };
+    const workflow = new WorkflowService({ storyClient, storyProvider: "Qwen", storyModel: model, characterBoundaryKey: KEY });
+    const story = await workflow.createFullStory(input, { storyEntry });
+    assert.equal(calls.length, 2);
+    assert.deepEqual(story.sceneScript, raw.sceneScript);
+    assert.equal(calls[1].messages[0].content, STORY_ENTRY_SYSTEM_PROMPT);
+    if (needsJson) {
+      assert.equal(calls[1].response_format.type, "json_object");
+      assert.match(calls[1].messages[1].content, /仅输出一个 JSON 对象/);
+    } else assert.equal(calls[1].messages[1].content, original);
+  }
+  const sample = fullStoryCharacterRegistryInput(raw, profile);
+  for (const provider of ["MiMo", "DeepSeek", "Claude", "Gemini"]) {
+    assert.equal(fullStoryCharacterRegistryPrompt(sample, { provider, model: "qwen3.8-27b", client: { config: { jsonMode: true } } }),
+      fullStoryCharacterRegistryPrompt(sample));
+  }
 });

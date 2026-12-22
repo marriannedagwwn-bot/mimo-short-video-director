@@ -202,10 +202,12 @@ test("视频节点接收多份参考图片、视频和音频，拒绝文本和 P
     makeFile("ref.png", "image/png"),
     makeFile("ref.webp", "image/webp"),
     makeFile("clip.mov", ""),
-    makeFile("voice.m4a", "")
+    makeFile("voice.m4a", ""),
+    makeFile("lullaby.ogg", ""),
+    makeFile("lullaby.flac", "")
   ], "video");
   assert.equal(mixed.ok, true);
-  assert.deepEqual(mixed.files.map(f => f.type), ["image/png", "image/webp", "video/quicktime", "audio/mp4"]);
+  assert.deepEqual(mixed.files.map(f => f.type), ["image/png", "image/webp", "video/quicktime", "audio/mp4", "audio/ogg", "audio/flac"]);
 
   for (const bad of [
     makeFile("note.txt", "text/plain"),
@@ -215,6 +217,33 @@ test("视频节点接收多份参考图片、视频和音频，拒绝文本和 P
     const res = validateNodeDropFiles([bad], "video");
     assert.equal(res.ok, false);
   }
+});
+
+test("音频节点仅接收单个 MP3 / WAV / M4A / OGG / FLAC 音频文件，拒绝图片、视频与多文件", () => {
+  for (const [name, type, expected] of [
+    ["lullaby.mp3", "audio/mpeg", "audio/mpeg"],
+    ["lullaby.mp3", "audio/mp3", "audio/mpeg"],
+    ["lullaby.m4a", "audio/x-m4a", "audio/mp4"],
+    ["lullaby.wav", "", "audio/wav"],
+    ["lullaby.ogg", "", "audio/ogg"],
+    ["lullaby.flac", "audio/x-flac", "audio/flac"]
+  ]) {
+    const res = validateNodeDropFiles([makeFile(name, type)], "referenceAudio");
+    assert.equal(res.ok, true, `${name} (${type}) 应当通过`);
+    assert.equal(res.files[0].type, expected);
+  }
+  for (const bad of [
+    makeFile("pic.png", "image/png"),
+    makeFile("clip.mp4", "video/mp4"),
+    makeFile("note.txt", "text/plain")
+  ]) {
+    const res = validateNodeDropFiles([bad], "referenceAudio");
+    assert.equal(res.ok, false);
+    assert.match(res.error, /MP3、WAV、M4A/);
+  }
+  const multi = validateNodeDropFiles([makeFile("1.mp3", "audio/mpeg"), makeFile("2.wav", "audio/wav")], "referenceAudio");
+  assert.equal(multi.ok, false);
+  assert.match(multi.error, /1 个/);
 });
 
 test("mountCanvasNodeDrop 按选中节点状态处理拖入高亮、拒绝与清理", () => {

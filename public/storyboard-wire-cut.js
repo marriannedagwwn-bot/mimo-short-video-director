@@ -26,9 +26,9 @@ export function mountWireCut(viewport, { canCut, disconnect }) {
       for (const el of elements) {
         if (!el.classList.contains("sc-wire-hit") || !viewport.contains(el)) break;
         if (stroke.hits.has(el)) continue;
-        const [node, shot] = JSON.parse(el.dataset.link);
-        if (!canCut(node, shot)) continue;
-        stroke.hits.set(el, [node, shot]);
+        const [node, shot, kind] = JSON.parse(el.dataset.link);
+        if (!canCut(node, shot, kind)) continue;
+        stroke.hits.set(el, [node, shot, kind]);
         el.classList.add("sc-cut-hit");
       }
     }

@@ -863,3 +863,142 @@ test("参考视频节点接入单镜起草与终审：抽帧送模、缓存摘�
   assert.equal(manualResult.videoPrompt, promptWithVideo1);
   assert.equal(manualResult.referenceImagesDigest, combinedDigest);
 });
+
+test("参考音频节点接入单镜起草与终审：精确对齐运行时 @音频N 序号、支持替换指定哼唱台词、Gemini 原音送模与非音频模型降级保护", async () => {
+  const {
+    connectedPromptAudios,
+    promptImagesDigest,
+    promptReferencesDigest,
+    samePromptAudios
+  } = await import("../public/shot-prompt-images.js");
+  const { shotNodeInputs } = await import("../public/storyboard-material-nodes.js");
+  const { workflow, plan } = await storyboardFixture();
+  const { shotId } = shotWithDialogueAndCharacters(plan);
+  const shot = plan.shotPlan.find(s => s.shotId === shotId);
+  const firstBeatWithDialogue = shot.beats.find(b => b.dialogue.length > 0);
+  const replacedLine = firstBeatWithDialogue.dialogue[0];
+  const projected = singleShotPromptInput(plan, shotId, TARGET);
+  const { videoPrompt: basePrompt } = await workflow.createShotVideoPrompt({ plan, shotId, planDigest: "fixture", target: TARGET });
+  const audioDataUrl = "data:audio/mpeg;base64,SUQzBAAAAAA=";
+
+  // 1) 画布音频节点提取、替换台词绑定与缓存摘要联动
+  const nodes = new Map([
+    ["aud-1", {
+      id: "aud-1",
+      type: "referenceAudio",
+      targets: new Set([shotId]),
+      text: "开场哥伦比娅贴门闭眼哼唱旋律，第5秒开门戛然而止",
+      replacesDialogue: { shotId, speaker: replacedLine.speaker, text: replacedLine.text },
+      asset: { mediaType: "audio", source: "upload", name: "新月的摇篮曲（其一）伴月同眠.mp3", durationSeconds: 4.0, sizeBytes: 4096, dataUrl: audioDataUrl }
+    }],
+    ["aud-empty", {
+      id: "aud-empty",
+      type: "referenceAudio",
+      targets: new Set([shotId]),
+      text: "尚未上传音频的空节点",
+      asset: null
+    }],
+    ["aud-other", {
+      id: "aud-other",
+      type: "referenceAudio",
+      targets: new Set(["A99"]),
+      text: "",
+      asset: { mediaType: "audio", source: "upload", name: "别镜.mp3", durationSeconds: 3.0, sizeBytes: 1024, dataUrl: "data:audio/mpeg;base64,BBBB" }
+    }]
+  ]);
+  const nodeInputs = shotNodeInputs(nodes, shotId);
+  assert.equal(nodeInputs.audios.length, 1);
+  assert.equal(nodeInputs.audios[0].audioNote, "开场哥伦比娅贴门闭眼哼唱旋律，第5秒开门戛然而止");
+  assert.deepEqual(nodeInputs.audios[0].replacesDialogue, { speaker: replacedLine.speaker, text: replacedLine.text });
+
+  const connectedAudios = connectedPromptAudios(nodes, shotId);
+  assert.equal(connectedAudios.length, 1);
+  assert.equal(connectedAudios[0].name, "新月的摇篮曲（其一）伴月同眠.mp3");
+  assert.ok(samePromptAudios([{ index: 2, ...connectedAudios[0] }], [{ index: 2, ...connectedAudios[0] }]));
+  assert.ok(!samePromptAudios([{ index: 2, ...connectedAudios[0] }], [{ index: 1, ...connectedAudios[0] }]));
+
+  // 模拟前面已有 1 段角色音色样音（参考音频1），因此画布音频节点运行时序号为 2（@音频2 / 参考音频2）
+  const referenceAudios = [{
+    index: 2,
+    name: "新月的摇篮曲（其一）伴月同眠.mp3",
+    durationSeconds: 4.0,
+    dataUrl: audioDataUrl,
+    note: "开场闭眼哼唱旋律",
+    replacesDialogue: { speaker: replacedLine.speaker, text: replacedLine.text }
+  }];
+  const audioDigest = await promptReferencesDigest([], [], referenceAudios);
+  assert.notEqual(audioDigest, await promptImagesDigest([]));
+  assert.notEqual(audioDigest, await promptReferencesDigest([], [], [{ ...referenceAudios[0], replacesDialogue: undefined }]));
+
+  // 2) 确定性判据校验：
+  // - 未连参考音频时写 @音频2 报 SHOT_PROMPT_UNBOUND_REFERENCE_TOKEN
+  // - 连了 index=2 时，写 @音频1（角色样音编号）报 UNBOUND + AUDIO_UNREFERENCED；漏写报 AUDIO_UNREFERENCED
+  // - 指定 replacesDialogue 后，若仍把被替换的原台词写进双引号，报 SHOT_PROMPT_REPLACED_DIALOGUE_CONFLICT；去掉被替换原台词并写 @音频2 则完美通过！
+  const promptReplacedClean = basePrompt
+    .replaceAll(`“${replacedLine.text}”`, "伴随 @音频2 中的空灵摇篮曲旋律轻柔哼唱")
+    .replaceAll(`${replacedLine.speaker}：${replacedLine.text}`, `${replacedLine.speaker}伴随 @音频2 中的空灵摇篮曲旋律轻柔哼唱`);
+  const promptStillQuotedConflict = basePrompt.replace(
+    NO_BACKGROUND_MUSIC_SENTENCE,
+    `伴随 @音频2 哼唱：“${replacedLine.text}”。\n${NO_BACKGROUND_MUSIC_SENTENCE}`
+  );
+  const promptWrongAudioIndex1 = promptReplacedClean.replaceAll("@音频2", "@音频1");
+
+  assert.deepEqual(
+    shotVideoPromptViolations({ videoPrompt: promptReplacedClean }, projected, { referenceAudios: [] }).map(i => i.code),
+    ["SHOT_PROMPT_DIALOGUE_MISSING", "SHOT_PROMPT_UNBOUND_REFERENCE_TOKEN"]
+  );
+  assert.deepEqual(
+    shotVideoPromptViolations({ videoPrompt: promptReplacedClean }, projected, { referenceAudios }),
+    []
+  );
+  assert.deepEqual(
+    shotVideoPromptViolations({ videoPrompt: promptStillQuotedConflict }, projected, { referenceAudios }).map(i => i.code),
+    ["SHOT_PROMPT_REPLACED_DIALOGUE_CONFLICT"]
+  );
+  assert.deepEqual(
+    shotVideoPromptViolations({ videoPrompt: promptWrongAudioIndex1 }, projected, { referenceAudios }).map(i => i.code),
+    ["SHOT_PROMPT_UNBOUND_REFERENCE_TOKEN", "SHOT_PROMPT_REFERENCE_AUDIO_UNREFERENCED"]
+  );
+
+  // 3) Gemini 写稿模型会直接收到 data:audio/mpeg 内联音频；MiMo/Qwen 写稿模型不把 data:audio 塞进图片 frames，但照常收到结构化音频定位与替换指令
+  const mimoRequests = scriptedClient(workflow, [{ videoPrompt: promptReplacedClean }]);
+  const mimoDraft = await workflow.createShotVideoPrompt({
+    plan, shotId, planDigest: "fixture", target: TARGET,
+    referenceAudios, referenceImagesDigest: audioDigest
+  });
+  assert.equal(mimoRequests.length, 1);
+  assert.deepEqual(mimoRequests[0].frames || [], []);
+  assert.match(mimoRequests[0].prompt, /参考音频2（新月的摇篮曲（其一）伴月同眠\.mp3，时长 4\.0 秒/u);
+  assert.match(mimoRequests[0].prompt, /指定替换角色/u);
+  assert.equal(mimoDraft.videoPrompt, promptReplacedClean);
+
+  const geminiRequests = [];
+  workflow.clients.Gemini = {
+    async requestCompletion(req) {
+      geminiRequests.push(req);
+      const payload = geminiRequests.length === 1
+        ? { videoPrompt: promptReplacedClean }
+        : {
+            auditChecklist: [{ dimension: "音效瘦身与静默留白", status: "pass", detail: "已核对 @音频2 替换哼唱台词位置" }],
+            connectionWarnings: [],
+            videoPrompt: promptReplacedClean
+          };
+      return { parsed: payload, content: JSON.stringify(payload), finishReason: "stop", requestId: "", usage: null, raw: JSON.stringify(payload) };
+    }
+  };
+  const geminiResult = await workflow.createShotVideoPrompt({
+    plan, shotId, planDigest: "fixture", target: TARGET,
+    referenceAudios, referenceImagesDigest: audioDigest,
+    enableFinalReview: true,
+    modelOverrides: {
+      shotVideoPrompt: { provider: "Gemini", model: "gemini-4-hydrogen" },
+      shotVideoPromptReview: { provider: "Gemini", model: "gemini-4-hydrogen" }
+    }
+  });
+  assert.equal(geminiRequests.length, 2);
+  assert.deepEqual(geminiRequests[0].frames.map(f => f.dataUrl), [audioDataUrl]);
+  assert.match(geminiRequests[0].frames[0].label, /参考音频 · 音频2（新月的摇篮曲（其一）伴月同眠\.mp3 · 时长 4\.0 秒/u);
+  assert.deepEqual(geminiRequests[1].frames.map(f => f.dataUrl), [audioDataUrl]);
+  assert.equal(geminiResult.videoPrompt, promptReplacedClean);
+  assert.ok(!JSON.stringify(geminiResult).includes("data:audio"));
+});

@@ -43,6 +43,31 @@ export function connectedPromptVideos(nodes, shotId) {
   return videos;
 }
 
+export function connectedPromptAudios(nodes, shotId) {
+  const audios = [];
+  for (const node of nodes?.values() || []) {
+    if (node.removed || node.type !== "referenceAudio" || !node.targets.has(shotId)) continue;
+    const url = node.asset?.dataUrl;
+    if (!url) continue;
+    const name = String(node.asset?.name || node.label || "参考音频").slice(0, 160);
+    const durationSeconds = Number(node.asset?.durationSeconds) || 0;
+    const note = String(node.text || "").trim().slice(0, 240);
+    const rd = node.replacesDialogue?.shotId === shotId && node.replacesDialogue.speaker && node.replacesDialogue.text
+      ? { speaker: String(node.replacesDialogue.speaker), text: String(node.replacesDialogue.text) }
+      : undefined;
+    if (!audios.some(audio => audio.url === url)) {
+      audios.push({
+        url,
+        name,
+        durationSeconds,
+        ...(note ? { note } : {}),
+        ...(rd ? { replacesDialogue: rd } : {})
+      });
+    }
+  }
+  return audios;
+}
+
 export function samePromptImages(left, right) {
   return left?.length === right.length && right.every(({url, role, name, cameraBeat}, i) =>
     url === left[i].url && role === left[i].role && name === left[i].name && JSON.stringify(cameraBeat) === JSON.stringify(left[i].cameraBeat));
@@ -53,6 +78,20 @@ export function samePromptVideos(left, right) {
   const b = Array.isArray(right) ? right : [];
   return a.length === b.length && b.every(({ url, name, durationSeconds }, i) =>
     url === a[i].url && name === a[i].name && Number(durationSeconds || 0) === Number(a[i].durationSeconds || 0));
+}
+
+export function samePromptAudios(left, right) {
+  const a = Array.isArray(left) ? left : [];
+  const b = Array.isArray(right) ? right : [];
+  return a.length === b.length && b.every((item, i) => {
+    const prev = a[i] || {};
+    return Number(item.index || 0) === Number(prev.index || 0)
+      && (item.dataUrl || item.url || "") === (prev.dataUrl || prev.url || "")
+      && item.name === prev.name
+      && Number(item.durationSeconds || 0) === Number(prev.durationSeconds || 0)
+      && String(item.note || "") === String(prev.note || "")
+      && JSON.stringify(item.replacesDialogue || null) === JSON.stringify(prev.replacesDialogue || null);
+  });
 }
 
 export async function preparePromptVideos(videos = []) {
@@ -96,10 +135,11 @@ export async function promptImagesDigest(images) {
   return Array.from(hash, n => n.toString(16).padStart(2,"0")).join("");
 }
 
-export async function promptReferencesDigest(images = [], videos = []) {
+export async function promptReferencesDigest(images = [], videos = [], audios = []) {
   const listImages = Array.isArray(images) ? images : [];
   const listVideos = Array.isArray(videos) ? videos : [];
-  if (!listVideos.length) return promptImagesDigest(listImages);
+  const listAudios = Array.isArray(audios) ? audios : [];
+  if (!listVideos.length && !listAudios.length) return promptImagesDigest(listImages);
   const payload = {
     images: listImages.map(({ role, name, dataUrl, cameraBeat }) => (
       cameraBeat ? [role, name, dataUrl, cameraBeat.shotId, cameraBeat.startSeconds, cameraBeat.endSeconds] : [role, name, dataUrl]
@@ -108,7 +148,17 @@ export async function promptReferencesDigest(images = [], videos = []) {
       name,
       Number(durationSeconds) || 0,
       (Array.isArray(frames) ? frames : []).map(({ timestampSeconds, dataUrl }) => [Number(timestampSeconds) || 0, dataUrl])
-    ])
+    ]),
+    ...(listAudios.length ? {
+      audios: listAudios.map(({ index, name, durationSeconds, dataUrl, url, note, replacesDialogue }) => [
+        Number(index) || 1,
+        name,
+        Number(durationSeconds) || 0,
+        String(dataUrl || url || ""),
+        String(note || ""),
+        replacesDialogue ? [replacesDialogue.speaker, replacesDialogue.text] : null
+      ])
+    } : {})
   };
   const bytes = new TextEncoder().encode(JSON.stringify(payload));
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));

@@ -27,6 +27,27 @@ export const NODE_DROP_SPECS = {
     multipleError: "文字节点每次只能拖入 1 个文本文件。",
     sizeError: "文本文件不能超过 512 KB。"
   },
+  referenceAudio: {
+    multiple: false,
+    allowedMimes: [
+      "audio/mpeg",
+      "audio/mp4",
+      "audio/wav",
+      "audio/x-wav",
+      "audio/ogg",
+      "audio/flac"
+    ],
+    extToMime: {
+      ".mp3": "audio/mpeg",
+      ".m4a": "audio/mp4",
+      ".wav": "audio/wav",
+      ".ogg": "audio/ogg",
+      ".flac": "audio/flac"
+    },
+    hint: "松开拖入 MP3 / WAV / M4A / OGG / FLAC 音频",
+    typeError: "音频节点仅支持拖入 MP3、WAV、M4A、OGG 或 FLAC 音频文件。",
+    multipleError: "音频节点每次只能拖入 1 个音频文件。"
+  },
   video: {
     multiple: true,
     allowedMimes: [
@@ -39,7 +60,9 @@ export const NODE_DROP_SPECS = {
       "audio/mpeg",
       "audio/mp4",
       "audio/wav",
-      "audio/x-wav"
+      "audio/x-wav",
+      "audio/ogg",
+      "audio/flac"
     ],
     extToMime: {
       ".png": "image/png",
@@ -51,10 +74,12 @@ export const NODE_DROP_SPECS = {
       ".webm": "video/webm",
       ".mp3": "audio/mpeg",
       ".m4a": "audio/mp4",
-      ".wav": "audio/wav"
+      ".wav": "audio/wav",
+      ".ogg": "audio/ogg",
+      ".flac": "audio/flac"
     },
     hint: "松开拖入参考素材（图片 / 视频 / 音频）",
-    typeError: "视频节点仅支持拖入图片（PNG/JPG/WebP）、视频（MP4/MOV/WebM）或音频（MP3/M4A/WAV）。"
+    typeError: "视频节点仅支持拖入图片（PNG/JPG/WebP）、视频（MP4/MOV/WebM）或音频（MP3/M4A/WAV/OGG/FLAC）。"
   }
 };
 
@@ -63,7 +88,12 @@ export const NODE_DROP_SPECS = {
  */
 export function normalizeMime(raw) {
   const mime = String(raw || "").split(";", 1)[0].trim().toLowerCase();
-  return mime === "image/jpg" ? "image/jpeg" : mime;
+  if (mime === "image/jpg") return "image/jpeg";
+  if (mime === "audio/mp3") return "audio/mpeg";
+  if (mime === "audio/m4a" || mime === "audio/x-m4a") return "audio/mp4";
+  if (mime === "audio/wave") return "audio/wav";
+  if (mime === "audio/x-flac") return "audio/flac";
+  return mime;
 }
 
 /**
