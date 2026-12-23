@@ -71,3 +71,14 @@ DIRECTOR_V7_STREAM_IDLE_TIMEOUT_MS=180000
 4. **15 部参考原片（360 帧）喜剧分镜与单镜提示词全题型调度 + 左侧粘贴剧本勾选开关**：
    - `src/director-plan-style-bibles.js`（`comedy-contrast-45ep` 的 `comedyStoryboardGuide` 与 `comedyShotGuide`）升级为 5 条底层机位铁律（横版平视舞台同轴 0 秒硬切、零过肩前景虚化遮挡、满屏居中无声证物特写、揭底 0 秒切占画框 75%–85% 贴脸大头 `O_O` 静帧、首尾同机位闭环）+ 6 类高频场面调度（3–5 人正面敞开群像站位、手机/平板从设备背面拍脸防小字乱码、背后灵无声入画抓包与单镜一明一暗偷窥/隔门听墙角、物理闹剧「蓄力→空景画外巨响→惨状」省帧跳切与「人走椅空」秒撤退、脑补/热血背景板 0 秒硬切秒破、按题型分流的 3 种干脆收尾），贯通 4.0 分镜设计、审阅、修订与 Seedance / Veo / MiniMax 单镜提示词；
    - 首页「从剧情开始 → 粘贴完整故事」新增 `#storySourceStyleBibleToggle` 可选勾选框（默认不勾选以保持无圣经故事的原始 digest 兼容；勾选后直接附带当前轻喜剧分镜圣经快照）。
+
+## 6. 2026-12-23 下线旧 6 进 2 盲评链路与 V7.3 反同质化及原片留白冷收口升级
+
+1. **彻底下线旧 6 进 2 盲评选题链路，开箱默认启用云端 DirectorV7 直出（`307011f`）**：
+   - 删除普通选题链路中的「一次出 6 条候选 → 二次 LLM 盲评挑 Top 2」双调机制与关联 Prompt/契约，统一收敛为单阶段按需直出；
+   - 未显式配置 `DIRECTOR_V7_BASE_URL` 且具备 `GEMINI_API_KEY` 时，默认直接启用 `DirectorV7 / qwen4-director-v7-gemini4-hybrid`（无本地/远程 V7 LoRA 地址时自动走纯云端 Gemini 4 Stage-1 + Stage-2 冷面直出，无需启动本地 `llama-server`）。
+2. **V7.3 反零食母题扎堆、零锚定原片结构与无声铁证冷收口、跨系列防换皮与串角剥离**：
+   - **偷吃/私藏甜点饱和熔断（`DIRECTOR_V7_TOPIC_SNACK_CLUSTER_COOLDOWN`）**：`detectSnackClusterSaturation` 检测本系列最近 6 条 `topic_history` 是否已出现 `>= 2` 条偷吃/私藏甜食零嘴选题（或同批已收录 1 条），触发时在 Prompt 注入零具体桥段锚定的 5 类日常切口导流并由 `lintDirectorV7ConceptRedlines` 硬拦截（作者 `direction` 显式点名吃喝/甜点/做饭时自动豁免）；
+   - **零示例锚定的原片进阶结构与留白冷收口**：解锁与「嘴硬翻车尾刀」并列的「客观视觉铁证特写（屏幕战绩/账单归零/残骸证据）+ 1–1.5 秒静音留白 + 2–5 字平淡短问/秒挂硬切」收尾，以及「假警报解除立 Flag 后真危机降临」「惨烈开局闪回因果再二次暴击」「假转机空欢喜连环破灭」结构，全程严禁在系统提示词塞入原片具体道具/桥段示例以杜绝照抄；
+   - **40 条标题避重与跨系列已出稿机制防换皮**：`src/workflow.js` 与 `src/director-v7-client.js` 将同系列标题避重窗口由 16 条扩至 40 条，并通过 `DirectorPlanLibrary.crossSeriesDraftHistory(series, { limit: 12 })` 拉取其他系列 `source='draft'` 已成稿核心机制纳入 Prompt 避重与 4-gram 机制克隆/字面卡载体漏洞硬拦截；
+   - **跨系列残留 `fixedCharacter` 唯一权威剥离**：当 `#fixedCharacter` 输入框残留名称经 `isCharacterExclusiveToOtherSeries(name, series)` 证实仅在其他系列建有角色卡、本系列未建卡且作者 `authorizedText` 未显式点名跨界联动时，唯一推导为切换系列残留并剥离（`ignoredCrossSeriesFixedCharacter`），同时保留显式跨系列联动与全新未建卡客串角色；`createTopics` 补齐轮数上限设为 `Math.min(4, Math.max(3, expectedCount + 1))`。

@@ -953,11 +953,19 @@ export class WorkflowService {
               throw new InputError(`${label}已附带图片或视频参考，但纯 A100 双脑模式仅支持纯文本共创；请切换为极速混合双脑（Gemini 4 + A100）或移除附件。`);
             }
           }
+          const turnAuthorizedForBundle = [
+            turn.userInput?.freeText || "",
+            ...(turn.userInput?.answers || []).map((a) => a.text || a.selectedLabel || ""),
+            turn.planState?.workingTitle || "",
+            turn.planState?.premise || "",
+            turn.creatorContext?.constraints || ""
+          ].filter(Boolean).join("\n");
           const libraryBundle = buildDirectorV7LibraryBundle({
             library: this.directorPlanLibrary,
             series,
             creatorContext: turn.creatorContext,
-            control
+            control,
+            authorizedText: turnAuthorizedForBundle
           });
           const { data, metadata } = await turnClient.createTurn({
             turn,
@@ -983,7 +991,7 @@ export class WorkflowService {
     const schema = withMemeUses(directorPlanTurnModelSchema(), context?.memeCandidates);
     const links = context ? await memeLinks(authorTexts(turn)) : [];
     const turnRecentTopics = context?.series && this.directorPlanLibrary
-      ? this.directorPlanLibrary.recentTopicHistory(context.series, 16)
+      ? this.directorPlanLibrary.recentTopicHistory(context.series, { limit: 16 })
       : [];
     const turnAuthorizedContext = [
       turn.userInput?.freeText || "",
@@ -1112,11 +1120,12 @@ export class WorkflowService {
           series,
           creatorContext: topicsInput.creatorContext,
           control,
-          topicCount: topicsInput.count
+          topicCount: topicsInput.count,
+          authorizedText: `${topicsInput.direction || ""}\n${topicsInput.creatorContext?.constraints || ""}`
         });
         const mergedExcludeTitles = [...new Set([
           ...(topicsInput.excludeTitles || []),
-          ...(!topicsInput.direction ? libraryBundle.recentTopics.slice(0, 16).map((item) => item.title) : [])
+          ...(!topicsInput.direction ? libraryBundle.recentTopics.slice(0, 40).map((item) => item.title) : [])
         ])];
         const { data, metadata } = await activeV7Client.createTopics({
           topicsInput,
@@ -1382,11 +1391,19 @@ export class WorkflowService {
       const v7Settings = this.resolveStage(STORY_PLANNER_STAGE, request);
       if (v7Settings.provider === DIRECTOR_V7_PROVIDER) {
         const label = stageLabel(STORY_PLANNER_STAGE);
+        const draftAuthorizedForBundle = [
+          draftInput.planState?.workingTitle || "",
+          draftInput.planState?.premise || "",
+          ...(draftInput.planState?.confirmed || []).map((c) => c?.statement || ""),
+          draftInput.revisionInstruction || "",
+          draftInput.creatorContext?.constraints || ""
+        ].filter(Boolean).join("\n");
         const libraryBundle = buildDirectorV7LibraryBundle({
           library: this.directorPlanLibrary,
           series,
           creatorContext: draftInput.creatorContext,
-          control
+          control,
+          authorizedText: draftAuthorizedForBundle
         });
         // 局部精修（已有成稿 + 修改意见）直走纯云端导演模型（如 Gemini 4），不再唤醒本地 14B 小模型
         const isPureCloudRevision = Boolean(

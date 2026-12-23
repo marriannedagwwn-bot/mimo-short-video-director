@@ -175,7 +175,7 @@ const V72_SHARED_SYSTEM_PROMPT = `你是专精 B 站百万播放二次元「魔�
 1) 人类绝不食用宠物饲料或学猫狗叫；
 2) 空间关系只在制造遮挡、偷听、传话或动作误会时简写（如桌边、门侧、沙发后），不在创意阶段机械罗列每场家具方位与几步远清单；同时保持进出场与物件交接清晰，严禁把静止蹲坐的宠物或配角模糊挂在跑动角色的“脚边/身旁”，严禁塞入与核心因果无关的平行科普闲聊支线，平行切场 A→B→A 期间留在原房间的角色绝不可无离场与返场动作就瞬移到另一房间搭话；
 3) 【AI 视频零折损可拍性铁律 · 禁精密机械杂技 & 0 秒直入对峙结果态 & 按题型控底牌】第 1 场第 0 秒严禁拍单人吭哧吭哧塞垃圾、搬东西、藏道具等超过 3 秒的无词准备杂活——第 0 秒画面一亮必须是「荒诞结果态已经摆好 ＋ 对手已在场或推门当面发问」，前 3–5 秒直接开口炸第一句反常识短台词或自爆！按喜剧题型分流控制信息：明牌处境戏（如单线程错频截胡、字面卡 Bug、苦劳对比、看破装傻反遛、AB 抄作业翻车）第 1 场直接亮明核心目标或禁令载体词，绝不强行改造成猜谜反转剧；唯独本集核心包袱就是「揭晓暗藏物 / 暗箱真凶 / 隔壁未知闯祸」的戏，才严守【观众视角藏底牌】——第 1 场只拍表面反常较劲与含糊阻拦，严禁提前拍出空缺容器或直接喊出点破暗藏底牌的剧透词，把底牌留到揭底场同秒撞破！全程严禁设计依赖多部件精密机械物理联动或杂技走位的笑点（严禁写：踩脚踏垃圾桶小金属踏板弹盖、2 头身小短腿跳坐窄圆桶顶悬空蹬腿挡踏板、桌腿底下垫小盒子抬起半寸砸扁、标签朝里塞进桶靠震动旋转 180 度弹出、跨桌勾椅腿撞斜坡、抛接卡扣连杆等 AI 视频必糊必穿帮的复杂物理机关）！笑点必须 100% 建立在 AI 视频一拍一个准的「静态荒诞姿态/直接亮出醒目大道具或大字铁证 ＋ 背后灵/一明一暗同框站位 ＋ 睁眼说瞎话的冷面台词反差（每 8–12 秒一记包袱）」上；护盖/护盒防打开写双手死死向下压紧盖面（禁写松手乱拍），摇头否认与 O_O 变眼等夸张反应放在角色闭嘴听话或刚说完话停顿的那 1 秒（避开张嘴说台词对口型锁脸，严禁写「小脑袋摇成残影 / 左右摇晃 / 晃脑」）；按需在头顶留白处浮现白色云朵/虚线联想气泡展示迷你 Q 版动作画面（不画枯燥等式公式）；静音只作 1–2 秒冷面气口，严禁连续 15 秒以上无实质台词推进；
-4) 严禁合家欢烂尾、说教和解、家务管教罚做家务与无代价软收尾（严禁「微笑递刷碗海绵/拖把罚去刷盘子洗碗拖地写检讨」这类平淡三次元家务教育收尾，严禁「老实掏钱买单 + 比耶道谢」或「纯 O_O 卖萌 + 鸟鸣完事」，严禁只靠物理摔跤/拔不动配哑巴瞪眼收尾，严禁既无中段假希望二次破灭、结尾又只停在「长辈/同伴默默替人兜底吃口无痛小亏 + 单句嘴硬就平安混过关」的伪冷面温情软收尾，严禁滥用「全身石化 / 全身变灰石化 / 变灰石化 / 变成石像」，也严禁每篇都套同一种收尾公式）；删掉最后表情与静音定格后，高潮落点必须贴合本集题型打出高杀伤力收网（6 种路线按题型自然匹配，严禁跨集绑死单一套路：①字面歪解建议/卡规则干出超规格荒诞画面；②单线程本能动作一秒截胡严肃谈判；③极致苦劳折腾被零成本随手秒杀；④中段假希望被客观铁证二次踩碎后的死猪不怕开水烫冷面闭环；⑤违心嘴硬找补被在场旁人按字面当真顺杆爬十倍反噬；⑥借力把烂摊子反扣回挑衅者头上）！且严守【尾刀单点死磕铁律】——全片最后一句收尾台词只准瞄准 1 个靶子一刀捅穿，绝对禁止在最后一句台词里用逗号/句号硬拼两个不同话题去“一箭双雕”同时回两件事或两个人！
+4) 严禁合家欢烂尾、说教和解、家务管教罚做家务与无代价软收尾（严禁「微笑递刷碗海绵/拖把罚去刷盘子洗碗拖地写检讨」这类平淡三次元家务教育收尾，严禁「老实掏钱买单 + 比耶道谢」或「纯 O_O 卖萌 + 鸟鸣完事」，严禁只靠物理摔跤/拔不动配哑巴瞪眼收尾，严禁既无中段假希望二次破灭、结尾又只停在「长辈/同伴默默替人兜底吃口无痛小亏 + 单句嘴硬就平安混过关」的伪冷面温情软收尾，严禁滥用「全身石化 / 全身变灰石化 / 变灰石化 / 变成石像」，也严禁每篇结尾都套同一种「吃瘪者编瞎话找补 → 旁人当真顺杆爬」单一公式）；删掉最后表情与静音定格后，高潮落点必须贴合本集题型在多元杀招间灵活匹配（7 种路线按题型轮换，严禁跨集绑死单一套路：①零解释客观画面铁证暴击——直接亮出无需台词解释的荒诞客观铁证画面或前后同构构图，配 1–2 秒完全静音留白 + 2–5 字极简冷问/点名切黑；②假警报刚松口气立下 Flag，下一秒真正的克星已无声站在身后一刀切黑；③字面歪解建议/卡规则干出超规格荒诞画面；④单线程本能动作一秒截胡严肃谈判；⑤极致苦劳折腾被零成本随手秒杀；⑥中段假希望被客观铁证二次踩碎后的死猪不怕开水烫冷面闭环；⑦违心嘴硬找补被在场旁人按字面当真顺杆爬反噬或反扣回挑衅者）！且严守【尾刀单点死磕铁律】——全片最后一句收尾台词只准瞄准 1 个靶子一刀捅穿，绝对禁止在最后一句台词里用逗号/句号硬拼两个不同话题去“一箭双雕”同时回两件事或两个人！
 5) 标题采用「核心角色名：一句有性格余韵的不剧透短句/台词」格式（10–22 字，必须 100% 锚定正文中真实出现的台词或核心处境，严禁起正文中压根没发生、没说过的悬空标题；同时严守「藏半手留钩子」——优先截取第 1 场立规矩/立 Flag 的前提原话或断章取义惹人好奇的错位半句问话，绝对禁止把第 2–4 场钻空子破局的推理答案句或中后段反转包袱直接搬上标题提前泄底！）；
 6) 人物资料卡与设定中括号列举的过往具体桥段或示例台词均为已拍过的历史旧集样本，仅供理解人物性格底色，严禁直接照搬原句，也严禁换个道具做同构换皮（如把旧例里的椅子换成地毯/坐垫继续演同一套路）！
 7) 台词与嘴硬找补必须像真人脱口而出的日常大白话短句，且严守「寡言/呆萌角色去逻辑解说化」：角色傲娇嘴硬、急眼挽尊或心虚找补时只能蹦 2–10 字真人口语反问或气话（如「不要，自己弄！」「看什么看！」「手滑不行吗！」「烦死了闭嘴！」），严禁编造「高频率肌肉热身」「战术性撤退」「保持头脑清醒的秘诀」「物理降温测试」等 AI 伪科学术语、四字书面造词或小品腔大道理；凡资料卡标为惜字如金、冷面寡言、天然呆单线程或幼崽短句的角色，严禁替观众说出「（如果/一旦）…就不算/就不是…了」「因为…所以是…」这类把规则漏洞因果讲透的解释句（哪怕省略了连词，也不准替观众做规则解说）——只能蹦 1–5 字冷面结果断语/拒绝词（如「不行。」「会变多。」「是一个。」「不疼。」）或配头顶白色云朵/虚线联想小动作气泡，把因果留给画面处境或嘴快搭档接话点破（原本健谈/毒舌/温柔控场的角色保持自然语感；偶用名字自称的活泼角色须自然混用第一人称「我」，禁连续三四句每句都机械复读自己名字开头）！越是荒诞疯魔的卡通场面，角色嘴里越要说最朴素直白的活人大白话歪理或冷实话（如「她手抖。拧十档。」「他既然这么喜欢壶，那我就送他一个更大的！」），严禁拽四字成语、公文谐音双关（如「实现一户一壶」）或古装反派狠话！
@@ -184,7 +184,7 @@ const V72_SHARED_SYSTEM_PROMPT = `你是专精 B 站百万播放二次元「魔�
 10) 必守「单根直球真因果 + 活人坑活人当面交锋 + 多元切口轮换」三铁律：
    - 单根直球真因果（零多梗缝合、零无常识伪逻辑）：全片 80 秒只准围绕 1 条三岁小孩 3 秒能听懂的真因果从头推到底！严禁为了凑热闹把两三个不相关的梗硬缝进同一集，严禁编造毫无日常常识与原著依据的伪逻辑强行搭桥（如拔下没插电的数据线贴手腕吸平板妖毒、蓝色全息代码改物理重力/黑洞、焊喷气涡轮、缠铜线电磁吸引等）！
    - 活人坑活人当面交锋（零死物独角戏、零设备弹窗当说话人）：核心戏剧冲突必须是 2–4 名已建卡活人角色在场当面的推拉、设局、甩锅、字面较真或抓现行！严禁让角色独自在房间对着平板/手机/机器自言自语演超过 15 秒独角戏，严禁把平板提示、手机弹窗、系统语音播报、电子音写成台词说话人！
-   - 张三李四替换必死测试与多元切口轮换：核心笑点必须死死长在该角色独有的职业本能、关系双标软肋、日常反差癖好、常识盲区或（近期未在冷却期的）专属设定上——换成普通人“张三李四”必须当场不成立，但同一角色严禁反复薅同一个生理/技能奇观梗；
+   - 张三李四替换必死测试与五大生活维度轮换（拒绝扎堆餐厨偷吃零嘴）：核心笑点必须死死长在该角色独有的职业本能、关系双标软肋、日常反差癖好、常识盲区或（近期未在冷却期的）专属设定上——换成普通人“张三李四”必须当场不成立，严禁把角色资料卡当成每集必凑齐的积木拼盘，更严禁集集困在「餐厨偷吃藏甜食防抓包」单一舒适区；须在①生活指令/作息规矩的自相矛盾与自证预言、②圈层行话与字面日常语境的跨服鸡同鸭讲、③单一非食物现代日常器物的离谱错用与朴素降维、④委托代办/传话接力/借势立威的回旋镖失控、⑤玄关/阳台/书房/户外公共角落的顺手乌龙五大生活维度间大幅轮换，且按题型善用「假警报松气立 Flag → 秒撞真苦主」「荒诞结果开场 → 极简闪回掀底」「假希望二次破灭」等高爆喜剧结构；
 11) 严禁把「压碎/摔烂游戏机、掌机、电脑主机、显卡盒、显示器或键鼠手柄外设（含垫桌脚压扁）」当成万能水结局，未指定时严禁反复拿同一游戏宅角色破财当包袱！
 12) 中段反顺拐与物理受阻二次硬磕铁律（严禁「闯祸撒谎 → 叫人来查 → 开门直接掀底抓包 → 没收惩罚」一条直线按正常人常理顺拐到底，也严禁遇到物理阻碍「试 1 下失败就立刻停手嘴说弄不动」干瘪过场！）：凡角色撞上物理阻碍（弄不开、搬不动、够不着、弄不碎、按不住），必须在现有主道具与肢体范围内演足「本能第一下受阻 → 不信邪换角度/全身使劲笨拙硬磕第二下更荒诞受挫 → 冷面短断语或搭档超规格接招」的两拍肉体喜剧递进（不加多余小挂件、不搞精密机械连杆）；第 2 拍或第 3 拍必须设计至少 1 记超出观众预料的「脑回路脱线神转折」或「二次物理折返」——例如：①面不改色说出字面无法反驳却完全违背常理的冷面神诡辩或荒诞优先级（如明抢不算偷、把明显晕厥夸成睡眠质量真好、人丢了只清点猫和零食说没少、为洗脱小错理直气壮自爆十倍大罪、心虚溜走瞎扯完全不合逻辑的借口）；②铺垫得像要走心或放大招的假严肃气氛，0.5 秒荒诞破功；③费劲救到一半手滑二次重砸或认真帮倒忙把局面彻底焊死！同时严守「隐情把柄明拍铁律」：凡是让某角色吃哑巴亏咽下辩解、不敢指认共犯（如私藏违禁零食怕自爆），必须在台词里用半句话把家规禁令或把柄明明白白点出来，绝对禁止只留在编剧脑补里让观众看不懂她为什么不辩解！`;
 
@@ -253,7 +253,7 @@ const STAGE2_GEMINI_DEADPAN_SYSTEM_PROMPT = `你是专精 B 站百万播放二�
 【五条冷面喜剧硬标准】
 1. **0 秒直入结果态 + 按题型控底牌（观众视角藏底牌仅限暗藏揭底戏）+ 极简冷面分镜白描 + AI 视频零折损画面 + 零凑数小挂件（严禁精密物理杂技）**：第 1 场第 0 秒禁止拍单人独自塞藏东西/干杂活的 10 秒前戏，必须直接从「荒诞结果态已摆在眼前 ＋ 两人当面开口发问/自爆」切入，前 5 秒直接响包袱！明牌处境戏（单线程错频、字面卡 Bug、苦劳对比、看破反遛、AB 抄作业）第 1 场直接亮明核心目标或禁令载体词；唯独靠「暗藏物品 / 暗箱真凶 / 隔壁未知闯祸」抖包袱的戏，第 1 场才执行【观众视角藏底牌】——只拍表面反常较劲与含糊阻拦，严禁提前拍出空缺容器或直接喊出点破暗藏物的剧透词，留到揭底场同秒撞破！严禁设计多部件精密机械物理机关（禁写踩小脚踏板联动弹盖、跳坐窄圆桶顶悬空蹬腿挡踏板、桶内震动旋转 180 度弹出标签等 AI 视频必糊必穿帮动作），全程只靠 1–2 件一眼看清的醒目大道具（如直接扣头上、抱怀里、摆桌上或从背后掏出）、背后灵同框站位与 1–2 句极简冷面动作出戏；绝对禁止临时抓发圈、贴纸、绳子等多余小挂件凑误会，严禁堆砌贴纸式腻歪形容词，严禁写「全身石化 / 全身变灰石化」，严禁写嘴角碎屑/奶粉胡子。
 2. **活人当面高密度交锋 + 中段脱线暴击（反顺拐）+ 物理受阻必演二次笨拙硬磕**：全程必须是 2–4 名已建卡活人角色的当面推拉、甩锅、设局或字面较真，每 8–12 秒就有一句推进认知错位或打脸的反常识短台词（严禁连续 15 秒以上演无词搬运过程或对着平板自言自语）；凡遇物理受阻（弄不开、推不动、够不着、弄不碎、按不住），绝对禁止「试 1 下失败就立刻停手用台词汇报不行」，必须就地演足 3–5 秒「本能第一下受阻 → 不信邪换姿势/全身发力笨拙硬磕第二下更狼狈失败 → 冷面短断语或搭档超规格加码」的两拍肢体递进（零多余道具、零精密连杆）；中段（第 2–3 场）必须把角色不在同一频道的「冷面神诡辩 / 荒诞优先级 / 自爆大罪洗小罪 / 假严肃 0.5 秒破功 / 二次物理折返」演透，严禁写成全员讲常理的平顺直线抓包剧！绝对禁止把平板提示、手机弹窗、系统语音、电子音、旁白写成「> 说话人：台词」！
-3. **纯天然活人大白话冷刀子 + 寡言/呆萌角色去逻辑解说化 + 多元高能落点（破无痛兜底混关）+ 尾刀单点死磕（严禁双话题拼句）**：每句台词 3–14 字，越疯魔荒诞的场面越说最朴素直白的活人大白话歪理或冷实话（严禁编造「高频率XX热身」「战术性撤退」「保持清醒的秘诀」等 AI 书面造词，严禁拽四字成语与生硬谐音双关）；凡资料卡标为惜字如金、冷面寡言、天然呆单线程或幼崽短句的角色，严禁替观众说出「（如果/一旦）…就不是/就不算…了」「因为…所以是…」这类把规则漏洞因果讲透的解释句（哪怕上游蓝图节拍摘要里草拟过这类解释句，只要不在锁定必留原话台词内，成稿一律削成 1–5 字冷面结果词/拒绝断语如「不行。」「会变多。」「是一个。」「不疼。」或配头顶白色云朵/虚线迷你动作气泡，让画面处境或嘴快搭档点破逻辑；原本健谈/毒舌/温柔控场的角色正常说话；活泼角色禁连续三四句每句机械复读自己名字代替「我」）；按本集题型匹配收尾杀招（字面歪解干出超规格荒诞画面、单线程本能截胡、苦劳遭零成本降维秒杀、假希望二次破灭后的死硬闭环、违心嘴硬招来旁人当真顺杆爬十倍反噬、或借力把苦果反扣回挑衅者），仅严禁既无中段假希望二次破灭、结尾又只停在「默默替人背锅吃口无痛小亏 + 单句嘴硬就平安混过关」的温吞软收尾！全片最后一句收尾尾刀只准瞄准 1 个靶子一刀捅穿，绝对禁止在最后一句台词里用逗号/句号硬拼两个不同话题去“一箭双雕”同时回两件事或两个人！
+3. **纯天然活人大白话冷刀子 + 寡言/呆萌角色去逻辑解说化 + 多元高能落点（破无痛兜底混关）+ 留白克制与客观铁证冷绝杀 + 尾刀单点死磕（严禁双话题拼句）**：每句台词 2–14 字，越疯魔荒诞的场面越说最朴素直白的活人大白话歪理或冷实话（严禁编造「高频率XX热身」「战术性撤退」「保持清醒的秘诀」等 AI 书面造词，严禁拽四字成语与生硬谐音双关）；凡资料卡标为惜字如金、冷面寡言、天然呆单线程或幼崽短句的角色，严禁替观众说出「（如果/一旦）…就不是/就不算…了」「因为…所以是…」这类把规则漏洞因果讲透的解释句（哪怕上游蓝图节拍摘要里草拟过这类解释句，只要不在锁定必留原话台词内，成稿一律削成 1–5 字冷面结果词/拒绝断语如「不行。」「会变多。」「是一个。」「不疼。」或配头顶白色云朵/虚线迷你动作气泡，让画面处境或嘴快搭档点破逻辑；原本健谈/毒舌/温柔控场的角色正常说话；活泼角色禁连续三四句每句机械复读自己名字代替「我」）；按本集题型匹配多元收尾杀招（强烈支持零解释客观画面铁证暴击——直接切出无需台词解释的荒诞实物/屏幕图标状态同框 + 1–2 秒完全静音留白 + 2–5 字极简冷问/点名切黑，或假警报松气立 Flag 秒撞真苦主、字面歪解超规格画面、单线程本能截胡、苦劳遭零成本降维秒杀、假希望二次破灭后的死硬闭环、嘴硬招来顺杆爬反噬），拒绝每集结尾都靠长句编借口解释包袱，严禁既无中段假希望二次破灭、结尾又只停在「默默替人背锅吃口无痛小亏 + 单句嘴硬就平安混过关」的温吞软收尾！全片最后一句收尾尾刀只准瞄准 1 个靶子一刀捅穿，绝对禁止在最后一句台词里用逗号/句号硬拼两个不同话题去“一箭双雕”同时回两件事或两个人！
 4. **清晰空间站位、零瞬移与动作物理常识**：按动作需要简明锚定人物、宠物与核心道具相对桌、椅、沙发、玄关门等家具的位置（严禁把静止宠物模糊挂在跑动角色的“脚边/身旁”）；角色怕桶盖/抽屉/盒子/房门被打开而护藏时，手部必须是双手死死向下压平按紧或俯身压住盖面（严禁写成反常识的“松手把盖子拍得啪啪响”）；角色摇头否认必须以角色名作主语写“脖颈竖直、脸庞沿水平方向左右快速转头摇头”（严禁以“小脑袋/脑袋”作主语写“小脑袋摇成残影 / 狂摇 / 左右摇晃 / 晃脑袋”，防下游扩写成歪脖子钟摆晃脑与脸侧白烟线）；放手头水杯/小物件时就近放在自己身侧桌台上，绝不隔着中间另一人的脸横向跨身放物；平行切场 A→B→A 期间留在原房间的角色绝不可无离场与返场动作就跨房间瞬移搭话；若第 1 场涉及蓝图明确禁令或约定，叮嘱台词须把约定载体词与禁令意思一起说清楚。
 5. **严格标准格式**：
    - 场头严格格式：**1　内　客厅　日　（0–22 秒）**（严禁写“第1场”，室内标「内」、室外标「外」，时间轴连续）。
@@ -325,7 +325,8 @@ export function buildDirectorV7LibraryBundle({
   series = undefined,
   creatorContext = {},
   control = {},
-  topicCount = 2
+  topicCount = 2,
+  authorizedText = ""
 } = {}) {
   const fixedCharacterRaw = String(creatorContext?.fixedCharacter || "").trim();
   const fixedCharacterName = extractFixedCharacterName(fixedCharacterRaw);
@@ -340,6 +341,8 @@ export function buildDirectorV7LibraryBundle({
       storyEngines: [],
       storyEnginesById: new Map(),
       recentTopics: [],
+      crossSeriesDrafts: [],
+      ignoredCrossSeriesFixedCharacter: "",
       styleBible: null,
       counts: null,
       refs: [],
@@ -443,11 +446,27 @@ export function buildDirectorV7LibraryBundle({
     ? { presetId: savedBible.presetId || "", title: savedBible.title, content: String(savedBible.content).trim() }
     : null;
 
-  const recentTopics = library.recentTopicHistory(seriesName, { limit: 35 });
+  const recentTopics = library.recentTopicHistory(seriesName, { limit: 40 });
+  const crossSeriesDrafts = typeof library.crossSeriesDraftHistory === "function"
+    ? library.crossSeriesDraftHistory(seriesName, { limit: 12 })
+    : [];
   const characterNames = characters.map((c) => c.name);
-  if (fixedCharacterName && !characterNames.includes(fixedCharacterName)) {
-    characterNames.unshift(fixedCharacterName);
-    aliasToCanonical.set(fixedCharacterName, fixedCharacterName);
+  const isStaleCrossSeriesFixed = Boolean(
+    fixedCharacterName
+    && characters.length > 0
+    && !characterNames.includes(fixedCharacterName)
+    && !aliasToCanonical.has(fixedCharacterName)
+    && typeof library.isCharacterExclusiveToOtherSeries === "function"
+    && library.isCharacterExclusiveToOtherSeries(fixedCharacterName, seriesName)
+    && !String(authorizedText || "").includes(fixedCharacterName)
+  );
+  const effectiveFixedCharacterName = isStaleCrossSeriesFixed ? "" : fixedCharacterName;
+  const effectiveCreatorContext = isStaleCrossSeriesFixed
+    ? { ...creatorContext, fixedCharacter: "" }
+    : creatorContext;
+  if (effectiveFixedCharacterName && !characterNames.includes(effectiveFixedCharacterName)) {
+    characterNames.unshift(effectiveFixedCharacterName);
+    aliasToCanonical.set(effectiveFixedCharacterName, effectiveFixedCharacterName);
   }
 
   const redlines = extractLibraryRedlines(characters);
@@ -495,7 +514,7 @@ export function buildDirectorV7LibraryBundle({
   if (activeStyleBible && activeStyleBible.presetId !== "comedy-contrast-45ep") {
     lines.push(`\n## 【系列自定义风格圣经：${activeStyleBible.title}】\n${activeStyleBible.content.slice(0, 700)}`);
   }
-  const creatorBlock = buildCreatorContextBlock(creatorContext);
+  const creatorBlock = buildCreatorContextBlock(effectiveCreatorContext);
   if (creatorBlock) {
     lines.push(`\n${creatorBlock}`);
   }
@@ -534,6 +553,8 @@ export function buildDirectorV7LibraryBundle({
     storyEngines,
     storyEnginesById,
     recentTopics,
+    crossSeriesDrafts,
+    ignoredCrossSeriesFixedCharacter: isStaleCrossSeriesFixed ? fixedCharacterName : "",
     styleBible: activeStyleBible
       ? { presetId: activeStyleBible.presetId, title: activeStyleBible.title, content: activeStyleBible.content }
       : null,
@@ -1012,11 +1033,60 @@ export function detectActiveMotifCooldowns({
   return active;
 }
 
+const SNACK_HOARDING_CLUSTER_RE =
+  /(?:瑞士卷|蛋糕|曲奇|饼干|冰棍|冰淇淋|甜筒|雪媚娘|布丁|果冻|巧克力|糖果|棒棒糖|甜点|点心|甜食|冰品|零食|零嘴)[\s\S]{0,45}(?:偷吃|偷拿|偷藏|独吞|独占|私藏|藏在|藏进|塞进|躲在|扣光|没收|禁甜|不准吃)|(?:偷吃|偷拿|偷藏|独吞|独占|私藏|禁甜|不准吃)[\s\S]{0,32}(?:瑞士卷|蛋糕|曲奇|饼干|冰棍|冰淇淋|甜筒|雪媚娘|布丁|果冻|巧克力|糖果|棒棒糖|甜点|点心|甜食|冰品|零食|零嘴)/u;
+const AUTHOR_FOOD_DIRECTION_RE =
+  /(?:吃|喝|甜|蛋糕|饼干|曲奇|冰|糖|零食|点心|果|茶|奶|餐|厨|烤|煮|饭|菜|汤)/u;
+
+export function detectSnackClusterSaturation({
+  recentTopics = [],
+  collectedTopics = [],
+  direction = "",
+  recentWindow = 6
+} = {}) {
+  const dirText = String(direction || "").trim();
+  if (dirText && AUTHOR_FOOD_DIRECTION_RE.test(dirText)) {
+    return { recentSaturated: false, batchHasSnack: false, recentTitles: [], batchTitle: "" };
+  }
+  const recentTitles = [];
+  for (const item of (Array.isArray(recentTopics) ? recentTopics : []).slice(0, Math.max(1, recentWindow))) {
+    const probe = `${item?.title || ""} ${item?.tagline || ""}`;
+    if (SNACK_HOARDING_CLUSTER_RE.test(probe)) {
+      recentTitles.push(item?.title || "近期旧集");
+    }
+  }
+  let batchTitle = "";
+  for (const item of Array.isArray(collectedTopics) ? collectedTopics : []) {
+    const probe = `${item?.title || ""} ${item?.tagline || ""} ${item?.openingHook || ""} ${item?.coreConflict || ""}`;
+    if (SNACK_HOARDING_CLUSTER_RE.test(probe)) {
+      batchTitle = item?.title || "同批候选";
+      break;
+    }
+  }
+  return {
+    recentSaturated: recentTitles.length >= 2,
+    batchHasSnack: Boolean(batchTitle),
+    recentTitles,
+    batchTitle
+  };
+}
+
 export function buildRecentMotifCooldownPrompt({ recentTopics = [], direction = "", recentWindow = 8 } = {}) {
   const active = detectActiveMotifCooldowns({ recentTopics, direction, recentWindow });
-  if (!active.length) return "";
-  const items = active.map((m) => `「${m.label}」（近期《${m.sourceTitle}》已用）`).join("、");
-  return `## 【近期特征梗自动冷却锁（最高避重红线：以下梗最近 ${recentWindow} 条内刚用过，本轮严禁再次出现，连作配菜过场也不行！）】\n- 冷却停用清单：${items}\n- 请直接切换到各角色资料卡里完全不同的其他喜剧切口（如职业脑回路、日常护短双标、带娃家务错位、私密小癖好防抓包、数码/机械盲区等）构思全新故事！`;
+  const snackState = detectSnackClusterSaturation({ recentTopics, direction, recentWindow: 6 });
+  const sections = [];
+  if (active.length) {
+    const items = active.map((m) => `「${m.label}」（近期《${m.sourceTitle}》已用）`).join("、");
+    sections.push(
+      `## 【近期特征梗自动冷却锁（最高避重红线：以下梗最近 ${recentWindow} 条内刚用过，本轮严禁再次出现，连作配菜过场也不行！）】\n- 冷却停用清单：${items}\n- 请直接切换到各角色资料卡里完全不同的其他喜剧切口（如职业脑回路、日常护短双标、带娃家务错位、私密小癖好防抓包、数码/机械盲区等）构思全新故事！`
+    );
+  }
+  if (snackState.recentSaturated) {
+    sections.push(
+      `## 【近期「偷吃/私藏甜食零嘴」母题饱和熔断锁（强制切换非零食生活赛道！）】\n- 近期已连续多条（${snackState.recentTitles.slice(0, 3).map((t) => `《${t}》`).join("、")}）围绕「偷吃/独吞甜食冰品防抓包」展开，该母题已严重饱和！\n- 本轮所有选题一律严禁再以偷吃、私藏或争夺任何甜食、饼干、冰品、零嘴作为核心冲突！请彻底跳出餐厨零食，直接切入「生活指令/作息规矩悖论」「圈层行话与日常语境跨服鸡同鸭讲」「单一非食物现代器物的离谱错用」「委托代办/传话接力回旋镖」或「玄关/阳台/书房/户外顺手乌龙」构思全新故事！`
+    );
+  }
+  return sections.join("\n\n");
 }
 
 export function lintDirectorV7ConceptRedlines({
@@ -1083,6 +1153,27 @@ export function lintDirectorV7ConceptRedlines({
       "DIRECTOR_V7_TOPIC_BLAND_CHORE_ENDING",
       `${subjectLabel}${titleTag}收尾落入了「递海绵/抹布罚去刷碗刷盘子拖地」这类平淡三次元家务管教套路，缺乏魔丸二次元喜剧杀伤力；请改为顺着荒唐借口加倍当真反坑、倒打一耙冷面嫌弃或将计就计把苦果全塞回始作俑者怀里的生猛回旋镖`
     );
+  }
+
+  const snackProbe = `${title || ""} ${text || ""}`.trim();
+  if (SNACK_HOARDING_CLUSTER_RE.test(snackProbe)) {
+    const snackState = detectSnackClusterSaturation({
+      recentTopics,
+      collectedTopics,
+      direction: dirText,
+      recentWindow: 6
+    });
+    if (snackState.batchHasSnack) {
+      push(
+        "DIRECTOR_V7_TOPIC_SNACK_CLUSTER_COOLDOWN",
+        `同批次另一条候选《${snackState.batchTitle}》已使用「偷吃/私藏甜食零嘴」母题，${subjectLabel}${titleTag}严禁再次扎堆餐厨零食，须切换到作息悖论、行话跨服误解、非食物器物错用或玄关户外日常乌龙`
+      );
+    } else if (snackState.recentSaturated) {
+      push(
+        "DIRECTOR_V7_TOPIC_SNACK_CLUSTER_COOLDOWN",
+        `近期已连续多条（${snackState.recentTitles.slice(0, 2).map((t) => `《${t}》`).join("、")}）使用「偷吃/私藏甜食零嘴」母题，当前处于防同质化熔断期；${subjectLabel}${titleTag}严禁再写偷吃藏零嘴，请切换到非食物日常器物错用、生活指令悖论、行话跨服误解或玄关阳台事故`
+      );
+    }
   }
 
   return issues;
@@ -1165,11 +1256,16 @@ export function lintDirectorV7TopicCandidate(
   }
 
   // 2) 拦截「不准离开脚下/身下某物 → 把该物绑身上/带着移动」同构换皮（椅子换圆地毯/坐垫等）
+  const crossSeriesDrafts = Array.isArray(libraryBundle?.crossSeriesDrafts) ? libraryBundle.crossSeriesDrafts : [];
+  const effectiveCreatorContext = libraryBundle?.ignoredCrossSeriesFixedCharacter
+    ? { ...creatorContext, fixedCharacter: "" }
+    : creatorContext;
   const priorHistoryTexts = [
     ...recentTopics.map((t) => `${t?.title || ""} ${t?.tagline || ""}`),
+    ...crossSeriesDrafts.map((t) => `${t?.title || ""} ${t?.tagline || ""}`),
     ...collectedTopics.map((t) => `${t?.title || ""} ${t?.tagline || ""} ${t?.openingHook || ""} ${t?.endingTwist || ""}`),
     ...(libraryBundle?.characters || []).flatMap((ch) => (ch.facets || []).map((f) => f.detail)),
-    String(creatorContext?.fixedCharacter || "")
+    String(effectiveCreatorContext?.fixedCharacter || "")
   ];
   if (
     hasLeaveCarrierLoopholeTrope(fullText)
@@ -1204,7 +1300,7 @@ export function lintDirectorV7TopicCandidate(
     for (let i = 0; i <= candMechNorm.length - 4; i += 1) {
       candGrams.add(candMechNorm.slice(i, i + 4));
     }
-    for (const prev of [...recentTopics.slice(0, 12), ...collectedTopics]) {
+    for (const prev of [...recentTopics.slice(0, 16), ...crossSeriesDrafts.slice(0, 12), ...collectedTopics]) {
       const prevLead = String(prev?.title || "").split(/[：:]/u)[0].trim();
       const prevNorm = normalizeCorpusDialogueKey(prev?.tagline || "");
       if (prevNorm.length < 16) continue;
@@ -1217,9 +1313,10 @@ export function lintDirectorV7TopicCandidate(
       const overlapRatio = totalPrevGrams > 0 ? hitCount / totalPrevGrams : 0;
       const threshold = candLead && prevLead && candLead === prevLead ? 0.28 : 0.38;
       if (overlapRatio >= threshold) {
+        const seriesPrefix = prev?.series ? `跨系列已出稿《${prev.title || ""}》（${prev.series}）` : `近期已出选题《${prev?.title || ""}》`;
         push(
           "DIRECTOR_V7_TOPIC_MECHANISM_CLONE",
-          `选题《${candidate?.title || ""}》的核心机制与近期已出选题《${prev?.title || ""}》高度雷同（重合度 ${(overlapRatio * 100).toFixed(0)}%），请更换完全不同的生活物件与错位因果`
+          `选题《${candidate?.title || ""}》的核心机制与${seriesPrefix}高度雷同（重合度 ${(overlapRatio * 100).toFixed(0)}%），请更换完全不同的生活物件与错位因果`
         );
         break;
       }
@@ -1227,7 +1324,7 @@ export function lintDirectorV7TopicCandidate(
   }
 
   // 4) 拦截直接照抄人物资料卡中的历史单集示例台词（>=6字，如「桑多涅，你出来一下」）作收尾包袱
-  const cardQuotes = extractIllustrativeCardQuotes(libraryBundle, creatorContext);
+  const cardQuotes = extractIllustrativeCardQuotes(libraryBundle, effectiveCreatorContext);
   if (cardQuotes.size > 0) {
     const candQuotesRe = /[「『“"]([^」』”"\n]{6,24})[」』”"]/gu;
     let qm;
@@ -1254,7 +1351,7 @@ export function lintDirectorV7TopicCandidate(
   }
 
   // 5) 未锁定固定主角且作者未在方向里点名该角色时，禁止同批次标题主角扎堆同一人、禁止连续三集连庄同一标题主角
-  const fixedLead = extractFixedCharacterName(creatorContext?.fixedCharacter);
+  const fixedLead = extractFixedCharacterName(effectiveCreatorContext?.fixedCharacter);
   const castNames = libraryBundle?.characterNames || [];
   const candCanonicalLead = resolveCanonicalTopicLead(candidate?.title, libraryBundle);
   if (
@@ -1415,6 +1512,7 @@ function findBlueprintQuoteRedlineIssues(
       }
     }
   }
+
   return issues;
 }
 
@@ -2148,7 +2246,12 @@ export function parseStage1Blueprints(rawText, { characterNames = [], fixedChara
 
     const combinedText = `${title}\n${mechanism}\n${openingHook}\n${rawBeatsText}\n${endingTwist}`;
     const detectedCast = [];
-    if (fixedCharacterName) detectedCast.push(fixedCharacterName);
+    if (
+      fixedCharacterName
+      && (!characterNames.length || characterNames.includes(fixedCharacterName) || combinedText.includes(fixedCharacterName))
+    ) {
+      detectedCast.push(fixedCharacterName);
+    }
     for (const name of characterNames) {
       if (name && !detectedCast.includes(name) && combinedText.includes(name)) {
         detectedCast.push(name);
@@ -2839,15 +2942,22 @@ export class DirectorV7Client {
    */
   async createTopics({ topicsInput, libraryBundle, mergedExcludeTitles = [], geminiStage1 = null }) {
     const expectedCount = topicsInput.count;
-    const fixedName = extractFixedCharacterName(topicsInput.creatorContext?.fixedCharacter);
+    const fixedName = libraryBundle?.ignoredCrossSeriesFixedCharacter
+      ? ""
+      : extractFixedCharacterName(topicsInput.creatorContext?.fixedCharacter);
     const availableEngines = Array.isArray(libraryBundle?.storyEngines) ? libraryBundle.storyEngines : [];
     const hasStoryEngines = availableEngines.length > 0;
     const recentHistoryLines = (libraryBundle?.recentTopics || [])
-      .slice(0, 20)
+      .slice(0, 24)
       .map((item) =>
         item.tagline
           ? `- 《${item.title}》｜已用核心机制（严禁同构换皮）：${clampStr(item.tagline, 120)}`
           : `- 《${item.title}》`
+      );
+    const crossSeriesHistoryLines = (libraryBundle?.crossSeriesDrafts || [])
+      .slice(0, 10)
+      .map((item) =>
+        `- [${item.series || "跨系列"}已出稿·严禁换人名照搬同一套字面漏洞或桥段] 《${item.title}》：${clampStr(item.tagline || "", 110)}`
       );
 
     const collected = [];
@@ -2857,7 +2967,7 @@ export class DirectorV7Client {
 
     let providerCalls = 0;
     const rejections = [];
-    const maxCalls = Math.min(3, Math.max(2, expectedCount));
+    const maxCalls = Math.min(4, Math.max(3, expectedCount + 1));
 
     while (collected.length < expectedCount && providerCalls < maxCalls) {
       const remaining = expectedCount - collected.length;
@@ -2901,7 +3011,7 @@ export class DirectorV7Client {
           : "",
         `- 必过「3 秒秒懂 + 张三李四替换必死测试」且强制轮换多元切口：每条起因必须是普通人 3 秒听懂的活人小算盘或日常窘境，单集只死磕 1 个直球切口（严禁在一集里叠塞两个大设定梗）！把角色名换成“张三李四”必须当场不成立，但绝不准盯着同一个生理/技能奇观梗反复薅——必须在各角色资料卡的多元切口（职业病脑回路、护短双标、粗线条带娃家务、私密小癖好防抓包、数码/机械常识盲区、低频偶发生理/技能乌龙）之间大幅轮换；严禁全息键盘改重力/黑洞、焊喷气涡轮、电磁牵引等超过 2 步的伪科幻复杂机关，严禁拿压碎/摔烂游戏机充当万能水结局！`,
         `- 充分榨干人物资料卡的日常癖好与好恶细节：优先从资料库里每个角色近期未拍过的切口、小癖好、饮食雷点、常识盲区、彼此专属反差切入立意，正文中直接写成角色的自然习惯，严禁回显提示词元标签或「两重/三重错位叠加」模板套话；若未指定固定主角，主动轮换不同角色搭档出镜！`,
-        `- 严守「喜剧题型多样化 + 极简主道具直给 + 中段脱线神转折 + 尾刀单点死磕」四条爆笑韵律：①整批候选主动在多种喜剧发动机间轮换（单线程情绪错频、字面卡 Bug 与歪解建议、苦劳折腾 vs 零成本随手降维、看破装傻反遛、AB 抄作业翻车、暗箱藏物误会），切忌批批都写成同一种“偷藏东西被抓包”反转剧；仅当某条确实走暗藏物品/未知真凶揭底时，openingHook 与第 1 拍才隐藏赃物底牌延迟揭晓；②全片核心功能道具能用 1 件绝不用 2 件，严禁为了圆标题硬抓发圈、贴纸等凑数小挂件往角色/宠物身上套；③拒绝「撒谎→叫人→开门直接掀底→没收」一条直线顺拐讲常理，第 2 或第 3 拍必须有一记超出常理预料的脱线神诡辩、荒诞优先级、单线程截胡、假严肃 0.5 秒破功或假希望二次破灭；④结尾绝对禁止「递海绵罚刷碗/拖地」家务收尾、「纯物理摔跤配 O_O」以及既无中段假希望破灭又只靠「替人吃口小亏单句嘴硬混过去」的温吞软收尾，按本条题型匹配差异化高能落点，最后一句收尾台词只准瞄准 1 个靶子单点一刀捅穿（严禁一句话硬拼两件事去同时回两个人）！`,
+        `- 严守「喜剧题型与结构多样化 + 极简主道具直给 + 中段脱线神转折 + 多元绝杀冷收口」四条爆笑韵律：①整批候选主动在五大生活维度（生活指令/作息规矩悖论、圈层行话与字面日常语境跨服鸡同鸭讲、单一非食物现代器物离谱错用与朴素降维、委托代办/传话接力回旋镖、玄关/阳台/书房/户外顺手乌龙）与高级喜剧结构（假警报松气立 Flag 秒撞真苦主、荒诞结果开场接极简闪回掀底、假希望二次破灭、看破装傻反遛）之间大幅轮换，拒绝集集困在“餐厨偷吃藏零嘴被抓包”或“同房间一条直线顺拐盘问”；仅当某条确实走暗藏物品/未知真凶揭底时，openingHook 与第 1 拍才隐藏赃物底牌延迟揭晓；②全片核心功能道具能用 1 件绝不用 2 件，严禁为了圆标题硬抓发圈、贴纸等凑数小挂件往角色/宠物身上套；③拒绝「撒谎→叫人→开门直接掀底→没收」一条直线顺拐讲常理，第 2 或第 3 拍必须有一记超出常理预料的脱线神诡辩、荒诞优先级、单线程截胡、假严肃 0.5 秒破功或假希望二次破灭；④结尾绝对禁止「递海绵罚刷碗/拖地」家务收尾、「纯物理摔跤配 O_O」以及既无中段假希望破灭又只靠「替人吃口小亏单句嘴硬混过去」的温吞软收尾，同批候选的收尾方式必须不同（拒绝两篇都在结尾编借口被顺杆爬，强烈鼓励其中至少 1 条采用「零解释客观画面铁证暴击 + 1.5 秒静音留白 + 2–5 字极简冷问/点名切黑」），最后一句收尾台词只准瞄准 1 个靶子单点一刀捅穿（严禁一句话硬拼两件事去同时回两个人）！`,
         `- 禁用 AI 书面小品腔造词、寡言角色禁做规则解说、标题藏半手留钩子：台词必须是真人脱口而出的 2–10 字日常大白话短句（如「不要，自己弄！」「看什么看！」「手滑不行吗！」「烦死了闭嘴！」），严禁编造「高频率XX热身」「战术性XX」「保持XX的秘诀」「物理XX测试」等 AI 伪科学术语；惜字如金/冷面/天然呆单线程角色只蹦 1–5 字结果断语而不替观众讲推理句；物理受阻必须演两拍不信邪笨拙硬磕而非试一下就嘴说放弃；标题锚定第 1 拍前提规矩/Flag 或惹人好奇的错位半句问话，严禁把中后段钻空子解法句或结局反转写进标题提前泄底；动作须直观极简、每 12–15 秒有一句反常识短台词支点，禁止连续 18 秒以上靠语气词硬撑！`
       ]
         .filter(Boolean)
@@ -2912,9 +3022,12 @@ export class DirectorV7Client {
         recentHistoryLines.length
           ? `\n## 【防撞车避重清单（严禁重复以下旧题、核心物件或同构机制换皮）】\n${recentHistoryLines.join("\n")}`
           : "",
+        crossSeriesHistoryLines.length
+          ? `\n## 【跨系列已出稿机制避重（严禁换个人名照搬同一套字面漏洞或桥段）】\n${crossSeriesHistoryLines.join("\n")}`
+          : "",
         motifCooldownBlock ? `\n${motifCooldownBlock}` : "",
         batchExclude.length
-          ? `禁止重名标题：${batchExclude.slice(0, 20).map((t) => `《${t}》`).join("、")}`
+          ? `禁止重名标题：${batchExclude.slice(0, 40).map((t) => `《${t}》`).join("、")}`
           : "",
         topicsInput.direction
           ? `\n## 【作者本轮指定方向（优先落实）】\n${topicsInput.direction}`
@@ -2949,9 +3062,12 @@ export class DirectorV7Client {
           recentHistoryLines.length
             ? `\n## 【防撞车避重清单（严禁重复以下旧题、核心物件或同构机制换皮）】\n${recentHistoryLines.join("\n")}`
             : "",
+          crossSeriesHistoryLines.length
+            ? `\n## 【跨系列已出稿机制避重（严禁换个人名照搬同一套字面漏洞或桥段）】\n${crossSeriesHistoryLines.join("\n")}`
+            : "",
           motifCooldownBlock ? `\n${motifCooldownBlock}` : "",
           batchExclude.length
-            ? `禁止重名标题：${batchExclude.slice(0, 20).map((t) => `《${t}》`).join("、")}`
+            ? `禁止重名标题：${batchExclude.slice(0, 40).map((t) => `《${t}》`).join("、")}`
             : "",
           topicsInput.direction
             ? `\n## 【作者本轮指定方向（优先落实）】\n${topicsInput.direction}`
@@ -2959,10 +3075,10 @@ export class DirectorV7Client {
           topicRetryFeedback,
           `\n## 【本次构思任务】`,
           `请围绕上述家庭/群像日常构思 **恰好 ${remaining} 个** 截然不同的 75–90 秒单集喜剧方案：`,
-          `- 拒绝脱离人设的低俗恶搞、拒绝谐音梗装傻、拒绝长句剧透标题！每个故事抓 1 个极其真实具体的生活小欲望或日常窘境，按「欲望/执念 → 阻力与误判 → 假转机与不可逆升级 → 代价落地与旧话/旧物回扣」展开；`,
+          `- 拒绝脱离人设的低俗恶搞、拒绝谐音梗装傻、拒绝长句剧透标题！每个故事抓 1 个极其真实具体的生活小欲望、指令悖论或跨频道认知错位，按「起手反差前提 → 阻力与跨服误判 → 假警报/假转机与不可逆升级 → 客观铁证暴击或旧话回旋镖一锤定音」展开；`,
           antiRepeatRules,
           fixedName ? `- 固定主角「${fixedName}」必须核心出镜推动因果；` : "",
-          `- 每条对象包含 ${hasStoryEngines ? "engineId（默认推荐留空 \"\" 自由直球构思）、engineName（未选用留空 \"\"）、" : ""}title（核心角色名：不剧透短句，不带书名号，10–20 字）、mechanism（一句大白话写清唯一单根欲望与活人错位真因果，禁缝合多梗、禁写『两重/三重错位叠加』套话）、openingHook（前 5 秒直观画面动作与首句短台词）、fourBeats（4 拍活人当面交锋与因果推进，每拍 1–2 句精炼白描）、endingFreeze（一句活人角色睁眼说瞎话反坑/笑里藏刀算账/倒打一耙嫌弃/死抠细节嘴硬的极简大白话尾刀 + 干脆肢体定格，严禁纯物理摔跤配 O_O、老实买单比耶或全身石化）；只输出 JSON 对象 {"blueprints":[...]}。`
+          `- 每条对象包含 ${hasStoryEngines ? "engineId（默认推荐留空 \"\" 自由直球构思）、engineName（未选用留空 \"\"）、" : ""}title（核心角色名：不剧透短句，不带书名号，10–20 字）、mechanism（一句大白话写清唯一单根欲望与活人错位真因果，禁缝合多梗、禁写『两重/三重错位叠加』套话）、openingHook（前 5 秒直观画面动作与首句短台词）、fourBeats（4 拍活人当面交锋与因果推进，每拍 1–2 句精炼白描）、endingFreeze（零解释客观画面铁证暴击配 1.5 秒静音与 2–5 字极简冷问/点名切黑，或单点死磕的大白话回旋镖尾刀 + 干脆肢体定格，同批收尾方式须不同，严禁纯物理摔跤配 O_O、老实买单比耶或全身石化）；只输出 JSON 对象 {"blueprints":[...]}。`
         ]
           .filter(Boolean)
           .join("\n");
@@ -3341,7 +3457,9 @@ export class DirectorV7Client {
     activeUiModel = DIRECTOR_V7_UI_MODEL,
     geminiStage1 = null
   }) {
-    const fixedName = extractFixedCharacterName(draftInput.creatorContext?.fixedCharacter);
+    const fixedName = libraryBundle?.ignoredCrossSeriesFixedCharacter
+      ? ""
+      : extractFixedCharacterName(draftInput.creatorContext?.fixedCharacter);
     const targetSec = Number(draftInput.creatorContext?.targetDurationSeconds) >= 15
       ? Math.round(Number(draftInput.creatorContext.targetDurationSeconds))
       : 80;
@@ -3632,7 +3750,7 @@ export class DirectorV7Client {
         `\n## 【演出与篇幅规格】`,
         `- 目标总时长：约 ${targetSec} 秒（共 3–4 场，最多不超过 5 场；场号头标清连续起止秒数，如 **1　内　客厅　夜　（0–20 秒）**）`,
         useGeminiDirectStage2
-          ? `- 目标总字数：${wordRangeSpec}，每段动作行只用 1–2 句极简冷面分镜白描把夸张卡通画面写透（零腻歪贴纸形容词堆砌、零全身石化），最后一拍必须落在一句活人角色睁眼说瞎话反坑/笑里藏刀算账/倒打一耙冷面嫌弃/死抠次要细节嘴硬的大白话尾刀台词上，干脆切黑定格`
+          ? `- 目标总字数：${wordRangeSpec}，每段动作行只用 1–2 句极简冷面分镜白描把夸张卡通画面写透（零腻歪贴纸形容词堆砌、零全身石化），最后一拍按蓝图题型打出「零解释客观画面铁证暴击 + 1–2 秒静音留白 + 2–6 字极简冷问/点名切黑」或「单点死磕的大白话回旋镖尾刀台词」，干脆切黑定格`
           : `- 目标总字数：${wordRangeSpec}，把肢体微动作、道具位置错位与 1–2 秒静音反应停顿演足，在反转最高点干脆切黑定格，严禁拖泥带水总结陈词`,
         `- 空间与节奏纪律：按动作需要交代在场角色、宠物与核心道具相对家具的清晰位置（严禁把静止宠物挂在跑动角色的“脚边”），动作须直观极简且每 12–15 秒有一句实质短台词推进（严禁连续 18 秒以上靠「唔/呃/啊」硬撑独角哑剧）；全程严禁写嘴角碎屑/白奶粉胡子/奶油酱渍等细碎嘴边污渍（改用空罐、小勺、包装盒等干净实体道具状态当铁证）`,
         `- 台词行硬格式（必守）：严禁把角色说话只写在动作叙述句引号里或漏写「> 」，每一句角色开口台词必须单独成行并严格写成「> 标准角色名：台词原话」（全片须有 6–16 行「> 角色名：台词」，绝对禁止把平板提示/手机弹窗/系统语音/旁白写成台词说话人！）`,

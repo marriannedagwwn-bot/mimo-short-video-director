@@ -4179,3 +4179,228 @@ test("回放 plan-60acf5b93c774407《哥伦比娅：砸碎就不是一个了》�
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("回放 2026-12-23 刷题同质化与跨系列串角样本：甜点藏匿饱和熔断、跨系列已出稿防换皮、40条防重名、跨系列残留固定角色剥离与合法反例核验", async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "director-v7-anti-homogenization-"));
+  const library = seedStarRailLibrary(tmpDir);
+  try {
+    // 在另一系列「原神」登记角色「哥伦比娅」并写入一条已出稿机制
+    await library.save({
+      series: "原神",
+      kind: "character",
+      subject: "哥伦比娅",
+      facet: "性格与家庭定位",
+      detail: "月之少女，说话极简短句，别名小鸽子。",
+      aliases: ["小鸽子"],
+      overwrite: true
+    });
+    library.recordTopicHistory(
+      "原神",
+      [
+        {
+          title: "哥伦比娅：砸碎就不是一个了",
+          tagline: "立下家规限定每天只准吃一块点心，结果按字面意思把整盘未烤生面团揉成脸盆大的一整块求烤熟"
+        }
+      ],
+      { source: "draft" }
+    );
+
+    // 在「星铁」填充 20 条历史，使第 19 条落在旧 16 条窗口之外（40 条窗口之内），且最近连续出现 2 条偷吃藏甜点选题
+    const olderTopics = [];
+    for (let i = 20; i >= 3; i -= 1) {
+      olderTopics.push({
+        title: i === 19 ? "卡芙卡：宝贝，数到三自己出来" : `刃：第${i}号日常巡查记录`,
+        tagline: `星铁早期第${i}集非零食日常测试记录`
+      });
+    }
+    library.recordTopicHistory("星铁", olderTopics, { source: "topic" });
+    library.recordTopicHistory(
+      "星铁",
+      [
+        {
+          title: "银狼：点刀哥，你把星宝塞哪了？",
+          tagline: "银狼为了独占限量抹茶瑞士卷，双手背在身后偷藏蛋糕盒想支开换床单的刃"
+        },
+        {
+          title: "星：窗帘后面只有猫！",
+          tagline: "星晚饭后偷拿草莓冰棍躲进窗帘后防抓包，怕妈妈没收周末甜点"
+        }
+      ],
+      { source: "topic" }
+    );
+
+    // 1) 合法反例核验：
+    //    - 显式跨系列联动（direction 点名「哥伦比娅」）时保留固定角色；
+    //    - 全新未在其他系列建卡的客串角色（「螺丝咕姆」）时保留固定角色；
+    //    - 无点名残留另一系列角色（「哥伦比娅」）时唯一判定为输入框跨系列残留并剥离。
+    const crossoverBundle = buildDirectorV7LibraryBundle({
+      library,
+      series: "星铁",
+      creatorContext: { fixedCharacter: "哥伦比娅" },
+      authorizedText: "让哥伦比娅来星铁家里串门"
+    });
+    assert.equal(crossoverBundle.ignoredCrossSeriesFixedCharacter, "");
+    assert.ok(crossoverBundle.characterNames.includes("哥伦比娅"));
+
+    const guestBundle = buildDirectorV7LibraryBundle({
+      library,
+      series: "星铁",
+      creatorContext: { fixedCharacter: "螺丝咕姆" },
+      authorizedText: ""
+    });
+    assert.equal(guestBundle.ignoredCrossSeriesFixedCharacter, "");
+    assert.ok(guestBundle.characterNames.includes("螺丝咕姆"));
+
+    const staleBundle = buildDirectorV7LibraryBundle({
+      library,
+      series: "星铁",
+      creatorContext: { fixedCharacter: "哥伦比娅" },
+      authorizedText: ""
+    });
+    assert.equal(staleBundle.ignoredCrossSeriesFixedCharacter, "哥伦比娅");
+    assert.ok(!staleBundle.characterNames.includes("哥伦比娅"));
+
+    // 2) 合法反例：即便近期甜点母题饱和，只要作者在 direction 显式要求写偷吃蛋糕，立即豁免熔断
+    const authorFoodTopicIssues = lintDirectorV7TopicCandidate(
+      {
+        title: "星：蛋糕自己跳进盘子里的",
+        tagline: "星半夜偷吃草莓蛋糕被银狼撞见"
+      },
+      {
+        recentTopics: staleBundle.recentTopics,
+        libraryBundle: staleBundle,
+        creatorContext: { fixedCharacter: "" },
+        direction: "专门写一集星半夜偷吃草莓蛋糕的戏"
+      }
+    );
+    assert.deepEqual(authorFoodTopicIssues, []);
+
+    // 3) 从 WorkflowService.createDirectorPlanTopics 实际入口回放 2026-12-23 原始失败样本：
+    //    - 第 1 轮返回「甜点藏匿饱和旧套路」+「跨系列原神换皮曲奇面团」+「第19条旧重名标题」，均被精准拦截；
+    //    - 第 2 轮返回 1 条合规非零食新切口（鼠标压猫草砖）+ 1 条银狼违规说禁词「代码逻辑」OOC，仅收下第 1 条；
+    //    - 第 3 轮（maxCalls=3）补齐第 2 条非零食假警报结构选题（游戏虫怪跨服除虫），零 502 崩溃且 cast 零哥伦比娅污染。
+    let callIdx = 0;
+    const capturedPrompts = [];
+    const mockGemini = {
+      config: { model: "gemini-4-carbon" },
+      async generateJson(opts) {
+        callIdx += 1;
+        capturedPrompts.push(opts.prompt);
+        if (callIdx === 1) {
+          return {
+            blueprints: [
+              {
+                title: "星：妈妈说今天不准吃甜的",
+                mechanism: "银狼拿私藏蜂蜜蛋糕卷哄星代收衣服，撞上卡芙卡禁甜令被没收甜点",
+                openingHook: "星双手捂嘴拒绝银狼递来的蜂蜜蛋糕卷：「妈妈说今天不准吃甜的！」",
+                fourBeats: [
+                  "1. 起手／0-20秒：银狼拿偷藏的蛋糕卷引诱星干活",
+                  "2. 升级／20-45秒：流萤帮星把蛋糕卷藏去桌底被猫吃光",
+                  "3. 破防／45-68秒：卡芙卡推门询问空盘",
+                  "4. 收网／68-85秒：星闭眼汇报小姨偷藏蛋糕"
+                ],
+                endingFreeze: "银狼冷汗僵立在餐桌边。"
+              },
+              {
+                title: "卡芙卡：一天只准吃一块，记住了？",
+                mechanism: "卡芙卡立下家规限定每天只准吃一块点心，结果星按字面意思把整盘未烤生面团揉成脸盆大的一整块求烤熟",
+                openingHook: "厨房桌上摆着脸盆大的巨无霸生面团，星拍手欢呼：「只有一个！」",
+                fourBeats: [
+                  "1. 起手／0-20秒：星把整盘面团揉成一大块钻一天一块的空子",
+                  "2. 升级／20-45秒：烤成硬壳咬不动又不肯敲碎",
+                  "3. 破防／45-68秒：卡芙卡推门看见巨型硬饼",
+                  "4. 收网／68-85秒：卡芙卡微笑准许吃完这块再开饭"
+                ],
+                endingFreeze: "星抵着硬饼欲哭无泪定格。"
+              }
+            ]
+          };
+        }
+        if (callIdx === 2) {
+          return {
+            blueprints: [
+              {
+                title: "刃：压蒜挺顺手的，哪买的？",
+                mechanism: "刃把银狼刚拆封的纯白无线游戏鼠标当成顺手捣槌拿去阳台压猫草砖，结尾猫爪拍左键刷空星琼无声打脸",
+                openingHook: "阳台上刃握着闪彩光的纯白无线鼠标咔嚓压碎干猫草砖，星捧腮惊叹：「二舅，这个石头会亮耶！」",
+                fourBeats: [
+                  "1. 起手／0-20秒：银狼举空鼠标垫找限量鼠标，刃随手搁在芝麻酥肚皮旁答没见",
+                  "2. 升级／20-45秒：银狼掏铅块猫肚底两次打滑摔坐，刃抱猫严肃点评太滑不好使力",
+                  "3. 假转机／45-68秒：流萤捧来玄关原装盒，银狼松气掀开却是被换进去的旧肥皂",
+                  "4. 绝杀／68-85秒：芝麻酥翻身一爪拍在鼠标左键，书房大屏叮一声刷满999个木桶余额归零"
+                ],
+                endingFreeze: "大屏鲜红余额0与阳台上刃掂着发光鼠标同框，静音1.5秒后刃冷淡问：「哪买的？」切黑。"
+              },
+              {
+                title: "银狼：取个快递而已，怕什么",
+                mechanism: "银狼在玄关偷拆手办快递怕被发现",
+                openingHook: "银狼蹲在玄关冲门内喊：「按我的代码逻辑这绝对不算乱买！」",
+                fourBeats: [
+                  "1. 起手／0-20秒：银狼按着快递箱嘴硬辩解",
+                  "2. 升级／20-45秒：星跑来围观",
+                  "3. 破防／45-68秒：箱子卡住拉不开",
+                  "4. 收网／68-85秒：卡芙卡路过看了一眼"
+                ],
+                endingFreeze: "银狼按着纸箱冒冷汗定格。"
+              }
+            ]
+          };
+        }
+        return {
+          blueprints: [
+            {
+              title: "银狼：谁家抓蟑螂要派刺客啊？",
+              mechanism: "银狼打联机虫怪口嗨喊刀哥除虫，星直球报信引刃提吸尘器硬管踹门除虫；假警报解除银狼刚立Flag真甲虫落屏顶遭隔门冷拒",
+              openingHook: "电脑房门被踹开，刃单手如提长剑般拎着吸尘器硬管冷脸逼近：「除虫。」",
+              fourBeats: [
+                "1. 起手／0-20秒：星在刃腿后复读大虫子糊脸，流萤扒门框发白，银狼看清屏幕BOSS秒懂传岔",
+                "2. 升级／20-45秒：刃扣住电竞椅挪桌底，连银狼带椅底芝麻酥一起端离地面半尺",
+                "3. 假警报／45-68秒：刃看清屏幕像素虫冒汗放下椅子顺走猫关门，银狼翘腿对麦吹牛立Flag",
+                "4. 绝杀／68-85秒：真黑甲虫啪嗒落显示器顶，银狼破音喊刀哥，门外刃冷淡回敬自己清游戏怪"
+              ],
+              endingFreeze: "门缝伸进白绷带黑猫爪按灭排插红灯，主机黑屏静音1.5秒切黑。"
+            }
+          ]
+        };
+      }
+    };
+
+    const workflow = new WorkflowService({
+      clients: {
+        Gemini: mockGemini,
+        DirectorV7: new DirectorV7Client({ model: DIRECTOR_V7_HYBRID_MODEL, geminiCloudEnabled: true })
+      },
+      directorPlanLibrary: library,
+      stageDefaults: {
+        storyPlanner: { provider: DIRECTOR_V7_PROVIDER, model: DIRECTOR_V7_HYBRID_MODEL, maxCompletionTokens: 16384 }
+      }
+    });
+
+    const res = await workflow.createDirectorPlanTopics({
+      series: "星铁",
+      count: 2,
+      creatorContext: {
+        fixedCharacter: "哥伦比娅",
+        vertical: "二次元Q版轻喜剧"
+      }
+    });
+
+    assert.equal(callIdx, 3, "Should survive 2 partial/full lint rejections via maxCalls=3 without throwing 502");
+    assert.doesNotMatch(capturedPrompts[0], /固定主角「哥伦比娅」/u, "Cross-series leftover fixedCharacter must be stripped");
+    assert.match(capturedPrompts[0], /近期「偷吃\/私藏甜食零嘴」母题饱和熔断锁/u);
+    assert.match(capturedPrompts[0], /跨系列已出稿机制避重[\s\S]*哥伦比娅：砸碎就不是一个了/u);
+    assert.match(capturedPrompts[0], /卡芙卡：宝贝，数到三自己出来/u, "40-title exclusion window must cover #19 history");
+    assert.match(capturedPrompts[1], /DIRECTOR_V7_TOPIC_SNACK_CLUSTER_COOLDOWN/u);
+    assert.match(capturedPrompts[1], /DIRECTOR_V7_TOPIC_MECHANISM_CLONE/u);
+    assert.deepEqual(
+      res.topics.map((t) => t.title),
+      ["刃：压蒜挺顺手的，哪买的？", "银狼：谁家抓蟑螂要派刺客啊？"]
+    );
+    for (const topic of res.topics) {
+      assert.ok(!topic.cast.includes("哥伦比娅"), `Expected zero cross-series cast leak in ${topic.cast}`);
+    }
+  } finally {
+    library.db?.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -1239,6 +1239,53 @@ export class DirectorPlanLibrary {
       };
     });
   }
+  crossSeriesDraftHistory(series, { limit = 12 } = {}) {
+    const name = planSeries(series);
+    const max = Math.max(1, Math.min(24, Number(limit) || 12));
+    const rows = this.db.prepare(
+      "SELECT series, title, tagline, created_at AS createdAt FROM topic_history WHERE series!=? AND source='draft' ORDER BY seq DESC LIMIT ?"
+    ).all(name, max);
+    return rows.map((row) => ({
+      series: row.series || "",
+      title: row.title || "",
+      tagline: row.tagline || "",
+      source: "draft",
+      createdAt: row.createdAt || ""
+    }));
+  }
+  isCharacterExclusiveToOtherSeries(characterName, series) {
+    const target = String(characterName || "").trim();
+    if (!target) return false;
+    const currentSeries = planSeries(series);
+    const rows = this.db.prepare(
+      `SELECT series, subject, data FROM revisions
+       WHERE kind='character' AND seq IN (
+         SELECT max(seq) FROM revisions WHERE kind='character' GROUP BY series, kind, subject, facet
+       )`
+    ).all();
+    let currentHasCharacters = false;
+    let foundInOtherSeries = false;
+    for (const row of rows) {
+      let parsed = null;
+      try {
+        parsed = JSON.parse(row.data || "{}");
+      } catch {
+        continue;
+      }
+      if (parsed?.deleted) continue;
+      const aliases = Array.isArray(parsed?.aliases)
+        ? parsed.aliases.map((a) => String(a || "").trim()).filter(Boolean)
+        : [];
+      const matchesTarget = row.subject === target || aliases.includes(target);
+      if (row.series === currentSeries) {
+        currentHasCharacters = true;
+        if (matchesTarget) return false;
+      } else if (matchesTarget) {
+        foundInOtherSeries = true;
+      }
+    }
+    return currentHasCharacters && foundInOtherSeries;
+  }
   memeResearchContext(series) {
     const catalog = this.current(series);
     const activeRows = catalog.filter(row => !row.deleted);
