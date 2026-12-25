@@ -13409,3 +13409,22 @@ function bindOneSentenceEditEvents() {
     });
   }
 }
+
+import { installReview } from "./framecat-review.js";
+installReview({
+  anchor: elements.exportStoryTestPackage,
+  currentPackage: selectedStoryPackage,
+  seal: sealProductionPackage,
+  videoFor: id => selectedShotVideoCandidate(shotVideoStateItem(id))?.outputUrl,
+  report: (message, status) => createStoryPackageStatusReporter()(message, status),
+  fill(text) {
+    const input = elements.directorAgentInput;
+    if (input.value.trim()) throw Error("导演助手已有未发草稿，请先处理，再回传。");
+    if (input.maxLength > 0 && text.length > input.maxLength) throw Error("修改意见超过输入上限，请分段复制。");
+    setDirectorAgentOpen(true);
+    setDirectorAgentTab("edit");
+    input.value = text;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.focus();
+  }
+});
